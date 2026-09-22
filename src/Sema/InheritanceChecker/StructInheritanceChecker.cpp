@@ -78,6 +78,19 @@ bool AreFuncParameterNameIdentical(const FuncDecl& parent, const FuncDecl& child
     return true;
 }
 
+void DiagnoseAbstractInterfaceOverride(DiagnosticEngine& diag, const Decl& member, const Decl& child)
+{
+    auto type = DeclKindToString(member);
+    auto builder = diag.Diagnose(
+        child, DiagKind::sema_invalid_override_or_redefine_member_in_interface, type, child.identifier.Val(), type);
+    auto owner = DynamicCast<InterfaceDecl>(member.outerDecl);
+    if (owner) {
+        builder.AddNote(member, "cannot override non-abstract member in interface '" + owner->identifier.Val() + "'");
+    } else {
+        builder.AddNote(member, "non-abstract member declared here");
+    }
+}
+
 void DiagnoseParameterName(DiagnosticEngine& diag, const FuncDecl& parent, const FuncDecl& child)
 {
     // The caller should guarantee the pointers are non-null and valid!
@@ -1278,8 +1291,7 @@ void StructInheritanceChecker::CheckInheritanceAttributes(const MemberSignature&
             // CheckInheritanceForInterface receives the inherited interface member as the child rather
             // than the abstract redeclaration, so the error is missed and compilation proceeds to VTable
             // generation where it crashes. Report it here instead.
-            diag.Diagnose(child, DiagKind::sema_invalid_override_or_redefine_member_in_interface, type,
-                child.identifier.Val(), type);
+            DiagnoseAbstractInterfaceOverride(diag, *parentDecl, child);
         }
     }
 }
@@ -1293,10 +1305,8 @@ void StructInheritanceChecker::CheckInheritanceForInterface(
         (interfaceMember->astKind != ASTKind::PROP_DECL && !interfaceMember->IsFunc())) {
         return;
     }
-    std::string type = DeclKindToString(*interfaceMember);
     if (childDecl->TestAttr(Attribute::ABSTRACT) && !interfaceMember->TestAttr(Attribute::ABSTRACT)) {
-        diag.Diagnose(*childDecl, DiagKind::sema_invalid_override_or_redefine_member_in_interface, type,
-            childDecl->identifier.Val(), type);
+        DiagnoseAbstractInterfaceOverride(diag, *interfaceMember, *childDecl);
     }
     // Mark child member implment abstract function of inherted interface. Used to determine whether child needs to
     // be exported.
