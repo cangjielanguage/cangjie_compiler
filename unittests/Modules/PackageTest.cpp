@@ -799,9 +799,130 @@ TEST_F(PackageTest, CheckCjoPathLegality)
     instance = std::make_unique<TestCompilerInstance>(invocation, diag);
     auto import = MakeOwned<ImportSpec>();
     import->EnableAttr(Attribute::IMPLICIT_ADD);
-    bool ret = instance->importManager->CheckCjoPathLegality(import, "", "not found package name", false, false);
+    // The loader normalizes compiler-added imports to DEFAULT_POSITION; give a real identifier like
+    // implicit import-all imports have, so GetPackageNameRange yields a storable non-default range.
+    import->begin = DEFAULT_POSITION;
+    import->end = DEFAULT_POSITION + 1;
+    import->content.identifier = "core";
+    bool ret = instance->importManager->CheckCjoPathLegality(
+        import, "", "not found package name", false, false, "dependent package");
     ASSERT_EQ(ret, false);
     EXPECT_TRUE(diag.GetErrorCount() == 1);
+    auto diags = diag.GetCategoryDiagnostic(DiagCategory::IMPORT_PACKAGE);
+    ASSERT_EQ(diags.size(), 1);
+    // A direct import is not reported as "required by" another package.
+    EXPECT_TRUE(diags[0].subDiags.empty());
+}
+
+TEST_F(PackageTest, CheckCjoPathLegalityRecursiveImplicitImport)
+{
+    diag.ClearError();
+    instance = std::make_unique<TestCompilerInstance>(invocation, diag);
+    auto import = MakeOwned<ImportSpec>();
+    // Implicit imports added by the compiler carry no position in the cjo; LoadImportSpecs normalizes
+    // them to DEFAULT_POSITION, simulate the post-loader state here.
+    import->EnableAttr(Attribute::IMPLICIT_ADD);
+    import->EnableAttr(Attribute::COMPILER_ADD);
+    import->begin = DEFAULT_POSITION;
+    import->end = DEFAULT_POSITION + 1;
+    bool ret = instance->importManager->CheckCjoPathLegality(
+        import, "", "implicitly imported package", true, false, "dependent package");
+    ASSERT_EQ(ret, false);
+    EXPECT_EQ(diag.GetErrorCount(), 1);
+    auto diags = diag.GetCategoryDiagnostic(DiagCategory::IMPORT_PACKAGE);
+    ASSERT_EQ(diags.size(), 1);
+    ASSERT_EQ(diags[0].subDiags.size(), 1);
+    EXPECT_EQ(diags[0].subDiags[0].subDiagMessage,
+        "package 'implicitly imported package' is required by the imported package 'dependent package'");
+}
+
+TEST_F(PackageTest, CheckCjoPathLegalityCompilerAddedImportWithoutImplicitMarker)
+{
+    diag.ClearError();
+    instance = std::make_unique<TestCompilerInstance>(invocation, diag);
+    auto import = MakeOwned<ImportSpec>();
+    // Cjos produced by older compilers do not persist the implicit-import marker, the loader marks such
+    // imports with COMPILER_ADD only and still normalizes their position to DEFAULT_POSITION.
+    import->EnableAttr(Attribute::COMPILER_ADD);
+    import->begin = DEFAULT_POSITION;
+    import->end = DEFAULT_POSITION + 1;
+    bool ret = instance->importManager->CheckCjoPathLegality(
+        import, "", "implicitly imported package", true, false, "dependent package");
+    ASSERT_EQ(ret, false);
+    EXPECT_EQ(diag.GetErrorCount(), 1);
+    auto diags = diag.GetCategoryDiagnostic(DiagCategory::IMPORT_PACKAGE);
+    ASSERT_EQ(diags.size(), 1);
+    EXPECT_EQ(diags[0].rKind, DiagKindRefactor::package_search_error);
+    ASSERT_EQ(diags[0].subDiags.size(), 1);
+    EXPECT_EQ(diags[0].subDiags[0].subDiagMessage,
+        "package 'implicitly imported package' is required by the imported package 'dependent package'");
+}
+
+TEST_F(PackageTest, LoadImportSpecsNormalizesZeroPositionImport)
+{
+    // Round-trip a real cjo: a zero begin position with neither marker must be normalized by
+    // LoadImportSpecs, otherwise the zero range reaches CheckCjoPathLegality and trips the ICE.
+    diag.ClearError();
+    instance = std::make_unique<TestCompilerInstance>(invocation, diag);
+    instance->invocation.globalOptions.implicitPrelude = true;
+    instance->code = "import vardecl.*";
+    instance->Compile(CompileStage::IMPORT_PACKAGE);
+    ASSERT_FALSE(instance->GetSourcePackages().empty());
+    auto& pkg = *instance->GetSourcePackages()[0];
+    ASSERT_FALSE(pkg.files.empty());
+    auto findVardeclImport = [](const File& file) -> ImportSpec* {
+        for (auto& import : file.imports) {
+            if (!import->content.prefixPaths.empty() && import->content.prefixPaths[0] == "vardecl") {
+                return import.get();
+            }
+        }
+        return nullptr;
+    };
+    auto userImport = findVardeclImport(*pkg.files[0]);
+    ASSERT_NE(userImport, nullptr);
+    // Simulate a cjo that stored a zero begin position: the end is left non-zero so the loader's
+    // 'end()->line() == 0' inference does not mark the import as compiler-added; only the
+    // 'begin.IsZero()' clause can normalize it.
+    userImport->begin = INVALID_POSITION;
+    std::vector<uint8_t> cjoData;
+    instance->importManager->ExportAST(false, cjoData, pkg);
+    ASSERT_FALSE(cjoData.empty());
+    auto cjoManager = instance->importManager->GetCjoManager();
+    ASSERT_NE(cjoManager, nullptr);
+
+    auto loader = std::make_unique<ASTLoader>(std::move(cjoData), pkg.fullPackageName, *instance->typeManager,
+        *cjoManager, instance->invocation.globalOptions);
+    auto loadedPkg = loader->LoadPackageDependencies();
+    ASSERT_NE(loadedPkg, nullptr);
+    ASSERT_FALSE(loadedPkg->files.empty());
+    auto loadedImport = findVardeclImport(*loadedPkg->files[0]);
+    ASSERT_NE(loadedImport, nullptr);
+    // Neither marker was present, so the normalization was driven by the zero position alone.
+    EXPECT_FALSE(loadedImport->TestAnyAttr(Attribute::IMPLICIT_ADD, Attribute::COMPILER_ADD));
+    EXPECT_EQ(loadedImport->begin, DEFAULT_POSITION);
+    EXPECT_EQ(loadedImport->end, DEFAULT_POSITION + 1);
+}
+
+TEST_F(PackageTest, CheckCjoPathLegalityDefaultPositionWithoutCompilerMarkers)
+{
+    diag.ClearError();
+    instance = std::make_unique<TestCompilerInstance>(invocation, diag);
+    auto import = MakeOwned<ImportSpec>();
+    // Post-loader state: a malformed or foreign cjo import without implicit/compiler markers was
+    // already normalized to DEFAULT_POSITION by LoadImportSpecs (covered by the round-trip test
+    // above); CheckCjoPathLegality must accept it without producing a zero range.
+    import->begin = DEFAULT_POSITION;
+    import->end = DEFAULT_POSITION + 1;
+    bool ret = instance->importManager->CheckCjoPathLegality(
+        import, "", "orphan package", true, false, "dependent package");
+    ASSERT_EQ(ret, false);
+    EXPECT_EQ(diag.GetErrorCount(), 1);
+    auto diags = diag.GetCategoryDiagnostic(DiagCategory::IMPORT_PACKAGE);
+    ASSERT_EQ(diags.size(), 1);
+    EXPECT_EQ(diags[0].rKind, DiagKindRefactor::package_search_error);
+    ASSERT_EQ(diags[0].subDiags.size(), 1);
+    EXPECT_EQ(diags[0].subDiags[0].subDiagMessage,
+        "package 'orphan package' is required by the imported package 'dependent package'");
 }
 
 TEST_F(PackageTest, CollectStdDependency_PackageSearchError)
