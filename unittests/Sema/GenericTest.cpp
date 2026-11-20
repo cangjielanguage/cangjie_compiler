@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "cangjie/Mangle/BaseMangler.h"
 
 #define private public
 #include "TestCompilerInstance.h"
@@ -186,4 +187,77 @@ TEST_F(MultiTypeSubstitutionTest, SubstitutesIntersectionAndUnionComponents)
         typeManager.GetIntersectionTy({floatTy, intTy}));
     EXPECT_EQ(typeManager.GetInstantiatedTy(unionTy, mapping),
         typeManager.GetUnionTy({floatTy, intTy}));
+}
+
+TEST(ManglerContextTest, PreservesLocalIndexesAndNestedScopeBoundaries)
+{
+    auto makeFunction = []() {
+        auto function = MakeOwned<FuncDecl>();
+        function->identifier = "helper";
+        function->funcBody = MakeOwned<FuncBody>();
+        function->funcBody->body = MakeOwned<Block>();
+        return function;
+    };
+    auto makeVariable = []() {
+        auto variable = MakeOwned<VarDecl>();
+        variable->identifier = "value";
+        return variable;
+    };
+    auto outer = makeFunction();
+    auto first = makeVariable();
+    auto last = makeVariable();
+    auto nested = makeFunction();
+    auto nestedFunction = makeFunction();
+    auto lastFunction = makeFunction();
+    auto nestedVariable = makeVariable();
+    auto firstWildcard = MakeOwned<VarWithPatternDecl>();
+    auto nestedWildcard = MakeOwned<VarWithPatternDecl>();
+    auto lastWildcard = MakeOwned<VarWithPatternDecl>();
+    auto lambda = MakeOwned<LambdaExpr>();
+    lambda->funcBody = MakeOwned<FuncBody>();
+    lambda->funcBody->body = MakeOwned<Block>();
+    auto nestedLambda = MakeOwned<LambdaExpr>();
+    nestedLambda->funcBody = MakeOwned<FuncBody>();
+    auto lastLambda = MakeOwned<LambdaExpr>();
+    lastLambda->funcBody = MakeOwned<FuncBody>();
+    auto firstPtr = first.get();
+    auto lastPtr = last.get();
+    auto nestedVarPtr = nestedVariable.get();
+    auto nestedFuncPtr = nested.get();
+    auto nestedNestedFuncPtr = nestedFunction.get();
+    auto lastFuncPtr = lastFunction.get();
+    auto firstWildcardPtr = firstWildcard.get();
+    auto nestedWildcardPtr = nestedWildcard.get();
+    auto lastWildcardPtr = lastWildcard.get();
+    auto lambdaPtr = lambda.get();
+    auto nestedLambdaPtr = nestedLambda.get();
+    auto lastLambdaPtr = lastLambda.get();
+    nested->funcBody->body->body.emplace_back(std::move(nestedVariable));
+    nested->funcBody->body->body.emplace_back(std::move(nestedWildcard));
+    nested->funcBody->body->body.emplace_back(std::move(nestedFunction));
+    lambda->funcBody->body->body.emplace_back(std::move(nestedLambda));
+    auto& body = outer->funcBody->body->body;
+    body.emplace_back(std::move(first));
+    body.emplace_back(std::move(firstWildcard));
+    body.emplace_back(std::move(nested));
+    body.emplace_back(std::move(lambda));
+    body.emplace_back(std::move(last));
+    body.emplace_back(std::move(lastWildcard));
+    body.emplace_back(std::move(lastLambda));
+    body.emplace_back(std::move(lastFunction));
+    ManglerContext context;
+    context.SaveLocalDecls(outer.get());
+    EXPECT_EQ(context.GetIndexOfVar(outer.get(), firstPtr), 0U);
+    EXPECT_EQ(context.GetIndexOfVar(outer.get(), lastPtr), 1U);
+    EXPECT_FALSE(context.GetIndexOfVar(outer.get(), nestedVarPtr));
+    EXPECT_EQ(context.GetIndexOfFunc(outer.get(), nestedFuncPtr), 0U);
+    EXPECT_EQ(context.GetIndexOfFunc(outer.get(), nestedNestedFuncPtr), 1U);
+    EXPECT_EQ(context.GetIndexOfFunc(outer.get(), lastFuncPtr), 2U);
+    EXPECT_EQ(context.GetIndexOfLocalWildcardVar(outer.get(), firstWildcardPtr), 0U);
+    EXPECT_EQ(context.GetIndexOfLocalWildcardVar(outer.get(), lastWildcardPtr), 1U);
+    EXPECT_FALSE(context.GetIndexOfLocalWildcardVar(outer.get(), nestedWildcardPtr));
+    EXPECT_EQ(context.GetIndexOfLambda(outer.get(), lambdaPtr), 0U);
+    EXPECT_EQ(context.GetIndexOfLambda(outer.get(), lastLambdaPtr), 1U);
+    context.SaveLocalDecls(lambdaPtr);
+    EXPECT_EQ(context.GetIndexOfLambda(lambdaPtr, nestedLambdaPtr), 0U);
 }

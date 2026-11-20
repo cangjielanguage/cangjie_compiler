@@ -1037,10 +1037,7 @@ void BaseMangler::CollectLocalDecls(ManglerContext& ctx, AST::Package& pkg) cons
                 vda->outerDecl->astKind == ASTKind::STRUCT_DECL || vda->outerDecl->astKind == ASTKind::ENUM_DECL);
         bool needCollect = isFunc || isLambda || isGlobal || isCompositeType;
         if (needCollect) {
-            ctx.SaveVar2CurDecl(node);
-            ctx.SaveLambda2CurDecl(node);
-            ctx.SaveLocalWildcardVar2Decl(node);
-            ctx.SaveFunc2CurDecl(node);
+            ctx.SaveLocalDecls(node);
         }
         return VisitAction::WALK_CHILDREN;
     }).Walk();
@@ -1394,121 +1391,69 @@ namespace {
     }
 }
 
-void ManglerContext::SaveFunc2CurDecl(const Ptr<Node> node)
+void ManglerContext::SaveLocalDecls(const Ptr<Node> node)
 {
-    Ptr<Node> key = nullptr;
-
     // for local generic instantiated function which is lifted to global, this local decl should be saved under its
     // outerDecl's key.
     if (auto function = DynamicCast<FuncDecl>(node)) {
         if (function->TestAttr(AST::Attribute::GENERIC_INSTANTIATED) && !function->TestAttr(AST::Attribute::GLOBAL)) {
             if (function->outerDecl && !function->outerDecl->IsNominalDecl()) {
-                key = GetDeclKey(function->outerDecl);
-            }
-            if (key != nullptr) {
-                auto& mapOfName2Func = node2LocalFunc[key][function->identifier.Val()];
-                mapOfName2Func.emplace_back(function);
+                auto outerKey = GetDeclKey(function->outerDecl);
+                if (outerKey) {
+                    node2LocalFunc[outerKey][function->identifier.Val()].emplace_back(function);
+                }
             }
         }
     }
-
-    key = GetDeclKey(node);
+    auto key = GetDeclKey(node);
     if (key == nullptr) {
         return;
     }
-
-    Walker(key, [this, &key](const Ptr<Node>& node) {
-        if (auto fd = DynamicCast<FuncDecl>(node); fd && node != key) {
-            auto& mapOfName2Func = node2LocalFunc[key][fd->identifier.Val()];
-            mapOfName2Func.emplace_back(fd);
-        }  else if (Is<FuncBody>(node) && node != key) {
+    auto variable = DynamicCast<VarDeclAbstract>(node);
+    bool collectVariables = !variable || variable->TestAttr(Attribute::GLOBAL);
+    // Function indexes include nested bodies. Keep their traversal separate so
+    // shared desugared nodes retain the original Walker visitation order.
+    Walker(key, [this, key](const Ptr<Node>& child) {
+        if (auto function = DynamicCast<FuncDecl>(child); function && child != key) {
+            node2LocalFunc[key][function->identifier.Val()].emplace_back(function);
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+    // These three indexes share the same scope boundary and visitation order.
+    Walker(key, [this, key, collectVariables](const Ptr<Node>& child) {
+        if (child == key) {
             return VisitAction::WALK_CHILDREN;
         }
-        return VisitAction::WALK_CHILDREN;
-    }).Walk();
-}
-
-void ManglerContext::SaveLocalWildcardVar2Decl(const Ptr<Node> node)
-{
-    Ptr<Node> key = nullptr;
-    if (auto lambda = DynamicCast<LambdaExpr>(node)) {
-        key = lambda->funcBody.get();
-    } else if (auto function = DynamicCast<FuncDecl>(node)) {
-        key = function->funcBody.get();
-    } else if (auto pcd = DynamicCast<PrimaryCtorDecl>(node)) {
-        key = pcd->funcBody.get();
-    } else if (auto vda = DynamicCast<VarDeclAbstract>(node); vda && vda->TestAttr(Attribute::GLOBAL)) {
-        key = vda;
-    }
-    if (!key) {
-        return;
-    }
-
-    Walker(key, [this, &key](const Ptr<Node>& node) {
-        if (auto vda = DynamicCast<VarWithPatternDecl>(node); vda && node != key) {
-            node2LocalWildcardVar[key].emplace_back(vda);
-        } else if (Is<FuncBody>(node) && node != key) {
+        if (Is<FuncBody>(child)) {
             return VisitAction::SKIP_CHILDREN;
         }
-        return VisitAction::WALK_CHILDREN;
-    }).Walk();
-}
-
-void ManglerContext::SaveVar2CurDecl(const Ptr<Node> node)
-{
-    Ptr<Node> key = nullptr;
-    if (auto lambda = DynamicCast<LambdaExpr>(node)) {
-        key = lambda->funcBody.get();
-    } else if (auto function = DynamicCast<FuncDecl>(node)) {
-        key = function->funcBody.get();
-    } else if (auto pcd = DynamicCast<PrimaryCtorDecl>(node)) {
-        key = pcd->funcBody.get();
-    } else if (auto vda = DynamicCast<VarDeclAbstract>(node); vda && vda->TestAttr(Attribute::GLOBAL)) {
-        key = vda;
-    }
-    if (!key) {
-        return;
-    }
-    Walker(key, [this, &key](const Ptr<Node>& node) {
-        if (auto vda = DynamicCast<VarDeclAbstract>(node); vda && node != key) {
-            auto& mapOfName2Var = node2LocalVar[key][vda->identifier.Val()];
-            mapOfName2Var.emplace_back(vda);
-        } else if (Is<FuncBody>(node) && node != key) {
-            return VisitAction::SKIP_CHILDREN;
+        if (collectVariables) {
+            if (auto localVar = DynamicCast<VarDeclAbstract>(child)) {
+                node2LocalVar[key][localVar->identifier.Val()].emplace_back(localVar);
+            }
+            if (auto wildcard = DynamicCast<VarWithPatternDecl>(child)) {
+                node2LocalWildcardVar[key].emplace_back(wildcard);
+            }
+        }
+        if (auto lambda = DynamicCast<LambdaExpr>(child)) {
+            node2Lambda[key].emplace_back(lambda);
         }
         return VisitAction::WALK_CHILDREN;
     }).Walk();
-}
 
-void ManglerContext::SaveLambda2CurDecl(const Ptr<Node> node)
-{
-    std::vector<Ptr<Node>> keys;
-    if (auto lambda = DynamicCast<LambdaExpr>(node)) {
-        keys.emplace_back(lambda->funcBody.get());
-    } else if (auto function = DynamicCast<FuncDecl>(node)) {
-        keys.emplace_back(function->funcBody.get());
-        keys.emplace_back(function->annotationsArray.get());
+    Ptr<Node> annotations;
+    if (auto function = DynamicCast<FuncDecl>(node)) {
+        annotations = function->annotationsArray.get();
     } else if (auto pcd = DynamicCast<PrimaryCtorDecl>(node)) {
-        keys.emplace_back(pcd->funcBody.get());
-        keys.emplace_back(pcd->annotationsArray.get());
-    } else if (auto vda = DynamicCast<VarDeclAbstract>(node); vda &&
-               (vda->TestAttr(Attribute::GLOBAL) ||
-                   (vda->outerDecl &&
-                       (vda->outerDecl->astKind == ASTKind::CLASS_DECL ||
-                           vda->outerDecl->astKind == ASTKind::INTERFACE_DECL ||
-                           vda->outerDecl->astKind == ASTKind::STRUCT_DECL ||
-                           vda->outerDecl->astKind == ASTKind::ENUM_DECL)))) {
-        keys.emplace_back(vda);
-        keys.emplace_back(vda->annotationsArray.get());
+        annotations = pcd->annotationsArray.get();
+    } else if (variable) {
+        annotations = variable->annotationsArray.get();
     }
-    for (Ptr<Node> key : keys) {
-        if (!key) {
-            continue;
-        }
-        Walker(key, [this, &key](const Ptr<Node>& node) {
-            if (auto le = DynamicCast<LambdaExpr>(node); le && node != key) {
-                node2Lambda[key].emplace_back(le);
-            } else if (Is<FuncBody>(node) && node != key) {
+    if (annotations) {
+        Walker(annotations, [this, annotations](const Ptr<Node>& child) {
+            if (auto lambda = DynamicCast<LambdaExpr>(child); lambda && child != annotations) {
+                node2Lambda[annotations].emplace_back(lambda);
+            } else if (Is<FuncBody>(child) && child != annotations) {
                 return VisitAction::SKIP_CHILDREN;
             }
             return VisitAction::WALK_CHILDREN;
