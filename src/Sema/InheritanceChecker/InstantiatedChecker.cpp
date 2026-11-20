@@ -64,8 +64,12 @@ void StructInheritanceChecker::CheckInstMemberSignatures(
         return;
     }
     auto searchKey = std::make_pair(&decl, instTys);
-    if (instantiatedDecls.count(searchKey) != 0) {
-        for (auto& [parent, member] : std::as_const(genericMembersForInstantiatedDecl[searchKey])) {
+    // Signature checking and recursive body traversal have different completion points.
+    // In particular, imported extensions need their own signature cache even when their
+    // bodies are not traversed. An empty entry records a successfully checked instance.
+    auto [checked, firstCheck] = genericMembersForInstantiatedDecl.try_emplace(searchKey);
+    if (!firstCheck) {
+        for (auto& [parent, member] : std::as_const(checked->second)) {
             DiagnoseForInstantiatedMember(parent, member);
         }
         return;
@@ -118,20 +122,27 @@ void StructInheritanceChecker::CheckInstMemberSignatures(
             auto parent = it->second;
             parent.structTy = getAndUpdateCache(parent.structTy);
             // Check & Diagnose for instantiated collision.
-            DiagnoseForInstantiatedMember(parent, memberSig);
-            genericMembersForInstantiatedDecl[searchKey].emplace_back(std::make_pair(parent, memberSig));
+            if (DiagnoseForInstantiatedMember(parent, memberSig)) {
+                // Replay actual errors at each triggering use; successful comparisons do
+                // not need to be repeated for every reference to the same type instance.
+                checked->second.emplace_back(parent, memberSig);
+            }
         }
         members.emplace(identifier, memberSig);
     }
 }
 
-std::set<Ptr<ExtendDecl>, CmpNodeByPos> StructInheritanceChecker::GetVisibleExtendsForInstantiation(
+const std::set<Ptr<ExtendDecl>, CmpNodeByPos>& StructInheritanceChecker::GetVisibleExtendsForInstantiation(
     const Decl& decl, const std::vector<DataTy>& instTys)
 {
-    if (decl.astKind == ASTKind::EXTEND_DECL || !decl.GetTy().IsCorrect()) {
-        return {};
+    auto [cached, firstQuery] = visibleInstantiatedExtends.try_emplace(std::make_pair(&decl, instTys));
+    if (!firstQuery) {
+        return cached->second;
     }
-    std::set<Ptr<ExtendDecl>, CmpNodeByPos> orderedVisibleExtends;
+    auto& orderedVisibleExtends = cached->second;
+    if (decl.astKind == ASTKind::EXTEND_DECL || !decl.GetTy().IsCorrect()) {
+        return orderedVisibleExtends;
+    }
     auto extends = typeManager.GetAllExtendsByTy(*decl.GetTy());
     for (auto& extend : extends) {
         // Check for extend decl if it is defined in current package or it has external attribute,
@@ -146,15 +157,22 @@ std::set<Ptr<ExtendDecl>, CmpNodeByPos> StructInheritanceChecker::GetVisibleExte
 }
 
 bool StructInheritanceChecker::WillCauseInfiniteInstantiation(
-    const Node& triggerNode, const Decl& decl, const std::vector<DataTy>& instTys)
+    const Node& triggerNode, const Decl& decl, const std::vector<DataTy>& instTys,
+    ReferenceInstantiationInfo& referenceInfo)
 {
     auto generic = decl.GetGeneric();
     // Relation between 'generic' and 'instTys' already been checked in previous step in 'CheckInstDupFuncsRecursively'.
     CJC_ASSERT(generic && generic->typeParameters.size() == instTys.size());
     bool triggeredInside = false;
-    TypeSubst typeMapping = institutionMaps.empty() ? TypeSubst{} : institutionMaps.top();
-    if (HaveCyclicSubstitution(typeManager, GenerateTypeMapping(decl, instTys)) ||
-        HaveCyclicSubstitution(typeManager, typeMapping)) {
+    const TypeSubst emptyMapping;
+    const auto& typeMapping = institutionMaps.empty() ? emptyMapping : institutionMaps.top();
+    if (!referenceInfo.hasCyclicSubstitution.has_value()) {
+        referenceInfo.hasCyclicSubstitution = HaveCyclicSubstitution(typeManager, referenceInfo.typeMapping);
+    }
+    if (!*referenceInfo.hasCyclicSubstitution && !currentInstitutionMapHasCycle.has_value()) {
+        currentInstitutionMapHasCycle = HaveCyclicSubstitution(typeManager, typeMapping);
+    }
+    if (*referenceInfo.hasCyclicSubstitution || currentInstitutionMapHasCycle.value_or(false)) {
         diag.Diagnose(triggerNode, DiagKind::sema_generic_infinite_instantiation);
         infiniteInstantiationOccured = true;
         return true;
@@ -172,7 +190,7 @@ bool StructInheritanceChecker::WillCauseInfiniteInstantiation(
         triggeredInside = &decl == std::get<1>(instTriggerInfos.back());
     }
     DataTy genericTy = TypeManager::GetInvalidTy();
-    auto checkRecursion = [&genericTy, triggeredInside, typeMapping, this](ModalTy ty) -> bool {
+    auto checkRecursion = [&genericTy, triggeredInside, &typeMapping, this](ModalTy ty) -> bool {
         CJC_ASSERT(ty);
         ModalTy substitutedTy = typeManager.GetInstantiatedTy(ty, typeMapping);
         bool hasRecursion = ty->Contains(genericTy) || substitutedTy->Contains(genericTy);
@@ -226,15 +244,24 @@ VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node)
         }
     }
     CheckInstWithCStructTypeArg(node);
+    // GenerateTypeMapping returns an empty map for nongeneric declarations. Avoid
+    // growing the cache for the many local variables and ordinary member references.
+    if (!target->GetGeneric()) {
+        return VisitAction::WALK_CHILDREN;
+    }
     auto ref = DynamicCast<NameReferenceExpr*>(&node);
     std::vector<DataTy> instTys = ref ? ref->instTys : typeManager.GetTypeArgs(*baseTy);
-    TypeSubst typeMapping = GenerateTypeMapping(*target, instTys);
+    auto [reference, firstReference] = referenceInstantiations.try_emplace(
+        std::make_pair(Ptr<const Decl>(target), instTys));
+    if (firstReference) {
+        reference->second.typeMapping = GenerateTypeMapping(*target, instTys);
+    }
     // If failed to generate new typeMapping with current target, return now.
-    if (typeMapping.empty()) {
+    if (reference->second.typeMapping.empty()) {
         return VisitAction::WALK_CHILDREN;
     }
     // If current instantiation will cause infinite instantiation, return now.
-    if (WillCauseInfiniteInstantiation(node, *target, instTys)) {
+    if (WillCauseInfiniteInstantiation(node, *target, instTys, reference->second)) {
         return VisitAction::STOP_NOW;
     }
     if (!institutionMaps.empty()) {
@@ -250,7 +277,7 @@ VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node)
         // Check for function signatures.
         CheckInstMemberSignatures(*RawStaticCast<InheritableDecl*>(target), instTys);
     }
-    auto extends = GetVisibleExtendsForInstantiation(*target, instTys);
+    const auto& extends = GetVisibleExtendsForInstantiation(*target, instTys);
     for (auto extend : extends) {
         // Check for function signatures of related extend decls.
         CheckInstMemberSignatures(*extend, instTys);
@@ -284,8 +311,11 @@ void StructInheritanceChecker::CheckInstantiatedDecl(Decl& decl, const std::vect
         typeMapping = GenerateTypeMapping(decl, instTys);
     }
     institutionMaps.push(typeMapping);
+    auto previousCycleStatus = currentInstitutionMapHasCycle;
+    currentInstitutionMapHasCycle.reset();
     Walker(&decl, [this](auto node) { return CheckInstDupFuncsRecursively(*node); }).Walk();
     institutionMaps.pop();
+    currentInstitutionMapHasCycle = previousCycleStatus;
 }
 
 void StructInheritanceChecker::CheckInstDupFuncsInNominalDecls()
@@ -415,18 +445,18 @@ void StructInheritanceChecker::CheckCStruct(ModalTy ty, const Type& typeArg)
     }
 }
 
-void StructInheritanceChecker::DiagnoseForInstantiatedMember(
+bool StructInheritanceChecker::DiagnoseForInstantiatedMember(
     const MemberSignature& parent, const MemberSignature& child) const
 {
     if (instTriggerInfos.empty()) {
-        return;
+        return false;
     }
     auto parentFuncTy = DynamicCast<FuncTy>(parent.ty);
     auto childFuncTy = DynamicCast<FuncTy>(child.ty);
     bool sameStatus = parent.decl->TestAttr(Attribute::STATIC) == child.decl->TestAttr(Attribute::STATIC);
     bool isConflicted = sameStatus && parentFuncTy && childFuncTy &&
-        typeManager.IsFuncParameterTypesIdentical(*parentFuncTy, *childFuncTy) &&
-        GetThisParamModal(*parent.decl) == GetThisParamModal(*child.decl);
+        GetThisParamModal(*parent.decl) == GetThisParamModal(*child.decl) &&
+        typeManager.IsFuncParameterTypesIdentical(*parentFuncTy, *childFuncTy);
     if (isConflicted) {
         std::string functionName = child.decl->identifier;
         OrderedDeclSet candidates = {parent.decl, child.decl};
@@ -438,4 +468,5 @@ void StructInheritanceChecker::DiagnoseForInstantiatedMember(
             builder.AddNote(*candidate, MakeRangeForDeclIdentifier(*candidate), "found candidate");
         }
     }
+    return isConflicted;
 }

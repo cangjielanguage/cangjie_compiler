@@ -40,6 +40,11 @@ public:
     void Check();
 
 private:
+    struct ReferenceInstantiationInfo {
+        TypeSubst typeMapping;
+        std::optional<bool> hasCyclicSubstitution;
+    };
+
     void CheckMembersWithInheritedDecls(const InheritableDecl& decl);
     MemberMap GetAndCheckInheritedInterfaces(const InheritableDecl& decl);
     MemberMap GetInheritedSuperMembers(
@@ -126,13 +131,14 @@ private:
     /**
      * Get visible extend decls in stable order for given @p decl with @p instTys .
      */
-    std::set<Ptr<ExtendDecl>, CmpNodeByPos> GetVisibleExtendsForInstantiation(
+    const std::set<Ptr<ExtendDecl>, CmpNodeByPos>& GetVisibleExtendsForInstantiation(
         const Decl& decl, const std::vector<DataTy>& instTys);
     /**
      * Check whether the given decl instantiation info may cause infinite instantiation.
      */
-    bool WillCauseInfiniteInstantiation(const Node& triggerNode, const Decl& decl, const std::vector<DataTy>& instTys);
-    void DiagnoseForInstantiatedMember(const MemberSignature& parent, const MemberSignature& child) const;
+    bool WillCauseInfiniteInstantiation(const Node& triggerNode, const Decl& decl,
+        const std::vector<DataTy>& instTys, ReferenceInstantiationInfo& referenceInfo);
+    bool DiagnoseForInstantiatedMember(const MemberSignature& parent, const MemberSignature& child) const;
 
     /** CStruct checking methods. */
     void CheckInstWithCStructTypeArg(const Node& node);
@@ -162,14 +168,21 @@ private:
     std::map<std::pair<Ptr<const Decl>, const std::vector<DataTy>>, std::unordered_map<DataTy, DataTy>>
         instantiatedTyCache;
     /**
-     * Used to cache instantiation checking status which need to report diagnoses.
-     * key: generic decl with instantiated type, value: pair of member signatures to report diagnose.
+     * Completed member-signature checks, independent of recursive body traversal.
+     * An empty entry is a checked instance without conflicts. Nonempty entries contain
+     * only conflicting pairs, whose diagnostics must be replayed at subsequent uses.
      */
     std::map<std::pair<Ptr<const Decl>, const std::vector<DataTy>>,
         std::vector<std::pair<MemberSignature, MemberSignature>>>
         genericMembersForInstantiatedDecl;
     std::vector<std::tuple<Ptr<const Node>, Ptr<const Decl>, const std::vector<DataTy>>> instTriggerInfos;
     std::stack<TypeSubst> institutionMaps;
+    /** Pure reference computations are shared, while trigger diagnostics remain contextual. */
+    std::map<std::pair<Ptr<const Decl>, std::vector<DataTy>>, ReferenceInstantiationInfo> referenceInstantiations;
+    std::map<std::pair<Ptr<const Decl>, std::vector<DataTy>>,
+        std::set<Ptr<ExtendDecl>, CmpNodeByPos>> visibleInstantiatedExtends;
+    /** Cached only for the current institutionMaps frame, saved and restored on recursion. */
+    std::optional<bool> currentInstitutionMapHasCycle;
     bool infiniteInstantiationOccured{false};
 
     /**
