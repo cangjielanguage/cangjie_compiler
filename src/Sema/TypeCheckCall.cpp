@@ -2359,15 +2359,22 @@ std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::FilterCandidates(
         return inCandidates;
     }
     std::vector<Ptr<FuncDecl>> candidates = inCandidates;
+    Symbol* currentStruct = nullptr;
+    bool queriedCurrentStruct = false;
     // The trait function of 'This' type cannot be called.
-    auto isInvalidAndInvisible = [this, &ctx, &ce](Ptr<const FuncDecl> fd) {
+    auto isInvalidAndInvisible = [this, &ctx, &currentStruct, &queriedCurrentStruct, &ce](Ptr<const FuncDecl> fd) {
         bool invalid = !fd || !fd->funcBody || fd->funcBody->paramLists.empty();
         if (invalid) {
             return true;
         }
         // Check candidate's accessibility, filter invisible candidate.
-        Symbol* sym = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, ce.baseFunc->scopeName);
-        return !IsLegalAccess(sym, *fd, *ce.baseFunc, importManager, typeManager);
+        // Public access does not inspect the enclosing type. The extension
+        // visibility check is still performed by IsLegalAccess below.
+        if (!fd->TestAttr(Attribute::PUBLIC) && !queriedCurrentStruct) {
+            currentStruct = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, ce.baseFunc->scopeName);
+            queriedCurrentStruct = true;
+        }
+        return !IsLegalAccess(currentStruct, *fd, *ce.baseFunc, importManager, typeManager);
     };
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), isInvalidAndInvisible), candidates.end());
 

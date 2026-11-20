@@ -323,16 +323,19 @@ bool TypeChecker::TypeCheckerImpl::IsRefTypeArgSizeValid(const Expr& expr, std::
 void TypeChecker::TypeCheckerImpl::FilterCandidatesForRef(
     const ASTContext& ctx, const RefExpr& re, std::vector<Ptr<Decl>>& targets)
 {
-    auto curFuncBody = GetCurFuncBody(ctx, re.scopeName);
     // Filter macro func bcz macro can NOT be referred.
-    Utils::EraseIf(targets, [curFuncBody](auto it) -> bool {
-        if (!it) {
-            return false; // Need keep null for re-export case. At least one valid target before null.
-        }
-        return (!curFuncBody && it->TestAttr(Attribute::MACRO_FUNC)) ||
-            (curFuncBody && !curFuncBody->TestAttr(Attribute::MACRO_INVOKE_BODY) &&
-                it->TestAttr(Attribute::MACRO_FUNC));
-    });
+    if (std::any_of(targets.begin(), targets.end(), [](auto target) {
+            return target && target->TestAttr(Attribute::MACRO_FUNC);
+        })) {
+        auto curFuncBody = GetCurFuncBody(ctx, re.scopeName);
+        Utils::EraseIf(targets, [curFuncBody](auto it) -> bool {
+            if (!it) {
+                return false; // Keep the null separator used for re-export candidates.
+            }
+            return (!curFuncBody || !curFuncBody->TestAttr(Attribute::MACRO_INVOKE_BODY)) &&
+                it->TestAttr(Attribute::MACRO_FUNC);
+        });
+    }
     auto sym = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, re.scopeName);
     if (sym && Is<InheritableDecl>(sym->node)) {
         FilterTargetsInExtend(re, sym->node->GetTy(), targets);

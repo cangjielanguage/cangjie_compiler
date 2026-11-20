@@ -98,12 +98,17 @@ std::vector<Ptr<Decl>> TypeChecker::TypeCheckerImpl::GetAccessibleDecls(
     const ASTContext& ctx, const Expr& e, const std::vector<Ptr<Decl>>& targets) const
 {
     std::vector<Ptr<Decl>> res;
+    Symbol* currentStruct = nullptr;
+    bool queriedCurrentStruct = false;
     for (auto t : targets) {
         if (t == nullptr) {
             continue;
         }
-        Symbol* sym = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, e.scopeName);
-        bool ret = TypeCheckUtil::IsLegalAccess(sym, *t, e, importManager, typeManager);
+        if (!t->TestAttr(Attribute::PUBLIC) && !queriedCurrentStruct) {
+            currentStruct = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, e.scopeName);
+            queriedCurrentStruct = true;
+        }
+        bool ret = TypeCheckUtil::IsLegalAccess(currentStruct, *t, e, importManager, typeManager);
         if (ret) {
             res.emplace_back(t);
         }
