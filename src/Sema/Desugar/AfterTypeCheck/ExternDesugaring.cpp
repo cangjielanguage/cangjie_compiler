@@ -146,16 +146,20 @@ void ExternDesugaring::Run(Node& root)
             // The original operands are already represented in the desugared calls.
             return VisitAction::SKIP_CHILDREN;
         }
-        match(*node)(
-            [this](const VarDeclAbstract& vd) { HandleVarDecl(vd); },
-            [this](const AssignExpr& ae) { HandleAssignExpr(ae); },
-            [this](CallExpr& ce) { HandleCallExpr(ce); },
-            [this](const ReturnExpr& re) { HandleReturnExpr(re); },
-            [this](const FuncBody& fb) { HandleFuncBody(fb); },
-            [this](ArrayLit& al) { HandleArrayLit(al); },
-            [this](TupleLit& tl) { HandleTupleLit(tl); },
-            [this](MatchExpr& me) { HandleMatchExpr(me); },
-            []() {});
+        if (Is<VarDeclAbstract>(node)) {
+            HandleVarDecl(*StaticCast<VarDeclAbstract>(node));
+        } else {
+            switch (node->astKind) {
+                case ASTKind::ASSIGN_EXPR: HandleAssignExpr(*StaticCast<AssignExpr>(node)); break;
+                case ASTKind::CALL_EXPR: HandleCallExpr(*StaticCast<CallExpr>(node)); break;
+                case ASTKind::RETURN_EXPR: HandleReturnExpr(*StaticCast<ReturnExpr>(node)); break;
+                case ASTKind::FUNC_BODY: HandleFuncBody(*StaticCast<FuncBody>(node)); break;
+                case ASTKind::ARRAY_LIT: HandleArrayLit(*StaticCast<ArrayLit>(node)); break;
+                case ASTKind::TUPLE_LIT: HandleTupleLit(*StaticCast<TupleLit>(node)); break;
+                case ASTKind::MATCH_EXPR: HandleMatchExpr(*StaticCast<MatchExpr>(node)); break;
+                default: break;
+            }
+        }
         return VisitAction::WALK_CHILDREN;
     };
     std::function<VisitAction(Ptr<Node>)> postVisit = [this](Ptr<Node> node) -> VisitAction {
