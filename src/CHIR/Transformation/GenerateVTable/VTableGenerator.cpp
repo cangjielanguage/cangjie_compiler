@@ -213,15 +213,18 @@ bool VTableGenerator::IsSigTypeMatched(const VirtualMethodInfo& curFuncInfo, con
 
 bool VTableGenerator::VirtualFuncShouldAddToVTableInItsOwnParent(ClassType& ownParent, ClassType& alreadyIn)
 {
-    std::vector<ClassType*> inheritanceList;
-    auto res = ownParent.GetCustomTypeDef()->GetType()->CalculateGenericTyMapping(ownParent);
-    CJC_ASSERT(res.first);
-    for (auto ty : ownParent.GetCustomTypeDef()->GetImplementedInterfaceTys()) {
-        auto instTy = StaticCast<ClassType*>(ReplaceRawGenericArgType(*ty, res.second, builder));
-        GetAllInstantiatedParentType(*instTy, builder, inheritanceList);
-    }
-    if (auto superClass = ownParent.GetSuperClassTy(&builder)) {
-        GetAllInstantiatedParentType(*superClass, builder, inheritanceList);
+    auto [cached, firstQuery] = instantiatedParentTypes.try_emplace(&ownParent);
+    auto& inheritanceList = cached->second;
+    if (firstQuery) {
+        auto res = ownParent.GetCustomTypeDef()->GetType()->CalculateGenericTyMapping(ownParent);
+        CJC_ASSERT(res.first);
+        for (auto ty : ownParent.GetCustomTypeDef()->GetImplementedInterfaceTys()) {
+            auto instTy = StaticCast<ClassType*>(ReplaceRawGenericArgType(*ty, res.second, builder));
+            GetAllInstantiatedParentType(*instTy, builder, inheritanceList);
+        }
+        if (auto superClass = ownParent.GetSuperClassTy(&builder)) {
+            GetAllInstantiatedParentType(*superClass, builder, inheritanceList);
+        }
     }
     return std::find(inheritanceList.begin(), inheritanceList.end(), &alreadyIn) == inheritanceList.end();
 }

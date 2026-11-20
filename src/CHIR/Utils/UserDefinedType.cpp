@@ -123,6 +123,9 @@ bool VirtualMethodInfo::FuncSigIsMatchedImpl(const FuncCallType& other,
 
 bool VirtualMethodInfo::FuncSigIsMatched(const FuncSigInfo& other, bool isStatic, CHIRBuilder& builder) const
 {
+    if (condition.funcName != other.funcName) {
+        return false;
+    }
     std::unordered_map<const GenericType*, Type*> replaceTable;
     auto funcInfo = FuncCallType{
         .funcName = other.funcName,
