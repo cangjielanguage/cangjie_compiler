@@ -82,3 +82,108 @@ protected:
     CompilerInvocation invocation;
     std::unique_ptr<TestCompilerInstance> instance;
 };
+
+class MultiTypeSubstitutionTest : public testing::Test {
+protected:
+    GenericParamDecl firstDecl;
+    GenericParamDecl secondDecl;
+    GenericParamDecl thirdDecl;
+    TypeManager typeManager;
+    Ptr<GenericsTy> first;
+    Ptr<GenericsTy> second;
+    Ptr<GenericsTy> third;
+    DataTy intTy = TypeManager::GetPrimitiveTy(TypeKind::TYPE_INT64);
+    DataTy floatTy = TypeManager::GetPrimitiveTy(TypeKind::TYPE_FLOAT64);
+
+    void SetUp() override
+    {
+        firstDecl.identifier = "First";
+        secondDecl.identifier = "Second";
+        thirdDecl.identifier = "Third";
+        first = typeManager.GetGenericsTy(firstDecl);
+        second = typeManager.GetGenericsTy(secondDecl);
+        third = typeManager.GetGenericsTy(thirdDecl);
+    }
+};
+
+TEST_F(MultiTypeSubstitutionTest, ConcreteTypeIgnoresUnrelatedBindings)
+{
+    DataTy tuple = typeManager.GetTupleTy({intTy, floatTy});
+    MultiTypeSubst mapping{{first, {second}}, {second, {intTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(tuple, mapping), (std::set<DataTy>{tuple}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, FollowsTransitiveAndAlternativeBindings)
+{
+    MultiTypeSubst mapping{{first, {second, third}}, {second, {intTy}}, {third, {floatTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(DataTy{first}, mapping), (std::set<DataTy>{intTy, floatTy}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, CyclicBindingsTerminate)
+{
+    MultiTypeSubst mapping{{first, {second}}, {second, {first}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(DataTy{first}, mapping), (std::set<DataTy>{first}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, IgnoresSelfWhenAnAlternativeExists)
+{
+    MultiTypeSubst mapping{{first, {first, intTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(DataTy{first}, mapping), (std::set<DataTy>{intTy}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, SubstitutesRepeatedNestedParameters)
+{
+    DataTy nested = typeManager.GetTupleTy({second, second});
+    DataTy expected = typeManager.GetTupleTy({intTy, intTy});
+    MultiTypeSubst mapping{{first, {nested}}, {second, {intTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(DataTy{first}, mapping), (std::set<DataTy>{expected}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, RemovesSelfReferencesPerBinding)
+{
+    DataTy sharedTarget = typeManager.GetTupleTy({second, second});
+    MultiTypeSubst mapping{{first, {sharedTarget}}, {second, {sharedTarget}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(DataTy{first}, mapping), (std::set<DataTy>{sharedTarget}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, PreservesDependenciesBetweenRootParameters)
+{
+    DataTy input = typeManager.GetTupleTy({first, second});
+    DataTy nested = typeManager.GetTupleTy({second, second});
+    DataTy substituted = typeManager.GetTupleTy({intTy, intTy});
+    DataTy expected = typeManager.GetTupleTy({substituted, intTy});
+    MultiTypeSubst mapping{{first, {nested}}, {second, {intTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(input, mapping), (std::set<DataTy>{expected}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, EnumeratesAlternativesConsistentlyWithinAType)
+{
+    DataTy input = typeManager.GetTupleTy({first, first});
+    DataTy integers = typeManager.GetTupleTy({intTy, intTy});
+    DataTy floats = typeManager.GetTupleTy({floatTy, floatTy});
+    MultiTypeSubst mapping{{first, {intTy, floatTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(input, mapping), (std::set<DataTy>{integers, floats}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, RetainsFunctionCastNormalizationForConcreteTypes)
+{
+    DataTy inferenceFunction = typeManager.GetFunctionTy({intTy}, floatTy, {false, false, false, true});
+    DataTy ordinaryFunction = typeManager.GetFunctionTy({intTy}, floatTy);
+    DataTy input = typeManager.GetTupleTy({inferenceFunction, intTy});
+    DataTy expected = typeManager.GetTupleTy({ordinaryFunction, intTy});
+    TypeSubst mapping{{first, floatTy}};
+    EXPECT_EQ(typeManager.GetInstantiatedTy(input, mapping), expected);
+    EXPECT_EQ(typeManager.GetInstantiatedTy(expected, mapping), expected);
+}
+
+TEST_F(MultiTypeSubstitutionTest, SubstitutesIntersectionAndUnionComponents)
+{
+    TypeSubst mapping{{first, floatTy}};
+    auto intersection = typeManager.GetIntersectionTy({first, intTy});
+    auto unionTy = typeManager.GetUnionTy({first, intTy});
+    // These internal types do not maintain the HasGeneric() flag.
+    EXPECT_EQ(typeManager.GetInstantiatedTy(intersection, mapping),
+        typeManager.GetIntersectionTy({floatTy, intTy}));
+    EXPECT_EQ(typeManager.GetInstantiatedTy(unionTy, mapping),
+        typeManager.GetUnionTy({floatTy, intTy}));
+}

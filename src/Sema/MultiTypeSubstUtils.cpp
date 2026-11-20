@@ -24,16 +24,17 @@ std::set<Ptr<Ty>> GetDirectMappingTys(
 {
     std::vector<Ptr<TyVar>> stack{tyVar};
     std::set<Ptr<Ty>> res;
-    auto mapping = mts;
+    std::unordered_set<Ptr<TyVar>> visited;
     while (!stack.empty()) {
         auto curTy = stack.back();
         stack.pop_back();
-        MultiTypeSubst::const_iterator found = mapping.find(curTy);
-        if (found == mapping.cend()) {
+        MultiTypeSubst::const_iterator found = mts.find(curTy);
+        if (found == mts.cend() || !visited.emplace(curTy).second) {
             continue;
         }
         auto targetTys = found->second;
-        mapping.erase(found->first); // Erase current substitution from mapping, avoid circular substitution.
+        // Visiting each key once has the same cycle-breaking effect as erasing it
+        // from a private copy, without copying every unrelated binding.
         targetTys.erase(curTy);      // Ignore self mapping.
         if (targetTys.empty()) {
             continue;
@@ -202,6 +203,12 @@ std::vector<Ptr<Ty>> GetDeclTypeParams(const Decl& decl)
 std::unordered_set<Ptr<Ty>> GetAllGenericTys(Ptr<Ty> ty)
 {
     std::unordered_set<Ptr<Ty>> res;
+    if (!ty->HasGeneric()) {
+        return res;
+    }
+    if (ty->IsGeneric()) {
+        return {ty};
+    }
     std::unordered_set<Ptr<Ty>> visited;
     std::queue<Ptr<Ty>> q;
     q.emplace(ty);
@@ -216,7 +223,9 @@ std::unordered_set<Ptr<Ty>> GetAllGenericTys(Ptr<Ty> ty)
             continue;
         }
         for (auto it : curTy->typeArgs) {
-            q.emplace(it.Ty());
+            if (it->HasGeneric()) {
+                q.emplace(it.Ty());
+            }
         }
     }
     return res;
@@ -225,8 +234,21 @@ std::unordered_set<Ptr<Ty>> GetAllGenericTys(Ptr<Ty> ty)
 MultiTypeSubst ReduceMultiTypeSubst(TypeManager& tyMgr, const TyVars& tyVars,
     const MultiTypeSubst& mts)
 {
-    if (tyVars.empty()) {
+    if (tyVars.empty() || mts.empty()) {
         return {};
+    }
+    MultiTypeSubst res;
+    bool hasGenericTarget = false;
+    for (auto tyVar : tyVars) {
+        auto targetTys = GetDirectMappingTys(tyVar, mts);
+        if (!targetTys.empty()) {
+            hasGenericTarget = hasGenericTarget || std::any_of(targetTys.begin(), targetTys.end(),
+                [](DataTy target) { return target->HasGeneric(); });
+            res.emplace(tyVar, std::move(targetTys));
+        }
+    }
+    if (!hasGenericTarget) {
+        return res; // Concrete targets cannot depend on any remaining binding.
     }
     auto mapping = mts;
     // Erase self-reference mappings.
@@ -239,6 +261,9 @@ MultiTypeSubst ReduceMultiTypeSubst(TypeManager& tyMgr, const TyVars& tyVars,
     std::unordered_map<Ptr<Ty>, std::unordered_set<Ptr<Ty>>> gtysCache;
     for (auto& p : mts) {
         for (Ptr<Ty> ty : p.second) {
+            if (!ty->HasGeneric()) {
+                continue; // A concrete target cannot contain the substitution key.
+            }
             auto cacheIt = gtysCache.find(ty);
             if (cacheIt == gtysCache.end()) {
                 cacheIt = gtysCache.emplace(ty, GetAllGenericTys(ty)).first;
@@ -256,13 +281,8 @@ MultiTypeSubst ReduceMultiTypeSubst(TypeManager& tyMgr, const TyVars& tyVars,
             }
         }
     }
-    MultiTypeSubst res;
     for (auto tyVar : tyVars) {
-        auto targetTys = GetDirectMappingTys(tyVar, mts);
         mapping.erase(tyVar); // Erase current substitution from mapping.
-        if (!targetTys.empty()) {
-            res.emplace(tyVar, targetTys);
-        }
     }
     for (auto& it : res) {
         std::set<Ptr<Ty>> targetRes;
@@ -291,6 +311,11 @@ std::set<TypeSubst> ExpandMultiTypeSubst(const MultiTypeSubst& mts, const std::s
 {
     auto filtered = FilterUnusedMapping(mts, usefulTys);
     return ExpandFilteredMultiTypeSubst(filtered);
+}
+
+std::set<TypeSubst> ExpandReducedMultiTypeSubst(const MultiTypeSubst& mts)
+{
+    return ExpandFilteredMultiTypeSubst(mts);
 }
 
 std::set<TypeSubst> ExpandMultiTypeSubst(
