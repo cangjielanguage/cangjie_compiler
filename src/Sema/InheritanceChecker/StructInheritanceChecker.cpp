@@ -1243,9 +1243,9 @@ void StructInheritanceChecker::DiagnoseForOverriddenMember(const MemberSignature
     }
     auto childDecl = child.decl;
     std::string type = DeclKindToString(*childDecl);
-#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
-    if (childDecl->TestAttr(Attribute::OVERRIDE)) {
-#endif
+    // Imported declarations can carry inferred override semantics in their attributes.
+    // Only an explicitly written modifier requests the missing-override diagnostic.
+    if (HasModifier(childDecl->modifiers, TokenKind::OVERRIDE)) {
         diag.Diagnose(*childDecl, DiagKind::sema_missing_overridden_func, type, childDecl->identifier.Val(), type);
     } else if (childDecl->TestAttr(Attribute::REDEF) && childDecl->TestAttr(Attribute::STATIC)) {
         diag.Diagnose(*childDecl, DiagKind::sema_missing_redefined_func, type, childDecl->identifier.Val(), type);
@@ -1421,7 +1421,7 @@ bool StructInheritanceChecker::CheckReturnOverrideByGeneric(const FuncTy& parent
 
 bool StructInheritanceChecker::CheckPropImplRelation(const MemberSignature& parent, const MemberSignature& child) const
 {
-    return typeManager.IsTyEqual(parent.ty, child.ty) && parent.thisMode == child.thisMode;
+    return parent.thisMode == child.thisMode && typeManager.IsTyEqual(parent.ty, child.ty);
 }
 
 bool StructInheritanceChecker::CheckFuncImplRelation(const MemberSignature& parent, const MemberSignature& child) const
@@ -1434,6 +1434,9 @@ bool StructInheritanceChecker::CheckFuncImplRelation(const MemberSignature& pare
     auto parentTy = parent.ty;
     auto parentFunc = RawStaticCast<FuncDecl*>(parent.decl);
     auto childFunc = RawStaticCast<const FuncDecl*>(child.decl);
+    if (GetThisParamModal(*parentDecl) != GetThisParamModal(*child.decl)) {
+        return false;
+    }
     if (childFunc->TestAttr(Attribute::GENERIC) && parentDecl->TestAttr(Attribute::GENERIC)) {
         TypeSubst typeMapping = typeManager.GenerateGenericMappingFromGeneric(*parentFunc, *childFunc);
         parentTy = typeManager.GetInstantiatedTy(parentTy, typeMapping);
@@ -1442,9 +1445,6 @@ bool StructInheritanceChecker::CheckFuncImplRelation(const MemberSignature& pare
     auto childFuncTy = DynamicCast<FuncTy*>(child.ty);
     bool sameSignature =
         parentFuncTy && childFuncTy && typeManager.IsFuncParameterTypesIdentical(*parentFuncTy, *childFuncTy);
-    if (GetThisParamModal(*parentDecl) != GetThisParamModal(*child.decl)) {
-        sameSignature = false;
-    }
     if (sameSignature) {
         CJC_ASSERT(parentFunc->funcBody && childFunc->funcBody);
         bool isParamListCorrect = !parentFunc->funcBody->paramLists.empty() && !childFunc->funcBody->paramLists.empty();
