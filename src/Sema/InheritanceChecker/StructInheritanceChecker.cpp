@@ -27,6 +27,7 @@
 #include "cangjie/Modules/ModulesUtils.h"
 #include "cangjie/Sema/TestManager.h"
 #include "cangjie/Sema/TypeManager.h"
+#include "cangjie/Utils/ProfileRecorder.h"
 
 #include "Diags.h"
 #include "TypeCheckUtil.h"
@@ -346,6 +347,7 @@ void StructInheritanceChecker::Check()
     }
 #endif
 
+    Utils::ProfileRecorder::Start("Inheritance", "CheckMembers");
     // Optimized: all declarations are already filtered, so we can directly process them.
     for (auto decl : structDecls) {
         CheckMembersWithInheritedDecls(*decl);
@@ -353,10 +355,15 @@ void StructInheritanceChecker::Check()
     for (auto decl : extendDecls) {
         CheckMembersWithInheritedDecls(*decl);
     }
+    Utils::ProfileRecorder::Stop("Inheritance", "CheckMembers");
     // Check generic upper bounds member confliction.
+    Utils::ProfileRecorder::Start("Inheritance", "CheckAllUpperBoundsConfliction");
     CheckAllUpperBoundsConfliction();
+    Utils::ProfileRecorder::Stop("Inheritance", "CheckAllUpperBoundsConfliction");
     // Check function confliction for instantiated decl.
+    Utils::ProfileRecorder::Start("Inheritance", "CheckInstDupFuncsInNominalDecls");
     CheckInstDupFuncsInNominalDecls();
+    Utils::ProfileRecorder::Stop("Inheritance", "CheckInstDupFuncsInNominalDecls");
     
     Native::FFI::Java::GenerateJavaForeignAbstractStub(this->structInheritedMembers);
     Native::FFI::ObjC::GenerateObjCForeignAbstractStub(this->structInheritedMembers);
