@@ -17,6 +17,8 @@
 
 #include "gtest/gtest.h"
 #include "cangjie/Mangle/BaseMangler.h"
+#include "cangjie/CHIR/IR/CHIRBuilder.h"
+#include "cangjie/CHIR/Utils/Utils.h"
 
 #define private public
 #include "TestCompilerInstance.h"
@@ -260,4 +262,26 @@ TEST(ManglerContextTest, PreservesLocalIndexesAndNestedScopeBoundaries)
     EXPECT_EQ(context.GetIndexOfLambda(outer.get(), lastLambdaPtr), 1U);
     context.SaveLocalDecls(lambdaPtr);
     EXPECT_EQ(context.GetIndexOfLambda(lambdaPtr, nestedLambdaPtr), 0U);
+}
+
+TEST(CHIRTypeSubstitutionTest, PreservesModesAndReusesUnchangedTypes)
+{
+    CHIR::CHIRContext context;
+    CHIR::CHIRBuilder builder(context);
+    auto generic = builder.GetType<CHIR::GenericType>("T", "T");
+    auto unrelated = builder.GetType<CHIR::GenericType>("U", "U");
+    auto localGeneric = builder.WithModal(generic, CHIR::ModalInfo{CHIR::Mode::MUST});
+    auto integer = builder.GetInt64Ty();
+    auto floating = builder.GetFloat64Ty();
+    auto concrete = builder.GetType<CHIR::TupleType>(std::vector<CHIR::Type*>{integer, floating});
+    auto input = builder.GetType<CHIR::TupleType>(
+        std::vector<CHIR::Type*>{localGeneric, concrete}, CHIR::ModalInfo{CHIR::Mode::MAYBE});
+    std::unordered_map<const CHIR::GenericType*, CHIR::Type*> mapping{{generic, floating}};
+    EXPECT_EQ(CHIR::ReplaceRawGenericArgType(*concrete, mapping, builder), concrete);
+    auto expected = builder.GetType<CHIR::TupleType>(
+        std::vector<CHIR::Type*>{builder.WithModal(floating, CHIR::ModalInfo{CHIR::Mode::MUST}), concrete},
+        CHIR::ModalInfo{CHIR::Mode::MAYBE});
+    EXPECT_EQ(CHIR::ReplaceRawGenericArgType(*input, mapping, builder), expected);
+    std::unordered_map<const CHIR::GenericType*, CHIR::Type*> unrelatedMapping{{unrelated, floating}};
+    EXPECT_EQ(CHIR::ReplaceRawGenericArgType(*input, unrelatedMapping, builder), input);
 }
