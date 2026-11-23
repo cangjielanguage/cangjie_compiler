@@ -445,7 +445,8 @@ ErrOrSubst TypeChecker::TypeCheckerImpl::PrepareTyArgsSynthesis(
     if (stat.argTys.size() != ce.args.size()) {
         return SolvingErrInfo{};
     }
-    if (NeedSynOnUsed(fd)) {
+    // Without a return context, infer parameter types before checking a possibly recursive candidate body.
+    if (NeedSynOnUsed(fd) && retTyUB.IsCorrect()) {
         Synthesize({ctx, SynPos::NONE}, &fd);
     }
     stat.failSet = std::vector<bool>(stat.argTys.size(), true);

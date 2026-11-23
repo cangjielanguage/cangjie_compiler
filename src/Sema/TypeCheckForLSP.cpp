@@ -587,8 +587,7 @@ protected:
         if (auto fd = DynamicCast<FuncDecl>(&decl)) {
             CJC_ASSERT(fd->funcBody && !fd->funcBody->paramLists.empty());
             Ptr<Decl> lastTrivialParam = nullptr;
-            // Only function whose last unnamed parameter has a function or optional function type can be used
-            // for trailing closure.
+            // Keep functions whose last unnamed parameter is a function, optional function, or generic type.
             for (auto& param : fd->funcBody->paramLists[0]->params) {
                 if (param->isNamedParam) {
                     break;
@@ -596,17 +595,17 @@ protected:
                 lastTrivialParam = param.get();
                 CJC_NULLPTR_CHECK(lastTrivialParam->GetTy());
             }
-            return lastTrivialParam && TypeCheckUtil::IsFuncOrOptionOfFunc(lastTrivialParam->DataTy());
+            return lastTrivialParam && TypeCheckUtil::IsPossibleTrailingClosureParam(lastTrivialParam->DataTy());
         }
         return IsViableTypeForTrailingClosure(funcTy);
     }
 
     static bool IsViableTypeForTrailingClosure(const FuncTy& funcTy)
     {
-        // To be used in trailing closure, there must exist a function or optional function type of paramTy.
+        // A function, optional function, or generic parameter may accept a trailing closure.
         // NOTE: Fuzzy checking, do not restrict the funcTy be last param type.
         return !funcTy.paramTys.empty() && Utils::In(funcTy.paramTys, [](ModalTy it) {
-            return TypeCheckUtil::IsFuncOrOptionOfFunc(it.Ty());
+            return TypeCheckUtil::IsPossibleTrailingClosureParam(it.Ty());
         });
     }
 

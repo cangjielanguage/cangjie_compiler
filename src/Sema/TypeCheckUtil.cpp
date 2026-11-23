@@ -1853,7 +1853,12 @@ bool IsFuncOrOptionOfFunc(DataTy ty)
     if (realTy->IsCoreOptionType()) {
         realTy = UnboxOptionType({realTy}).Ty();
     }
-    // no need to check generic type, because generic upperbound cannot be function type
     return realTy->IsFunc();
+}
+
+bool IsPossibleTrailingClosureParam(DataTy ty)
+{
+    auto realTy = UnboxOptionType({ty});
+    return realTy->IsFunc() || realTy->IsGeneric();
 }
 } // namespace Cangjie::TypeCheckUtil

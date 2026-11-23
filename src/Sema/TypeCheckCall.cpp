@@ -524,7 +524,7 @@ std::vector<Ptr<FuncDecl>> SyntaxFilterCandidates(const CallExpr& ce, const std:
             } else if (ce.args[i]->TestAttr(Attribute::IMPLICIT_ADD)) {
                 // For trailing closure, checking the argument with last parameter type,
                 // ignore the mismatched size of arguments.
-                definitelyMismatch = paramTys.empty() || !IsFuncOrOptionOfFunc(paramTys.back().Ty());
+                definitelyMismatch = paramTys.empty() || !IsPossibleTrailingClosureParam(paramTys.back().Ty());
                 break;
             } else if (ce.args[i]->name.Empty() && paramTys.size() <= i) {
                 definitelyMismatch = true;
@@ -1432,7 +1432,7 @@ bool TypeChecker::TypeCheckerImpl::CheckGenericCallCompatible(
                 matched = false;
                 break;
             }
-            if (!CheckUseTrailingClosureWithFunctionType(diag, *ce.args[i], paramTysInArgOrder[i], fd)) {
+            if (!CheckUseTrailingClosureWithFunctionType(diag, *ce.args[i], paramTy, fd)) {
                 matched = false;
                 break;
             }
