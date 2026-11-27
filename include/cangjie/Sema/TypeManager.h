@@ -128,6 +128,11 @@ public:
     /** recover instance ty vars back to universal ty vars for err reporting */
     AST::ModalTy RecoverUnivTyVar(AST::ModalTy ty);
     SubstPack GetInstMapping();
+    /**
+     * Whether @p decl is a generic parameter declared inside the generic call or lambda that
+     * introduced the scope of @p ty. Such a type parameter is not in scope where @p ty is solved.
+     */
+    bool IsGenericParamDeclaredInTyVarScope(Ptr<TyVar> ty, const AST::GenericParamDecl& decl);
     void PackMapping(SubstPack& maps, const MultiTypeSubst m);
     void PackMapping(SubstPack& maps, const TypeSubst m);
     void PackMapping(SubstPack& maps, AST::GenericsTy& tv, AST::Ty& instTy);

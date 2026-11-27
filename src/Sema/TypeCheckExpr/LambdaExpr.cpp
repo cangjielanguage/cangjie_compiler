@@ -565,7 +565,7 @@ ModalTy TypeChecker::TypeCheckerImpl::SynLamExpr(ASTContext& ctx, LambdaExpr& le
     le.funcBody->retType->begin = le.begin;
     le.funcBody->retType->end = le.end;
     CJC_ASSERT(le.funcBody && !le.funcBody->paramLists.empty());
-    TyVarScope sc(typeManager);
+    TyVarScope sc(typeManager, &le);
     // While synthesizing the body of a lambda that is a direct argument of a generic call,
     // expressions carrying the lambda's contextual return type keep their ideal literal types
     // pending so generic type argument inference can unify them against the expected type.

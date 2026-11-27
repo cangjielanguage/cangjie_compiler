@@ -18,15 +18,24 @@
 #include "TypeCheckerImpl.h"
 #include "Diags.h"
 
+#include <set>
+
 namespace Cangjie {
 // scope of introducing placeholder type var
 class TyVarScope {
 public:
-    explicit TyVarScope(TypeManager& tyMgr);
+    explicit TyVarScope(TypeManager& tyMgr, Ptr<AST::Node> correspondingNode = nullptr);
     ~TyVarScope();
 
     TyVarScope(const TyVarScope& other) = delete;
     TyVarScope& operator =(const TyVarScope& other) = delete;
+    bool ContainsTyVar(Ptr<AST::GenericsTy> ty) const;
+    /**
+     * Whether @p decl is a generic parameter declared in the subtree of the node that introduced
+     * this scope. The set of such parameters is computed on first use and cached; the AST of the
+     * node does not change while the scope is alive.
+     */
+    bool ContainsGenericParam(const AST::GenericParamDecl& decl);
 
 private:
     friend class TypeManager;
@@ -34,6 +43,10 @@ private:
     std::vector<Ptr<AST::GenericsTy>> tyVars;
     TypeManager& tyMgr;
     std::string scope;
+    // The generic call or lambda whose instantiation introduces the type vars of this scope.
+    Ptr<AST::Node> correspondingCallOrLambda;
+    std::set<const AST::GenericParamDecl*> innerGenericParams;
+    bool innerGenericParamsBuilt;
 };
 
 // scope of type instantiation context

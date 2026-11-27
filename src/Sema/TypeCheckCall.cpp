@@ -2495,7 +2495,7 @@ std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::GetOrderedCandidates(co
 std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::MatchFunctionForCall(
     ASTContext& ctx, std::vector<Ptr<FuncDecl>>& candidates, CallExpr& ce, ModalTy target, SubstPack& typeMapping)
 {
-    TyVarScope ts(typeManager);
+    TyVarScope ts(typeManager, &ce);
     std::vector<std::vector<ModalTy>> argCombinations = GetArgsCombination(ctx, ce);
     if (!ce.args.empty() && argCombinations.empty()) {
         return {};

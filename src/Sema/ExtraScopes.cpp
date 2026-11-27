@@ -14,6 +14,7 @@
 #include "Promotion.h"
 #include "TypeCheckUtil.h"
 #include "cangjie/AST/Match.h"
+#include "cangjie/AST/Walker.h"
 #include <algorithm>
 
 namespace Cangjie {
@@ -59,7 +60,8 @@ std::vector<Ptr<Type>> GetEffectiveTypeArgsForCall(Expr& baseFunc, std::vector<P
 }
 }
 
-TyVarScope::TyVarScope(TypeManager& tyMgr) : tyMgr(tyMgr)
+TyVarScope::TyVarScope(TypeManager& tyMgr, Ptr<AST::Node> correspondingNode)
+    : tyMgr(tyMgr), correspondingCallOrLambda(correspondingNode), innerGenericParamsBuilt(false)
 {
     tyMgr.tyVarScopes.push_back(this);
 }
@@ -70,6 +72,28 @@ TyVarScope::~TyVarScope()
         tyMgr.ReleaseTyVar(tyVar);
     }
     tyMgr.tyVarScopes.pop_back();
+}
+
+bool TyVarScope::ContainsTyVar(Ptr<AST::GenericsTy> ty) const
+{
+    return std::find(tyVars.begin(), tyVars.end(), ty) != tyVars.end();
+}
+
+bool TyVarScope::ContainsGenericParam(const AST::GenericParamDecl& decl)
+{
+    if (!correspondingCallOrLambda) {
+        return false;
+    }
+    if (!innerGenericParamsBuilt) {
+        ConstWalker(correspondingCallOrLambda, [this](Ptr<const AST::Node> node) {
+            if (auto paramDecl = DynamicCast<AST::GenericParamDecl*>(node)) {
+                innerGenericParams.insert(paramDecl);
+            }
+            return VisitAction::WALK_CHILDREN;
+        }).Walk();
+        innerGenericParamsBuilt = true;
+    }
+    return innerGenericParams.count(&decl) > 0;
 }
 
 void TyVarScope::AddTyVar(Ptr<GenericsTy> tyVar)
