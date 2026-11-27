@@ -87,6 +87,13 @@ private:
     llvm::Constant* whereCondFn{nullptr};
     std::unordered_map<const CHIR::Type*, std::function<llvm::Value*(IRBuilder2&)>> genericParamsMap;
     /**
+     * Upper bounds of generic parameters are checked after all type arguments are compared:
+     * resolving a generic parameter may traverse nested type arguments whose shape is only
+     * validated by the comparison chain, so checking them earlier could dereference a
+     * 'TypeInfo' that does not have the expected structure.
+     */
+    std::vector<std::pair<llvm::Value*, const CHIR::Type*>> pendingUpperBoundChecks;
+    /**
      * This map is creating & using during 'GenerateWhereConditionFn', and will be cleared at quit time.
      * Record every inner type args local value.
      * eg: for 'Array<(Option<T>, Int64)>' map will contains:
