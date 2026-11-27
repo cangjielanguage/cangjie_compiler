@@ -472,6 +472,107 @@ void Translator::TranslateForInCondControlFlow(Ptr<Value>& condVar)
     currentBlock = delayExitFalseBlock;
 }
 
+// Save the value before its return conversion and perform that conversion after leaving the loop.
+void Translator::DeferForInReturnConversion(
+    const std::vector<Expression*>& boxing, Allocate& slot, Value& destination, Block& exit)
+{
+    auto firstConversion = boxing.back();
+    auto sourceValue = GetReturnConversionInput(*firstConversion);
+    auto type = sourceValue->GetType();
+    auto slotBlock = slot.GetParentBlock();
+    auto sourceSlot = builder.CreateExpression<Allocate>(builder.GetType<RefType>(type), type, slotBlock);
+    sourceSlot->MoveBefore(&slot);
+    auto initial = builder.CreateConstantExpression<NullLiteral>(type, slotBlock);
+    initial->MoveBefore(&slot);
+    auto initStore = builder.CreateExpression<Store>(builder.GetUnitTy(), initial->GetResult(),
+        sourceSlot->GetResult(), slotBlock);
+    initStore->MoveBefore(&slot);
+
+    auto save = builder.CreateExpression<Store>(builder.GetUnitTy(), sourceValue, sourceSlot->GetResult(),
+        firstConversion->GetParentBlock());
+    save->MoveBefore(firstConversion);
+    auto load = CreateAndAppendExpression<Load>(type, sourceSlot->GetResult(), &exit);
+    Value* previous = sourceValue;
+    Value* value = load->GetResult();
+    // Replay the conversion instructions, excluding the original Store.
+    for (auto it = boxing.rbegin(); it != boxing.rend() - 1; ++it) {
+        Value* selector = nullptr;
+        Value* clonedSelector = nullptr;
+        if (auto some = DynamicCast<Tuple>(*it)) {
+            selector = some->GetElementValues().front();
+            auto selectorExpr = StaticCast<LocalVar>(selector)->GetExpr();
+            clonedSelector = selectorExpr->Clone(builder, exit)->GetResult();
+        }
+        auto conversion = (*it)->Clone(builder, exit);
+        if (selector) {
+            conversion->ReplaceOperand(selector, clonedSelector);
+        }
+        conversion->SetDebugLocation((*it)->GetDebugLocation());
+        conversion->ReplaceOperand(previous, value);
+        previous = (*it)->GetResult();
+        value = conversion->GetResult();
+    }
+    auto oldStore = StaticCast<Store>(boxing.front());
+    auto result = builder.CreateExpression<Store>(oldStore->GetDebugLocation(), builder.GetUnitTy(),
+        value, &destination, &exit);
+    exit.AppendExpression(result);
+    for (auto expr : boxing) {
+        expr->RemoveSelfFromBlock();
+    }
+}
+
+void Translator::ForwardForInReturnValue(LocalVar& slot, Value& destination, const DebugLocation& loc)
+{
+    std::vector<Store*> stores;
+    std::vector<std::vector<Expression*>> boxedStores;
+    for (auto user : slot.GetUsers()) {
+        if (auto store = DynamicCast<Store>(user); store && store->GetLocation() == &slot) {
+            auto boxing = FindMovableReturnConversionChain(*store);
+            if (boxing.empty()) {
+                stores.emplace_back(store);
+            } else {
+                boxedStores.emplace_back(std::move(boxing));
+            }
+        }
+    }
+    if (!boxedStores.empty()) {
+        auto allocation = StaticCast<Allocate>(slot.GetExpr());
+        auto tagType = builder.GetUInt64Ty();
+        auto tag = builder.CreateExpression<Allocate>(builder.GetType<RefType>(tagType), tagType,
+            allocation->GetParentBlock());
+        tag->MoveBefore(allocation);
+        auto storeTag = [this, tag, tagType](Expression& before, uint64_t index) {
+            auto block = before.GetParentBlock();
+            auto literal = builder.CreateConstantExpression<IntLiteral>(tagType, block, index);
+            literal->MoveBefore(&before);
+            auto store = builder.CreateExpression<Store>(builder.GetUnitTy(), literal->GetResult(), tag->GetResult(),
+                block);
+            store->MoveBefore(&before);
+        };
+        for (auto store : stores) {
+            storeTag(*store, 0);
+        }
+        std::vector<uint64_t> indices;
+        std::vector<Block*> cases;
+        for (auto& boxing : boxedStores) {
+            auto index = static_cast<uint64_t>(cases.size()) + 1;
+            storeTag(*boxing.front(), index);
+            auto exit = CreateBlock();
+            DeferForInReturnConversion(boxing, *allocation, destination, *exit);
+            CreateAndAppendTerminator<Exit>(exit)->Set<SkipCheck>(SkipKind::SKIP_FORIN_EXIT);
+            cases.emplace_back(exit);
+            indices.emplace_back(index);
+        }
+        auto selected = CreateAndAppendExpression<Load>(tagType, tag->GetResult(), currentBlock);
+        auto unboxed = CreateBlock();
+        CreateAndAppendTerminator<MultiBranch>(selected->GetResult(), unboxed, indices, cases, currentBlock);
+        currentBlock = unboxed;
+    }
+    auto type = StaticCast<RefType>(slot.GetType())->GetBaseType();
+    auto load = CreateAndAppendExpression<Load>(loc, type, &slot, currentBlock);
+    CreateAndAppendWrappedStore(*load->GetResult(), destination, loc);
+}
+
 void Translator::UpdateDelayExitSignalInForInEnd(const ForIn& forIn)
 {
     Ptr<Block> delayExitTrueBlock = CreateBlock();
@@ -516,16 +617,12 @@ void Translator::UpdateDelayExitSignalInForInEnd(const ForIn& forIn)
     auto decreaseOne = CreateAndAppendExpression<BinaryExpression>(builder.GetInt64Ty(), BinaryExprKind::SUB,
         delayExitSignalVal->GetResult(), constOne->GetResult(), OverflowStrategy::WRAPPING, currentBlock);
     CreateAndAppendWrappedStore(*decreaseOne->GetResult(), *delayExitSignal);
-    Ptr<Value> funcRetValLocation = GetOuterBlockGroupReturnValLocation();
-    if (funcRetValLocation != nullptr && forInExprReturnMap.count(forIn.GetResult()) != 0) {
-        Ptr<Value> forInRetValLocation = forInExprReturnMap[forIn.GetResult()];
-        Ptr<Value> forInRetVal = CreateAndAppendExpression<Load>(
-            loc, Cangjie::StaticCast<RefType*>(forInRetValLocation->GetType())->GetBaseType(), forInRetValLocation,
-            currentBlock)->GetResult();
-        CreateAndAppendWrappedStore(*forInRetVal, *funcRetValLocation, loc);
-    }
     if (!tryCatchContext.empty()) {
         GenerateSignalCheckForThrow();
+    }
+    auto destination = GetOuterBlockGroupReturnValLocation();
+    if (auto slot = forInExprReturnMap.find(forIn.GetResult()); destination && slot != forInExprReturnMap.end()) {
+        ForwardForInReturnValue(*StaticCast<LocalVar>(slot->second), *destination, loc);
     }
     auto term = CreateAndAppendTerminator<Exit>(currentBlock);
     term->Set<SkipCheck>(SkipKind::SKIP_FORIN_EXIT);

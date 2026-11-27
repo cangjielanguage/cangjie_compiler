@@ -91,8 +91,8 @@ static bool IsMemberFuncOfExtend(const AST::Decl* decl)
 
 // True when `func` is a desugared default-value function whose param is a non copy type not
 // @~local; the body is translated as if wrapped in `exclave {}`.
-static bool IsImplicitExclaveDefaultParamFunc(const AST::FuncDecl& func,
-    const Cangjie::TypeManager& typeManager)
+static bool IsImplicitExclaveDefaultParamFunc(
+    const AST::FuncDecl& func, CHIRType& chirType, CHIRBuilder& builder)
 {
     if (!func.ownerFunc || !func.TestAttr(AST::Attribute::HAS_INITIAL)) {
         return false;
@@ -112,7 +112,7 @@ static bool IsImplicitExclaveDefaultParamFunc(const AST::FuncDecl& func,
             if (!Ty::IsTyCorrect(ty)) {
                 return false;
             }
-            return !const_cast<Cangjie::TypeManager&>(typeManager).IsCopyType(ty.Ty()) && ty.IsLocalType();
+            return ty.IsLocalType() && chirType.TranslateType(ty)->StripAllRefs()->IsLocalRegion(builder);
         }
     }
     return false;
@@ -250,7 +250,7 @@ Ptr<Value> Translator::Visit(const AST::FuncDecl& func)
     }
     // For desugared default-value functions whose param is a non copy not @~local type, the spec
     // requires the body be translated as if wrapped in exclave
-    if (IsImplicitExclaveDefaultParamFunc(func, typeManager)) {
+    if (IsImplicitExclaveDefaultParamFunc(func, chirTy, builder)) {
         auto subGroup = builder.CreateBlockGroup(*currentBlock->GetTopLevelFunc());
         auto exclave = CreateAndAppendTerminator<Exclave>(currentBlock);
         exclave->InitBody(*subGroup);

@@ -575,6 +575,55 @@ bool LeftTypeIsBoxOfRightType(const Type& left, const Type& right)
     return &right == boxType->GetBaseType();
 }
 
+/*
+How a struct or copy type is converted to interface:
+
+for a general struct S @~local, when converted to interface I @local?, it is boxed as I @~local,
+then trivially converted to I @local?.
+for a general struct S @~local, when converted to interface I @~local, it is trivial.
+for a general struct S @local?/@local!, when converted to interface I @local?, it is boxed directly on region.
+for a general struct S @local!, when converted to interface I @local!, it is boxed directly on region.
+
+for a copy type S @any mode, when converted to interface I @local?, it is first converted to S @~local,
+then boxed to I @~local, then trivially converted.
+for a copy type S @any mode, when converted to interface I @local!, it is directly boxed on region.
+for a copy type S @any mode, when converted to interface I @~local, it is first converted to S @~local,
+then boxed to I @~local.
+
+when a class or generic type (without copyable upperbound) is converted to interface, the operation is trivial,
+no region required.
+
+Iff boxed on region, a region is required (CHIR should check when a function has such operation,
+a region must be opened).
+*/
+static Value* BoxValueToReference(Value& value, Type& target, CHIRBuilder& builder, Block& block,
+    const DebugLocation& loc, std::vector<Expression*>& expressions)
+{
+    auto targetClass = DynamicCast<ClassType>(target.StripAllRefs());
+    auto sourceType = value.GetType();
+    bool toInterface = targetClass && targetClass->GetClassDef()->IsInterface();
+    bool copyable = toInterface && sourceType->IsCopyable(builder);
+    auto targetMode = target.StripAllRefs()->GetModalInfo().Local();
+
+    // A heap box can be widened to a maybe-local interface without changing its storage.
+    auto boxTarget = &target;
+    if (toInterface && targetMode == Mode::MAYBE && (copyable || !sourceType->IsModal())) {
+        boxTarget = target.GetDataType(builder);
+    }
+    auto source = &value;
+    if (copyable && targetMode != Mode::MUST && sourceType->IsModal()) {
+        auto [converted, casts] = TypeCastIfNeeded(
+            value, *sourceType->GetDataType(builder), builder, block, loc, false);
+        expressions.insert(expressions.end(), casts.begin(), casts.end());
+        source = converted;
+    }
+    auto box = builder.CreateExpression<Box>(loc, boxTarget, source, &block);
+    expressions.emplace_back(box);
+    auto [converted, casts] = TypeCastIfNeeded(*box->GetResult(), target, builder, block, loc, false);
+    expressions.insert(expressions.end(), casts.begin(), casts.end());
+    return converted;
+}
+
 std::pair<Value*, std::vector<Expression*>> BoxIfNeeded(
     Value& val, Type& expectedTy, CHIRBuilder& builder, Block& parentBlock, const DebugLocation& loc, bool needCheck)
 {
@@ -602,9 +651,8 @@ std::pair<Value*, std::vector<Expression*>> BoxIfNeeded(
             newExprs.emplace_back(loadSrc);
             boxSrcVal = loadSrc->GetResult();
         }
-        auto ret = builder.CreateExpression<Box>(loc, &expectedTy, boxSrcVal, &parentBlock);
-        newExprs.emplace_back(ret);
-        return {ret->GetResult(), newExprs};
+        auto result = BoxValueToReference(*boxSrcVal, expectedTy, builder, parentBlock, loc, newExprs);
+        return {result, std::move(newExprs)};
     } else if (srcIsReferenceTy && dstIsValueTy) {
         if (expectedTy.IsRef()) {
             auto ret = builder.CreateExpression<UnBoxToRef>(loc, &expectedTy, &val, &parentBlock);
@@ -636,6 +684,75 @@ std::pair<Value*, std::vector<Expression*>> TypeCastOrBoxIfNeeded(
         return ret;
     }
     return TypeCastIfNeeded(val, expectedTy, builder, parentBlock, loc, needCheck);
+}
+
+/*
+ * A return conversion is the chain that adapts an already evaluated return expression to the return slot.
+ * It can contain a Box, a std.core.Option.Some construction, or both, with ClassStaticCast
+ * instructions between or after them. A Box converts a value to a reference representation,
+ * such as a struct to its interface. Option.Some is a regular enum constructor in the AST
+ * seen by CHIR. It lowers to a Tuple with a constant constructor selector and the value passed to Some.
+ * An implicit conversion to ?I or ??I can therefore appear as a Box followed by one or more Some tuples.
+ * Modal Sema checks the original return expression.
+ *
+ * When an allocation in the chain belongs to the caller's region, evaluate the original return expression
+ * in the current region, close that region if open, then execute the chain and return.
+ * The CHIR return slot is external to the current region. SetMemRegion uses this rule
+ * for both region discovery and placement of EndRegion. For try/finally and for-in,
+ * the translator keeps the value of the return expression across cleanup or loop exit and completes the
+ * conversion on the path that actually returns it.
+ *
+ * A movable chain is local to a single basic block and each intermediate result is
+ * consumed only by the next instruction in the chain. The search starts at the Store
+ * and returns instructions in reverse execution order, ending at the first Box or
+ * Some. Operand evaluation, including any casts before that first Box or Some, stays
+ * in its original place. A return conversion chain must contain a Box or Some.
+ */
+Value* GetReturnConversionInput(const Expression& expr)
+{
+    if (auto box = DynamicCast<const Box>(&expr)) {
+        return box->GetSourceValue();
+    }
+    if (auto cast = DynamicCast<const ClassStaticCast>(&expr)) {
+        return cast->GetSourceValue();
+    }
+    auto tuple = DynamicCast<const Tuple>(&expr);
+    auto enumType = tuple ? DynamicCast<EnumType>(tuple->GetResult()->GetType()) : nullptr;
+    if (!enumType || !enumType->IsOption()) {
+        return nullptr;
+    }
+    const auto elements = tuple->GetElementValues();
+    constexpr size_t someOperandCount = 2;
+    if (elements.size() != someOperandCount) {
+        return nullptr;
+    }
+    auto selector = DynamicCast<LocalVar>(elements.front());
+    return selector && Is<Constant>(selector->GetExpr()) ? elements.back() : nullptr;
+}
+
+std::vector<Expression*> FindMovableReturnConversionChain(Store& store)
+{
+    std::vector<Expression*> chain{&store};
+    size_t conversionEnd = 0;
+    auto value = store.GetValue();
+    while (auto local = DynamicCast<LocalVar>(value)) {
+        auto expr = local->GetExpr();
+        auto users = local->GetUsers();
+        if (expr->GetParentBlock() != store.GetParentBlock() || users.size() != 1 || users.front() != chain.back()) {
+            break;
+        }
+        auto input = GetReturnConversionInput(*expr);
+        if (!input || input->GetType()->IsNothing()) {
+            break;
+        }
+        chain.emplace_back(expr);
+        if (Is<Box>(expr) || Is<Tuple>(expr)) {
+            conversionEnd = chain.size();
+        }
+        value = input;
+    }
+    chain.resize(conversionEnd);
+    return chain;
 }
 
 bool HasNothingType(Type& type)

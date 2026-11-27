@@ -90,6 +90,7 @@ llvm::Value* GenerateFuncPtrForAutoEnv(IRBuilder2& irBuilder, CHIRInvokeWrapper&
 
 void GenIRToUnboxResult(IRBuilder2& irBuilder, const CHIRInvokeWrapper& invoke)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     auto& cgCtx = irBuilder.GetCGModule().GetCGContext();
     auto thisValue = **(irBuilder.GetCGModule() | invoke.GetThisParam());
     auto originalNonRefVal = cgCtx.GetOriginalNonRefValOfBoxedValue(thisValue);
@@ -100,7 +101,7 @@ void GenIRToUnboxResult(IRBuilder2& irBuilder, const CHIRInvokeWrapper& invoke)
     auto [handleBoxedBB, handleEndBB] =
         Vec2Tuple<2>(irBuilder.CreateAndInsertBasicBlocks({"handle_boxed", "handle_end"}));
     auto thisValueTI = irBuilder.GetTypeInfoFromObject(thisValue,
-        DeRef(*invoke.GetThisParam()->GetType())->IsLocalRegion());
+        DeRef(*invoke.GetThisParam()->GetType())->IsLocalRegion(chirBuilder));
     irBuilder.CreateCondBr(irBuilder.CreateTypeInfoIsReferenceCall(thisValueTI), handleEndBB, handleBoxedBB);
 
     irBuilder.SetInsertPoint(handleBoxedBB);
@@ -116,6 +117,7 @@ void GenIRToUnboxResult(IRBuilder2& irBuilder, const CHIRInvokeWrapper& invoke)
 
 llvm::Value* CodeGen::GenerateInvoke(IRBuilder2& irBuilder, CHIRInvokeWrapper invoke)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     irBuilder.SetCHIRExpr(&invoke);
     auto& cgMod = irBuilder.GetCGModule();
     std::vector<CGValue*> argsVal;
@@ -129,7 +131,7 @@ llvm::Value* CodeGen::GenerateInvoke(IRBuilder2& irBuilder, CHIRInvokeWrapper in
         funcPtr = GenerateFuncPtrForAutoEnv(irBuilder, invoke);
     } else {
         auto thisTI = irBuilder.GetTypeInfoFromObject(**(irBuilder.GetCGModule() | invoke.GetObject()),
-            objType->IsLocalRegion());
+            objType->IsLocalRegion(chirBuilder));
         funcPtr = GenerateFuncPtrForNonAutoEnv(irBuilder, thisTI, invoke);
     }
     auto funcType = invoke.GetMethodType();

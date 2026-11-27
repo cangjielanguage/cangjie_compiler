@@ -362,17 +362,17 @@ public:
 
     Type* StripAllRefs() const;
 
-    bool IsCopyable() const;
+    bool IsCopyable(CHIRBuilder& builder) const;
 
-    bool IsLocalRegion() const;
+    bool IsLocalRegion(CHIRBuilder& builder) const;
 
     /*
      * @brief Whether a value of this type is *required* to live in the local region, i.e. its mode
      *        is `local!` (`MUST`) rather than `local?` (`MAYBE`).
      */
-    bool IsMustLocalRegion() const;
+    bool IsMustLocalRegion(CHIRBuilder& builder) const;
 
-    bool IsMaybeLocalRegion() const;
+    bool IsMaybeLocalRegion(CHIRBuilder& builder) const;
 
     bool IsReferenceTypeWithRefDims(size_t dims) const;
 

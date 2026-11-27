@@ -25,14 +25,6 @@
 using namespace Cangjie::CHIR;
 
 namespace {
-/// Effective modal of an instance member variable in a context with \p receiverModal.
-/// Members marked with the DEMODE attribute decouple from the receiver and always report the
-/// default (non-local) modal; other members inherit the receiver's modal.
-ModalInfo GetInstanceMemberVarAccessModal(const MemberVarInfo& member, ModalInfo receiverModal)
-{
-    return member.TestAttr(Attribute::DEMODE) ? ModalInfo{} : receiverModal;
-}
-
 bool IsCopyableInterfaceDef(ClassDef& def)
 {
     if (IsExpectedCustomType(*def.GetType(), Cangjie::CORE_PACKAGE_NAME, std::string(Cangjie::COPY_NAME))) {
@@ -46,14 +38,34 @@ bool IsCopyableInterfaceDef(ClassDef& def)
     return false;
 }
 
-bool ExtendImplementsCopyable(const ExtendDef& extend)
+bool ImplementsCopyable(const CustomTypeDef& def)
 {
-    for (auto iface : extend.GetImplementedInterfaceDefs()) {
-        if (IsCopyableInterfaceDef(*iface)) {
-            return true;
+    auto interfaces = def.GetImplementedInterfaceDefs();
+    return std::any_of(interfaces.begin(), interfaces.end(), [](auto interfaceDef) {
+        return IsCopyableInterfaceDef(*interfaceDef);
+    });
+}
+
+bool MatchesCopyableExtension(const ExtendDef& extend, Type& type, CHIRBuilder& builder)
+{
+    auto pattern = extend.GetExtendedType();
+    auto [matches, typeArgs] = pattern->CalculateGenericTyMapping(type);
+    if (!matches || ReplaceRawGenericArgType(*pattern, typeArgs, builder) != &type) {
+        return false;
+    }
+    for (const auto& [param, arg] : typeArgs) {
+        for (auto bound : param->GetUpperBounds()) {
+            auto boundType = bound->StripAllRefs();
+            if (IsExpectedCustomType(*boundType, Cangjie::CORE_PACKAGE_NAME, std::string(Cangjie::COPY_NAME))) {
+                if (!arg->IsCopyable(builder)) {
+                    return false;
+                }
+            } else if (!arg->IsEqualOrSubTypeOf(*ReplaceRawGenericArgType(*bound, typeArgs, builder), builder)) {
+                return false;
+            }
         }
     }
-    return false;
+    return true;
 }
 } // namespace
 
@@ -185,59 +197,57 @@ Type* Type::StripAllRefs() const
     return baseTy;
 }
 
-bool Type::IsCopyable() const
+bool Type::IsCopyable(CHIRBuilder& builder) const
 {
-    if (IsPrimitive() || IsCPointer() || IsCString() || IsVoid() || IsVArray()) {
+    if (IsPrimitive() || IsCPointer() || IsCString() || IsVoid()) {
         return true;
     }
-    if (IsStruct()) {
-        auto structDef = StaticCast<StructType>(this)->GetStructDef();
-        if (structDef->IsCopyable()) {
+    if (IsTuple() || IsVArray()) {
+        const auto& elements = GetTypeArgs();
+        return std::all_of(elements.begin(), elements.end(), [&builder](auto element) {
+            return element->IsCopyable(builder);
+        });
+    }
+    if (auto generic = DynamicCast<GenericType>(this)) {
+        const auto& bounds = generic->GetUpperBounds();
+        return std::any_of(bounds.begin(), bounds.end(), [](auto bound) {
+            auto classType = DynamicCast<ClassType>(bound->StripAllRefs());
+            return classType && classType->GetClassDef() && IsCopyableInterfaceDef(*classType->GetClassDef());
+        });
+    }
+    auto structure = DynamicCast<StructType>(this);
+    if (!structure) {
+        return false;
+    }
+    auto def = structure->GetStructDef();
+    if (def->IsCopyable()) {
+        return true;
+    }
+    for (auto extend : def->GetExtends()) {
+        if (!ImplementsCopyable(*extend)) {
+            continue;
+        }
+        // Match the actual type arguments and constraints before using the extension.
+        if (MatchesCopyableExtension(*extend, *GetDataType(builder), builder)) {
             return true;
         }
-        for (auto extend : structDef->GetExtends()) {
-            if (ExtendImplementsCopyable(*extend)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    if (IsGeneric()) {
-        // Generic is copyable when some upper bound is / inherits Copyable (e.g. T <: B <: Copyable).
-        for (auto upper : StaticCast<const GenericType>(this)->GetUpperBounds()) {
-            auto base = upper->StripAllRefs();
-            if (auto classTy = DynamicCast<ClassType>(base); classTy && classTy->GetClassDef() != nullptr) {
-                if (IsCopyableInterfaceDef(*classTy->GetClassDef())) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-    if (IsTuple()) {
-        for (auto arg : GetTypeArgs()) {
-            if (!arg->IsCopyable()) {
-                return false;
-            }
-        }
-        return true;
     }
     return false;
 }
 
-bool Type::IsLocalRegion() const
+bool Type::IsLocalRegion(CHIRBuilder& builder) const
 {
-    return IsModal() && !IsCopyable();
+    return IsModal() && !IsCopyable(builder);
 }
 
-bool Type::IsMustLocalRegion() const
+bool Type::IsMustLocalRegion(CHIRBuilder& builder) const
 {
-    return modal.Local() == Mode::MUST && !IsCopyable();
+    return modal.Local() == Mode::MUST && !IsCopyable(builder);
 }
 
-bool Type::IsMaybeLocalRegion() const
+bool Type::IsMaybeLocalRegion(CHIRBuilder& builder) const
 {
-    return modal.Local() == Mode::MAYBE && !IsCopyable();
+    return modal.Local() == Mode::MAYBE && !IsCopyable(builder);
 }
 
 bool Type::IsReferenceTypeWithRefDims(size_t dims) const
@@ -568,7 +578,7 @@ std::vector<Type*> CustomType::CalculateCurDefInstantiatedMemberTys(CHIRBuilder&
     std::vector<Type*> ret;
     for (auto& var : def->GetDirectInstanceVars()) {
         auto memberTy = ReplaceRawGenericArgType(*var.type, replaceTable, builder);
-        if (auto accessModal = GetInstanceMemberVarAccessModal(var, GetModalInfo());
+        if (auto accessModal = var.TestAttr(Attribute::DEMODE) ? ModalInfo{} : GetModalInfo();
             accessModal.Local() != Mode::NONE) {
             memberTy = builder.WithModal(memberTy, accessModal);
         }

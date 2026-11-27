@@ -256,6 +256,7 @@ llvm::Value* HandleGetElementRef(IRBuilder2& irBuilder, const CHIR::GetElementRe
 
 void HandleStoreElementRef(IRBuilder2& irBuilder, const CHIR::StoreElementRef& storeElementRef)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     auto& cgMod = irBuilder.GetCGModule();
     auto rhs = storeElementRef.GetValue();
     auto lhs = storeElementRef.GetBase();
@@ -275,7 +276,7 @@ void HandleStoreElementRef(IRBuilder2& irBuilder, const CHIR::StoreElementRef& s
         // The box region follows the struct value's modal: a `S @local!` this must be
         // boxed into the region, and its reference-bearing payload slots are then
         // region->heap edges that need the modal-aware barrier.
-        bool boxInLocalRegion = srcCGType->GetOriginal().IsLocalRegion();
+        bool boxInLocalRegion = srcCGType->GetOriginal().IsLocalRegion(chirBuilder);
         auto payloadWriteKind = boxInLocalRegion ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
         auto tmp = irBuilder.CallClassIntrinsicAlloc({typeInfoOfSrc, size}, boxInLocalRegion);
         auto payloadPtr = irBuilder.GetPayloadFromObject(tmp);

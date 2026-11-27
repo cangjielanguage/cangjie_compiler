@@ -1196,32 +1196,80 @@ bool TypeChecker::TypeCheckerImpl::ChkCoalescingExpr(ASTContext& ctx, ModalTy tg
         return false;
     }
     CJC_ASSERT(leftTy);
-    // Non-copy Option payload inherits Option's modal; Copyable payload may demode freely.
-    auto payloadTy = leftTy->typeArgs[0];
-    if (!typeManager.IsCopyType(payloadTy.Ty())) {
-        payloadTy = payloadTy.With(leftTy.Mode());
-    }
-    if (tgtTy != nullptr && !typeManager.IsSubtype(payloadTy, tgtTy)) {
-        // Did not report errors before. Raise a new error message.
-        if (Ty::IsTyCorrect(payloadTy)) {
-            DiagMismatchedTypesWithFoundTy(diag, *be.leftExpr, tgtTy, payloadTy);
+    auto payload = leftTy->TyArg(0);
+    bool isCopyType = typeManager.IsCopyType(payload);
+    // Like match branches, an external @local! value contributes @local? to the result.
+    auto branchMode = [&](const Expr& expr) -> ModalInfo {
+        auto mode = expr.TyMode();
+        if (!isCopyType && mode.local == Mode::FULL &&
+            (IsExternalLocal(ctx, expr) || HasExternalLocalBranch(ctx, expr))) {
+            return {Mode::HALF};
+        }
+        return mode;
+    };
+    auto resultTy = ModalTy{payload, branchMode(*be.leftExpr)};
+    auto targetForResult = [tgtTy](ModalInfo mode) {
+        // Keep an inferred @local? result visible to modal checks on the enclosing expression.
+        return tgtTy && tgtTy.Mode().local == Mode::FULL && mode.local == Mode::HALF
+            ? tgtTy.With(mode)
+            : tgtTy;
+    };
+    auto resultTargetTy = targetForResult(resultTy.Mode());
+    // Check the unwrapped left operand before using the expected type to check the fallback.
+    if (resultTargetTy && !typeManager.IsSubtype(resultTy, resultTargetTy)) {
+        if (resultTy.IsCorrect()) {
+            DiagMismatchedTypesWithFoundTy(diag, *be.leftExpr, tgtTy, resultTy);
         }
         be.SetTy({TypeManager::GetInvalidTy()});
         return false;
     }
-    auto realTgtTy = (tgtTy != nullptr) ? tgtTy : payloadTy;
-    if (!CheckWithNegCache(ctx, realTgtTy, be.rightExpr.get())) {
+    // Without an expected result type, use the unwrapped left operand to check the right operand.
+    auto rightTargetTy = tgtTy != nullptr ? tgtTy : resultTy;
+    auto checkFallback = [&](ModalTy target) {
+        auto checkpoint = PData::CommitScope(typeManager.constraints);
+        auto suppressed = DiagSuppressor(diag);
+        if (CheckWithNegCache(ctx, target, be.rightExpr.get())) {
+            suppressed.ReportDiag();
+            return true;
+        }
+        PData::Reset(typeManager.constraints);
+        return false;
+    };
+    // Prefer the contextual mode for literals and constructors. Without a target, a fallback
+    // of either mode may join the payload at @local?. A @local! target also needs this check
+    // so the enclosing expression can diagnose a fallback that makes the result @local?.
+    bool canJoinAtLocalHalf = !isCopyType && rightTargetTy.Mode().local != Mode::HALF &&
+        (!tgtTy || rightTargetTy.Mode().local == Mode::FULL);
+    bool checked = canJoinAtLocalHalf &&
+        (checkFallback(rightTargetTy) || checkFallback(rightTargetTy.With({Mode::HALF})));
+    if (!checked && !CheckWithNegCache(ctx, rightTargetTy, be.rightExpr.get())) {
         be.SetTy({TypeManager::GetInvalidTy()});
-        DiagMismatchedTypes(diag, *be.rightExpr, realTgtTy);
+        DiagMismatchedTypes(diag, *be.rightExpr, rightTargetTy);
         return false;
     }
-    be.SetTy(realTgtTy);
+    // The result can come from either branch. In particular, @~local and @local! join at @local?.
+    auto resultMode = resultTy.Mode();
+    if (auto right = be.rightExpr.get(); !isCopyType && !right->GetTy()->IsNothing()) {
+        resultMode = resultMode | branchMode(*right);
+    }
+    if (resultMode != resultTy.Mode()) {
+        resultTy = resultTy.With(resultMode);
+        resultTargetTy = targetForResult(resultMode);
+        if (resultTargetTy && !typeManager.IsSubtype(resultTy, resultTargetTy)) {
+            if (resultTy.IsCorrect()) {
+                DiagMismatchedTypesWithFoundTy(diag, *be.rightExpr, tgtTy, resultTy);
+            }
+            be.SetTy({TypeManager::GetInvalidTy()});
+            return false;
+        }
+    }
+    be.SetTy(resultTargetTy ? resultTargetTy : resultTy);
     return true;
 }
 
 ModalTy TypeChecker::TypeCheckerImpl::SynCoalescingExpr(ASTContext& ctx, BinaryExpr& be)
 {
-    if (!ChkCoalescingExpr(ctx, ModalTy{}, be)) {
+    if (!ChkCoalescingExpr(ctx, {}, be)) {
         be.SetTy({TypeManager::GetInvalidTy()});
     }
     return be.GetTy();

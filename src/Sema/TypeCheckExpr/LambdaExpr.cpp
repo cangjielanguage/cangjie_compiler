@@ -470,10 +470,15 @@ bool TypeChecker::TypeCheckerImpl::SolveLamExprParamTys(ASTContext& ctx, AST::La
             instTy = ApplyLamParamModal(typeManager, instTy, node->GetTy());
             node->SetTy(typeManager.ReplaceIdealTy(instTy));
         }
+        // The instantiated parameter types are tentative until the body checks successfully.
+        DiagSuppressor ds(diag);
         if (Synthesize({ctx, SynPos::EXPR_ARG}, le.funcBody.get()).IsCorrect() && le.funcBody->body &&
             le.funcBody->body->GetTy().IsCorrect()) {
             le.SetTy(le.funcBody->GetTy());
             successful = true;
+        }
+        if (successful || !IsAnyParamTypeOmitted(le)) {
+            ds.ReportDiag();
         }
     }
     if (!successful && DiagInferParamTyFail(diag, le)) {

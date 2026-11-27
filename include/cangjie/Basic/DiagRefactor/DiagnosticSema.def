@@ -422,7 +422,8 @@ WARNING(sema_hide_must_at_end, APILEVEL_CHECK, "annotation '%s' must be placed b
 
 // modal type
 ERROR(sema_external_local_arg, "cannot pass argument of external %s to @local! %s")
-ERROR(sema_internal_local_return, "cannot return expression of internal %s mode")
+ERROR(sema_internal_local_return, "cannot return expression of internal @local! mode")
+ERROR(sema_internal_local_half_return, "cannot return this expression of @local? mode outside exclave")
 ERROR(sema_exclave_outside_function, "exclave must be used in a function")
 ERROR(sema_exclave_invalid_func_signature,
     "exclave must be used in function with @local! non copy param or @local!/@local? non copy return type")
@@ -432,7 +433,7 @@ ERROR(sema_abstract_exclave_func, "abstract function '%s' cannot be exclave")
 ERROR(sema_copy_struct_bad_field, "cannot declare field '%s' of non copy type '%s' in copy type '%s'")
 ERROR(sema_illegal_copy_type_usage, "'Copyable' can only be used as a struct supertype or a generic upper bound")
 ERROR(sema_bad_capture_local, "cannot capture %s variable '%s' in %s %s")
-ERROR(sema_bad_local_assignment, "cannot assign%s to expression of '%s' type")
+ERROR(sema_bad_local_assignment, "cannot assign%s expression to expression of '%s' type")
 ERROR(sema_bad_local_half_ma, "cannot assign to member of @local? value of non copy type outside its constructor"
     " and finalizer")
 ERROR(sema_invalid_exclave, "cannot use exclave expression in %s")

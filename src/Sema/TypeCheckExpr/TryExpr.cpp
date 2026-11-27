@@ -17,6 +17,31 @@ using namespace Cangjie;
 using namespace Sema;
 using namespace TypeCheckUtil;
 
+namespace {
+std::set<ModalTy> CollectTryBranchTys(TryExpr& te)
+{
+    std::vector<Ptr<Block>> branches;
+    if (te.handlers.empty()) {
+        branches.push_back(te.tryBlock.get());
+        for (auto& cb : te.catchBlocks) {
+            branches.push_back(cb.get());
+        }
+    } else {
+        branches.push_back(te.tryLambda->funcBody->body.get());
+        for (auto& h : te.handlers) {
+            branches.push_back(h.desugaredLambda->funcBody->body.get());
+        }
+    }
+    std::set<ModalTy> branchTys;
+    for (auto& b : branches) {
+        if (b && b->GetTy().IsCorrect() && !b->GetTy()->IsNothing()) {
+            branchTys.insert(b->GetTy());
+        }
+    }
+    return branchTys;
+}
+} // namespace
+
 ModalTy TypeChecker::TypeCheckerImpl::SynTryWithResourcesExpr(ASTContext& ctx, TryExpr& te)
 {
     auto resourceDecl = importManager.GetCoreDecl("Resource");
@@ -242,8 +267,11 @@ bool TypeChecker::TypeCheckerImpl::ChkTryExpr(ASTContext& ctx, ModalTy tgtTy, Tr
         te.SetTy({TypeManager::GetNothingTy()});
         return true;
     }
-    // A result branch that may be an external @local! makes the whole try an @local? value.
     ModalTy ty = isWellTyped ? tgtTy : ModalTy{TypeManager::GetInvalidTy()};
+    if (isWellTyped) {
+        ty = JoinCopyBranches(ty, CollectTryBranchTys(te), te.curFile);
+    }
+    // A result branch that may be an external @local! makes the whole try an @local? value.
     if (isWellTyped && ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
         !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, te)) {
         ty = ty.With(ModalInfo{Mode::HALF});

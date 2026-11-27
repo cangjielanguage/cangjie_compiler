@@ -268,7 +268,9 @@ void AutoBoxing::TryOptionBox(ModalTy target, Expr& expr)
         // Nested Option keeps the same modal as the outer target (e.g. ??T @local!).
         TryOptionBox(enumTy.typeArgs[0].With(target.Mode()), expr);
     }
-    if (expr.GetTy().IsCorrect()) {
+    // Keep the source modal until CHIR chooses where to box the interface payload.
+    if (expr.GetTy().IsCorrect() &&
+        !(Is<InterfaceTy>(enumTy.TyArg(0)) && (expr.GetTy()->IsStruct() || typeManager.IsCopyType(expr.DataTy())))) {
         expr.SetTy(expr.GetTy().With(target.Mode()));
         if (expr.desugarExpr) {
             expr.desugarExpr->SetTy(expr.GetTy());

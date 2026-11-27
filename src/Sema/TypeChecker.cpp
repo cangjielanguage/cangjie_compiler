@@ -122,7 +122,7 @@ bool TypeChecker::TypeCheckerImpl::CheckBodyRetType(ASTContext& ctx, FuncBody& f
             fb.retType->SetTy({TypeManager::GetInvalidTy()});
             return false;
         }
-        fb.retType->SetTy(CalcFuncRetTyFromBody(fb));
+        fb.retType->SetTy(CalcFuncRetTyFromBody(ctx, fb));
         bool isWellTyped = fb.retType->GetTy().IsCorrect();
         if (fb.retType->GetTy()->HasQuestTy()) {
             isWellTyped = false;
@@ -1169,6 +1169,7 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
     }
 
     bool chkRet = false;
+    bool checkResultType = false;
     auto realTarget = typeManager.TryGreedySubst(target);
     if (realTarget->IsPlaceholder() && !AcceptPlaceholderTarget(*node)) {
         auto& cst = typeManager.constraints[RawStaticCast<GenericsTy*>(realTarget.get())];
@@ -1196,6 +1197,7 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
         switch (node->astKind) {
             case ASTKind::IF_EXPR: {
                 chkRet = ChkIfExpr(*curCtx, realTarget, *StaticAs<ASTKind::IF_EXPR>(node));
+                checkResultType = true;
                 break;
             }
             case ASTKind::ASSIGN_EXPR: {
@@ -1250,7 +1252,9 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
                 break;
             }
             case ASTKind::BINARY_EXPR: {
-                chkRet = ChkBinaryExpr(ctx, realTarget, *StaticAs<ASTKind::BINARY_EXPR>(node));
+                auto binary = StaticAs<ASTKind::BINARY_EXPR>(node);
+                chkRet = ChkBinaryExpr(ctx, realTarget, *binary);
+                checkResultType = binary->op == TokenKind::COALESCING;
                 break;
             }
             case ASTKind::INC_OR_DEC_EXPR: {
@@ -1273,6 +1277,7 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
                 break;
             case ASTKind::MATCH_EXPR: {
                 chkRet = ChkMatchExpr(*curCtx, realTarget, *StaticAs<ASTKind::MATCH_EXPR>(node));
+                checkResultType = true;
                 break;
             }
                 // These patterns are supported, so do type infer framework.
@@ -1311,6 +1316,7 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
             }
             case ASTKind::TRY_EXPR: {
                 chkRet = ChkTryExpr(*curCtx, realTarget, *StaticAs<ASTKind::TRY_EXPR>(node));
+                checkResultType = true;
                 break;
             }
             case ASTKind::RETURN_EXPR: {
@@ -1381,6 +1387,12 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
         node->GetTy() == StaticAs<ASTKind::EXPR>(node)->desugarExpr->GetTy());
     ctx.targetTypeMap[node] = ModalTy{};
     node->SetTy(typeManager.TryGreedySubst(node->GetTy()));
+    // Contextual checking of a join can produce a different result type from the target.
+    if (chkRet && checkResultType && !typeManager.IsSubtype(node->GetTy(), typeManager.TryGreedySubst(realTarget))) {
+        DiagMismatchedTypes(diag, *node, realTarget);
+        node->SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
     return chkRet;
 }
 
@@ -2932,7 +2944,7 @@ void TypeChecker::TypeCheckerImpl::CheckOverflow(Node& node)
     walker.Walk();
 }
 
-ModalTy TypeChecker::TypeCheckerImpl::CalcFuncRetTyFromBody(const FuncBody& fb)
+ModalTy TypeChecker::TypeCheckerImpl::CalcFuncRetTyFromBody(const ASTContext& ctx, const FuncBody& fb)
 {
     if (!fb.body) {
         return {TypeManager::GetInvalidTy()};
@@ -2946,7 +2958,8 @@ ModalTy TypeChecker::TypeCheckerImpl::CalcFuncRetTyFromBody(const FuncBody& fb)
     ModalTy bodyTy = lastNode->IsDecl() ? ModalTy{TypeManager::GetPrimitiveTy(TypeKind::TYPE_UNIT)} : lastNode->GetTy();
     ModalTy retTy = bodyTy;
     std::set<ModalTy> retTys;
-    Walker(fb.body.get(), [&retTys](auto node) {
+    bool isSpawnTask = IsSpawnTaskBody(ctx, fb);
+    Walker(fb.body.get(), [&retTys, isSpawnTask](auto node) {
         CJC_ASSERT(node);
         if (node->astKind == ASTKind::FUNC_DECL || node->astKind == ASTKind::LAMBDA_EXPR) {
             return VisitAction::SKIP_CHILDREN;
@@ -2955,6 +2968,10 @@ ModalTy TypeChecker::TypeCheckerImpl::CalcFuncRetTyFromBody(const FuncBody& fb)
                 retTys.emplace(re->expr->GetTy());
             }
         } else if (auto exclave = DynamicCast<ExclaveExpr>(node)) {
+            // An exclave in a spawn task is invalid and contributes no return type.
+            if (isSpawnTask) {
+                return VisitAction::SKIP_CHILDREN;
+            }
             if (exclave->body->GetTy().IsCorrect()) {
                 // An exclave block yields a local value. Its contribution to the inferred
                 // return type carries the body's modal as-is: when the body's last expression

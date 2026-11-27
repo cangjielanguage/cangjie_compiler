@@ -432,12 +432,6 @@ void CjoManagerImpl::SetImportedCopyTypes(const std::vector<Ptr<Package>>& packa
     auto markCopyType = [this](Ptr<Decl> node) {
         auto decl = DynamicCast<InheritableDecl>(node);
         auto structDecl = DynamicCast<StructDecl>(node);
-        if (auto extend = DynamicCast<ExtendDecl>(node); extend && extend->extendedType) {
-            auto extendedTy = typeManager.SubstituteTypeAliasInTy(extend->extendedType->GetTy());
-            if (extendedTy.IsCorrect()) {
-                structDecl = DynamicCast<StructDecl>(Ty::GetDeclOfTy(extendedTy.Ty()));
-            }
-        }
         if (!structDecl) {
             return;
         }

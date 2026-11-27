@@ -3906,7 +3906,7 @@ void CHIRChecker::CheckTypeCast(const TypeCast& expr, const Function& topLevelFu
     }
     auto* srcTy = expr.GetSourceType()->StripAllRefs();
     auto* dstTy = expr.GetTargetType()->StripAllRefs();
-    if (srcTy->IsCopyable() || srcTy->GetModalInfo().IsEqualOrSubModal(dstTy->GetModalInfo())) {
+    if (srcTy->IsCopyable(builder) || srcTy->GetModalInfo().IsEqualOrSubModal(dstTy->GetModalInfo())) {
         return;
     }
     auto errMsg = "ClassStaticCast must not change modal of non-copyable type, source is " + srcTy->ToString() +

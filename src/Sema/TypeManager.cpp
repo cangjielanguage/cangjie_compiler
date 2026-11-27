@@ -1371,7 +1371,12 @@ bool TypeManager::IsCopyType(DataTy ty)
     }
     auto decl = Ty::GetDeclOfTy(ty);
     if (auto structDecl = DynamicCast<StructDecl>(decl)) {
-        return structDecl->IsCopyType();
+        if (structDecl->IsCopyType()) {
+            return true;
+        }
+        auto extendedInterfaces = GetAllExtendInterfaceTy(*ty);
+        return std::any_of(extendedInterfaces.begin(), extendedInterfaces.end(),
+            [this](DataTy interfaceTy) { return IsCopyInterfaceTy(interfaceTy); });
     }
     return false;
 }
@@ -1670,27 +1675,37 @@ bool TypeManager::IsTyExtendInterface(const Ty& classTy, const Ty& interfaceTy)
     return false;
 }
 
+namespace {
+bool IsExtendTypeMatch(TypeManager& typeManager, const ExtendDecl& extend, const std::vector<DataTy>& typeArgs,
+    TypeSubst& typeMapping)
+{
+    if (!extend.extendedType || !extend.extendedType->GetTy() ||
+        extend.extendedType->GetTy()->TyArgs().size() != typeArgs.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < typeArgs.size(); ++i) {
+        typeMapping.merge(GenerateTypeMappingByTy(extend.extendedType->GetTy()->TyArg(i), typeArgs[i]));
+    }
+    for (size_t i = 0; i < typeArgs.size(); ++i) {
+        auto extendedArg = typeManager.GetInstantiatedTy(extend.extendedType->GetTy()->TyArg(i), typeMapping);
+        if (extendedArg != typeArgs[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
 bool TypeManager::HasExtendInterfaceTyHelper(
     Ty& superTy, const std::set<Ptr<ExtendDecl>>& extends, const std::vector<DataTy>& typeArgs)
 {
     PData::CommitScope cs(constraints);
     for (auto& extend : extends) {
-        if (!CheckGenericDeclInstantiation(extend, typeArgs)) {
-            PData::Reset(constraints);
-            continue;
-        }
-        bool extendTyNotMatch = (!extend->extendedType || !extend->extendedType->GetTy() ||
-            extend->extendedType->GetTy()->typeArgs.size() != typeArgs.size());
-        if (extendTyNotMatch) {
-            PData::Reset(constraints);
-            continue;
-        }
         TypeSubst typeMapping;
-        for (size_t i = 0; i < typeArgs.size(); ++i) {
-            // may be used in generic instantiation
-            if (auto genSuper = DynamicCast<TyVar*>(extend->extendedType->GetTy()->TyArg(i))) {
-                typeMapping[genSuper] = typeArgs[i];
-            }
+        if (!IsExtendTypeMatch(*this, *extend, typeArgs, typeMapping) ||
+            !CheckGenericDeclInstantiation(extend, typeArgs)) {
+            PData::Reset(constraints);
+            continue;
         }
         for (auto& superInterfaceTy : extend->inheritedTypes) {
             if (!IsInheritableType(superInterfaceTy->DataTy())) {
@@ -1713,32 +1728,11 @@ std::unordered_set<DataTy> TypeManager::GetAllExtendInterfaceTyHelper(
     PData::CommitScope cs(constraints);
     std::unordered_set<DataTy> ret;
     for (auto& extend : extends) {
-        if (!CheckGenericDeclInstantiation(extend, typeArgs)) {
-            PData::Reset(constraints);
-            continue;
-        }
-        bool extendTyNotMatch = (!extend->extendedType || !extend->extendedType->GetTy() ||
-            extend->extendedType->GetTy()->typeArgs.size() != typeArgs.size());
-        if (extendTyNotMatch) {
-            PData::Reset(constraints);
-            continue;
-        }
         TypeSubst typeMapping;
-        for (size_t i = 0; i < typeArgs.size(); ++i) {
-            /**
-             * typeArgs in extendedType of extend may not be the same as typeVar in the extend declaration,
-             * so we need to generate the type mapping, which may be used in generic instantiation.
-             * E.g.
-             * interface I<T1> {}
-             * interface SA<T2> {}
-             * open class A<T3> {}
-             * extend<T4> A<SA<T4>> <: I<T4> {}
-             * let a: I<Int64> = A<SA<Int64>>()
-             * then typeArgs in extendedType is [SA<T4>], typeVar in the extend declaration is T4,
-             * but typeArgs in the extend used in instantiation of A is [SA<Int64>].
-             * so we need to generate the type mapping: [T4 |-> Int64].
-             */
-            typeMapping.merge(GenerateTypeMappingByTy(extend->extendedType->GetTy()->typeArgs[i].Ty(), typeArgs[i]));
+        if (!IsExtendTypeMatch(*this, *extend, typeArgs, typeMapping) ||
+            !CheckGenericDeclInstantiation(extend, typeArgs)) {
+            PData::Reset(constraints);
+            continue;
         }
         for (auto& superInterfaceTy : extend->inheritedTypes) {
             if (!IsInheritableType(superInterfaceTy->DataTy())) {

@@ -872,6 +872,9 @@ private:
     ForIn* InitForInExprSkeleton(const AST::ForInExpr& forInExpr, Ptr<Value>& inductiveVar, Ptr<Value>& condVar);
     Ptr<Value> GenerateForInRetValLocation(const DebugLocation& loc);
     void UpdateDelayExitSignalInForInEnd(const ForIn& forIn);
+    void ForwardForInReturnValue(LocalVar& slot, Value& destination, const DebugLocation& loc);
+    void DeferForInReturnConversion(
+        const std::vector<Expression*>& boxing, Allocate& slot, Value& destination, Block& exit);
     void GenerateSignalCheckForThrow();
     int64_t CalculateDelayExitLevelForBreak();
     int64_t CalculateDelayExitLevelForContinue();
@@ -1082,8 +1085,8 @@ private:
 
     void CreateAndAppendWrappedStoreElementByName(
         const DebugLocation& loc, Value& rhs, Value& lhs, const std::vector<std::string>& path);
-    void CreateAndAppendWrappedStore(Value& rhs, Value& lhs, const DebugLocation& loc = INVALID_LOCATION);
-    void CreateAndAppendWrappedStore(
+    Store* CreateAndAppendWrappedStore(Value& rhs, Value& lhs, const DebugLocation& loc = INVALID_LOCATION);
+    Store* CreateAndAppendWrappedStore(
         Value& rhs, Value& lhs, Block& parent, const DebugLocation& loc = INVALID_LOCATION);
 
     template <typename... Args> void CreateWrappedBranch(const SourceExpr& sourceExpr, Args&&... args)

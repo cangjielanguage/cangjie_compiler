@@ -412,6 +412,9 @@ FuncType* ConvertRealFuncTypeToVirtualFuncType(const FuncType& type, CHIRBuilder
 std::pair<Value*, std::vector<Expression*>> TypeCastOrBoxIfNeeded(Value& val, Type& expectedTy, CHIRBuilder& builder,
     Block& parentBlock, const DebugLocation& loc = INVALID_LOCATION, bool needCheck = true);
 
+std::vector<Expression*> FindMovableReturnConversionChain(Store& store);
+Value* GetReturnConversionInput(const Expression& expr);
+
 /**
  * @brief Creates and appends an expression to the builder.
  *

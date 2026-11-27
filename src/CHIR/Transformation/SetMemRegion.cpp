@@ -51,6 +51,106 @@ bool IsInExclave(const Expression& expr)
     return IsInExclave(*owner);
 }
 
+bool IsReturnStore(const Store& store)
+{
+    auto location = DynamicCast<LocalVar>(store.GetLocation());
+    return location && location->IsRetValue();
+}
+
+std::vector<Expression*> FindReturnConversionChainBeforeExit(const Block& block)
+{
+    auto expressions = block.GetExpressions();
+    for (auto it = expressions.rbegin(); it != expressions.rend(); ++it) {
+        if (auto store = DynamicCast<Store>(*it); store && IsReturnStore(*store)) {
+            return FindMovableReturnConversionChain(*store);
+        }
+    }
+    return {};
+}
+
+// A tail-valued branch can store its result in a temporary that the join only forwards to Exit.
+void ForwardBranchReturnBoxes(CHIRBuilder& builder, Expression& exit)
+{
+    auto block = exit.GetParentBlock();
+    auto expressions = block->GetNonTerminatorExpressions();
+    constexpr size_t forwardingExprCount = 2;
+    if (block->IsEntry() || expressions.size() != forwardingExprCount || block->GetPredecessors().empty()) {
+        return;
+    }
+    auto load = DynamicCast<Load>(expressions.front());
+    auto retStore = DynamicCast<Store>(expressions.back());
+    if (!load || !retStore || !IsReturnStore(*retStore) || retStore->GetValue() != load->GetResult()) {
+        return;
+    }
+    auto slot = DynamicCast<LocalVar>(load->GetLocation());
+    if (!slot || slot->IsRetValue() || !Is<Allocate>(slot->GetExpr())) {
+        return;
+    }
+    for (auto user : slot->GetUsers()) {
+        if (user != load) {
+            auto store = DynamicCast<Store>(user);
+            if (!store || store->GetLocation() != slot) {
+                return;
+            }
+        }
+    }
+    for (auto predecessor : block->GetPredecessors()) {
+        auto jump = predecessor->GetTerminator();
+        auto incoming = predecessor->GetNonTerminatorExpressions();
+        if (!Is<GoTo>(jump) || incoming.empty()) {
+            continue;
+        }
+        auto store = DynamicCast<Store>(incoming.back());
+        if (!store || store->GetLocation() != slot || store->GetValue()->GetType() != load->GetResult()->GetType() ||
+            FindMovableReturnConversionChain(*store).empty()) {
+            continue;
+        }
+        store->ReplaceOperand(slot, retStore->GetLocation());
+        auto branchExit = builder.CreateTerminator<Exit>(exit.GetDebugLocation(), predecessor);
+        branchExit->Set<SkipCheck>(exit.Get<SkipCheck>());
+        jump->ReplaceWith(*branchExit);
+    }
+    if (block->GetPredecessors().empty()) {
+        block->RemoveSelfFromBlockGroup();
+    }
+}
+
+bool IsReturnConversion(const Expression& expr)
+{
+    auto block = expr.GetParentBlock();
+    if (!Is<Exit>(block->GetTerminator())) {
+        return false;
+    }
+    auto boxing = FindReturnConversionChainBeforeExit(*block);
+    return std::find(boxing.begin(), boxing.end(), &expr) != boxing.end();
+}
+
+// Snapshot runtime-sized value payloads before EndRegion; their SSA representation may be a region pointer.
+void PreserveReturnConversionInput(CHIRBuilder& builder, const std::vector<Expression*>& chain,
+    Expression& startRegion, Expression& endRegion)
+{
+    if (chain.empty()) {
+        return;
+    }
+    auto first = chain.back();
+    auto input = GetReturnConversionInput(*first);
+    auto type = input->GetType();
+    if (!type->IsLocalRegion(builder) || !type->IsValueType() ||
+        !type->IsGenericRelated() || type->IsGeneric()) {
+        return;
+    }
+    auto block = endRegion.GetParentBlock();
+    // Allocate the snapshot in the caller's region, before opening this function's region.
+    auto slot = builder.CreateExpression<Allocate>(
+        builder.GetType<RefType>(type), type, startRegion.GetParentBlock());
+    slot->MoveBefore(&startRegion);
+    auto save = builder.CreateExpression<Store>(builder.GetUnitTy(), input, slot->GetResult(), block);
+    save->MoveBefore(&endRegion);
+    auto load = builder.CreateExpression<Load>(type, slot->GetResult(), block);
+    load->MoveAfter(&endRegion);
+    first->ReplaceOperand(input, load->GetResult());
+}
+
 bool AllReturnValuesInExclave(const LocalVar& result)
 {
     if (!result.IsRetValue()) {
@@ -105,21 +205,21 @@ std::pair<std::vector<Parameter*>, Type*> GetParamValAndRetType(const Expression
     return {params, retType};
 }
 
-bool CalleeParamOrReturnTypeHasNonCopyable(const Expression& expr)
+bool CalleeParamOrReturnTypeHasNonCopyable(const Expression& expr, CHIRBuilder& builder)
 {
     auto [params, retType] = GetParamValAndRetType(expr);
     if (retType == nullptr) {
         return false;
     }
     for (auto param : params) {
-        if (param->GetType()->StripAllRefs()->IsMustLocalRegion()) {
+        if (param->GetType()->StripAllRefs()->IsMustLocalRegion(builder)) {
             return true;
         }
-        if (param->GetType()->StripAllRefs()->IsMaybeLocalRegion() && param->GetParamDftValFunc() != nullptr) {
+        if (param->GetType()->StripAllRefs()->IsMaybeLocalRegion(builder) && param->GetParamDftValFunc() != nullptr) {
             return true;
         }
     }
-    if (retType->StripAllRefs()->IsLocalRegion()) {
+    if (retType->StripAllRefs()->IsLocalRegion(builder)) {
         return true;
     }
     return false;
@@ -149,7 +249,7 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
     if (func.TestAttr(Attribute::EXCLAVE)) {
         exclaveBodies.emplace(func.GetBody());
     }
-    Visitor::Visit(*func.GetBody(), [&scopeNeedsRegion, &exclaveBodies](Expression& expr) -> VisitResult {
+    Visitor::Visit(*func.GetBody(), [this, &scopeNeedsRegion, &exclaveBodies](Expression& expr) -> VisitResult {
         // Skip allocations in this function's exclave, but still visit nested functions.
         // Lambdas need their own region analysis even when declared inside an exclave.
         if (!Is<Lambda>(expr) && IsInExclave(expr)) {
@@ -158,7 +258,7 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
         if (Is<FuncCall>(expr)) {
             // 1. function call where the callee return type does not implement `Copyable` and has mode
             // `local!` or `local?`
-            if (expr.GetResult()->GetType()->StripAllRefs()->IsLocalRegion()) {
+            if (expr.GetResult()->GetType()->StripAllRefs()->IsLocalRegion(builder)) {
                 auto body = expr.GetFuncOrLambdaBody();
                 CJC_NULLPTR_CHECK(body);
                 scopeNeedsRegion.emplace(body);
@@ -170,7 +270,7 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
                 if (auto func = DynamicCast<Function*>(apply->GetCallee());
                     func && func->IsConstructor() && func->GetParentCustomTypeDef() != nullptr) {
                     auto thisType = func->GetParam(0)->GetType()->StripAllRefs();
-                    if (thisType->IsLocalRegion()) {
+                    if (thisType->IsLocalRegion(builder)) {
                         auto body = expr.GetFuncOrLambdaBody();
                         CJC_NULLPTR_CHECK(body);
                         scopeNeedsRegion.emplace(body);
@@ -181,7 +281,7 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
             // 3. func call whose callee declaration (follow genericDecl when present) has a Parameter that
             // is `local!`, or `local?` with a default value, or whose return type IsLocalRegion — even if
             // the call-site instantiation is Copyable (e.g. T @local? instantiated to Int64)
-            if (CalleeParamOrReturnTypeHasNonCopyable(expr)) {
+            if (CalleeParamOrReturnTypeHasNonCopyable(expr, builder)) {
                 auto body = expr.GetFuncOrLambdaBody();
                 CJC_NULLPTR_CHECK(body);
                 scopeNeedsRegion.emplace(body);
@@ -193,7 +293,7 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
             }
             // 4. lambda where the captured variables are not `Copyable` and have mode `local!` or `local?`
             for (auto var : lambda->GetCapturedVariables()) {
-                if (var->GetType()->StripAllRefs()->IsLocalRegion()) {
+                if (var->GetType()->StripAllRefs()->IsLocalRegion(builder)) {
                     auto varBody = var->GetFuncOrLambdaBody();
                     CJC_NULLPTR_CHECK(varBody);
                     for (auto blockGroup : GetAllBlockGroups(*lambda, *varBody)) {
@@ -203,7 +303,7 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
             }
             // 5. lambda where the function type is `local!` or `local?`.
             // Although a lambda's type cannot be `local!`, still use IsLocalRegion here.
-            if (lambda->GetFuncType()->IsLocalRegion() && !IsInExclave(expr)) {
+            if (lambda->GetFuncType()->IsLocalRegion(builder) && !IsInExclave(expr)) {
                 auto body = expr.GetResult()->GetFuncOrLambdaBody();
                 CJC_NULLPTR_CHECK(body);
                 scopeNeedsRegion.emplace(body);
@@ -211,25 +311,27 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
         } else if (Is<AllocateBase>(expr) || Is<Tuple>(expr)) {
             // 6. allocate (Allocate or Tuple expression) a non-trivial enum whose type has mode `local!` or `local?`
             auto resultType = expr.GetResult()->GetType()->StripAllRefs();
-            if (resultType->IsLocalRegion() && resultType->IsEnum() &&
+            if (resultType->IsLocalRegion(builder) && resultType->IsEnum() &&
                 !StaticCast<EnumType*>(resultType)->GetEnumDef()->IsAllCtorsTrivial() &&
-                !AllReturnValuesInExclave(*expr.GetResult())) {
+                !AllReturnValuesInExclave(*expr.GetResult()) &&
+                !(Is<Tuple>(expr) && StaticCast<EnumType*>(resultType)->IsOption() && IsReturnConversion(expr))) {
                 auto body = expr.GetFuncOrLambdaBody();
                 CJC_NULLPTR_CHECK(body);
                 scopeNeedsRegion.emplace(body);
             }
         } else if (auto box = DynamicCast<Box>(&expr)) {
-            // A box for a local interface is allocated in the current region, including Copyable sources.
+            // The box's own type selects its storage, before any widening to a maybe-local interface.
             // Nothing boxes are unreachable placeholders and do not allocate.
             if (!box->GetSourceType()->StripAllRefs()->IsNothing() &&
-                box->GetTargetType()->StripAllRefs()->IsLocalRegion()) {
+                box->GetTargetType()->StripAllRefs()->IsLocalRegion(builder) &&
+                !IsReturnConversion(*box)) {
                 auto body = expr.GetFuncOrLambdaBody();
                 CJC_NULLPTR_CHECK(body);
                 scopeNeedsRegion.emplace(body);
             }
         } else if (Is<Constant>(expr)) {
             // 7. a literal whose type does not implement `Copyable` and has mode `local!`.
-            if (expr.GetResult()->GetType()->StripAllRefs()->IsMustLocalRegion()) {
+            if (expr.GetResult()->GetType()->StripAllRefs()->IsMustLocalRegion(builder)) {
                 auto body = expr.GetFuncOrLambdaBody();
                 CJC_NULLPTR_CHECK(body);
                 scopeNeedsRegion.emplace(body);
@@ -253,6 +355,16 @@ void SetMemRegion::RunOnFunc(Function& func)
     // returned to the caller. FlattenExclave still runs, because a wrapper copies the raw
     // method's attributes and so may carry EXCLAVE, which this pass must always clear.
     if (func.Get<WrappedRawMethod>() == nullptr) {
+        std::vector<Expression*> exits;
+        Visitor::Visit(*func.GetBody(), [&exits](Expression& expr) {
+            if (Is<Exit>(expr)) {
+                exits.emplace_back(&expr);
+            }
+            return VisitResult::CONTINUE;
+        });
+        for (auto exit : exits) {
+            ForwardBranchReturnBoxes(builder, *exit);
+        }
         SetRegions(CollectFunctionRegionBlockGroup(func));
     }
     FlattenExclave(func);
@@ -270,7 +382,7 @@ void SetMemRegion::SetRegions(const std::unordered_set<BlockGroup*>& bgsNeedRegi
         entryBlock->InsertExprIntoHead(*startRegion);
 
         // 2. set end region
-        Visitor::Visit(*bg, [this](Expression& expr) -> VisitResult {
+        Visitor::Visit(*bg, [this, startRegion](Expression& expr) -> VisitResult {
             // don't visit nested lambdas
             // we will visit lambda's body later because `bgsNeedRegion` contains it
             if (Is<Lambda>(expr)) {
@@ -279,6 +391,14 @@ void SetMemRegion::SetRegions(const std::unordered_set<BlockGroup*>& bgsNeedRegi
                 auto parentBlock = expr.GetParentBlock();
                 auto endRegion = builder.CreateExpression<EndRegion>(builder.GetUnitTy(), parentBlock);
                 endRegion->MoveBefore(&expr);
+                if (Is<Exit>(expr)) {
+                    // Finish the return conversion in the caller's region.
+                    auto boxing = FindReturnConversionChainBeforeExit(*parentBlock);
+                    PreserveReturnConversionInput(builder, boxing, *startRegion, *endRegion);
+                    for (auto it = boxing.rbegin(); it != boxing.rend(); ++it) {
+                        (*it)->MoveBefore(&expr);
+                    }
+                }
                 if (Is<Exclave>(expr)) {
                     return VisitResult::SKIP;
                 }
