@@ -72,6 +72,7 @@ protected:
         invocation.globalOptions.target.arch = Cangjie::Triple::ArchType::AARCH64;
 #endif
         invocation.globalOptions.enableLocalMode = true;
+        invocation.globalOptions.experimentalMode = true;
 #ifdef _WIN32
         invocation.globalOptions.target.os = Cangjie::Triple::OSType::WINDOWS;
         invocation.globalOptions.executablePath = projectPath + "\\output\\bin\\";
@@ -1947,6 +1948,12 @@ main() {
     EXPECT_EQ((*tys.begin())->String(), "Struct-Array<Class-I>");
 }
 
+// The stdlib gates its local-mode API behind `@When[local_mode_api == "on"]`: the `@local!` /
+// `@local?` variants of the subscript accessors are only loaded when the compiler enables
+// experimental features ('--experimental'). The fixture enables both '--experimental' and
+// '--enable-local-mode', so the tests below observe those modal types; the separate
+// SynReferenceAfterSema_SubscriptAccessFiltered case disables them and asserts the filtered
+// view.
 TEST_F(SearchTest, SynReferenceAfterSema_SubscriptAccess)
 {
     // Test for subscript access.
@@ -2008,7 +2015,7 @@ main() {
     results = instance->GetGivenReferenceTarget(ctx, scopeName, *access06, false);
     ASSERT_FALSE(results.hasDecl);
     tys = results.tys;
-    ASSERT_EQ(tys.size(), 4);
+    ASSERT_EQ(tys.size(), 4u);
     auto str = Ty::GetModalTypesToStableStr(std::set<ModalTy>(tys.begin(), tys.end()), " ");
     EXPECT_EQ(str, "Struct-String Struct-String @local! UInt8 UInt8 @local!");
 }
@@ -2108,6 +2115,45 @@ main() {
     tys = results.tys;
     str = Ty::GetModalTypesToStableStr(std::set<ModalTy>(tys.begin(), tys.end()), " ");
     EXPECT_EQ(str, "Struct-String Struct-String @local! UInt8 UInt8 @local!");
+}
+
+// With experimental features disabled the loader drops the EXPERIMENT_ONLY declarations, so
+// only the plain subscript accessors are observable. This is the dedicated counterpart of the
+// tests above, which run with `--experimental` and `--enable-local-mode` enabled.
+TEST_F(SearchTest, SynReferenceAfterSema_SubscriptAccessFiltered)
+{
+    invocation.globalOptions.enableLocalMode = false;
+    invocation.globalOptions.experimentalMode = false;
+
+    std::string codeTest = R"(
+class A {
+    let v = 1
+    operator func [](index: Int64) : A {
+        return A()
+    }
+}
+
+let x = A()
+let y = (1u8, 2i16, "str")
+let z = ["1", "2"]
+main() {
+    var x0 = 1
+}
+    )";
+
+    std::unique_ptr<TestCompilerInstance> instance = std::make_unique<TestCompilerInstance>(invocation, diag);
+    auto scopeName = GetScopeName(*instance, codeTest, "_ = (1, 13, 9)");
+    ASSERT_FALSE(scopeName.empty());
+    auto pkgs = instance->GetSourcePackages();
+    ASTContext& ctx = *instance->GetASTContextByPackage(pkgs[0]);
+    OwnedPtr<Expr> access = Parser("z[0].get(0).getOrThrow()", diag, sm).ParseExpr();
+    AddCurFile(*access, pkgs[0]->files[0].get());
+    auto results = instance->GetGivenReferenceTarget(ctx, scopeName, *access, false);
+    ASSERT_FALSE(results.hasDecl);
+    auto tys = results.tys;
+    ASSERT_EQ(tys.size(), 2u);
+    auto str = Ty::GetModalTypesToStableStr(std::set<ModalTy>(tys.begin(), tys.end()), " ");
+    EXPECT_EQ(str, "Struct-String UInt8");
 }
 
 TEST_F(SearchTest, SynReferenceAfterSema_FunctionCallOperator)

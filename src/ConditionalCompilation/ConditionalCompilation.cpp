@@ -10,7 +10,9 @@
  * This file implements macro conditional compilation related apis for compiler.
  */
 
+#include <algorithm>
 #include <regex>
+#include <type_traits>
 
 #include "ConditionalCompilationImpl.h"
 #include "cangjie/AST/Match.h"
@@ -497,10 +499,72 @@ void ConditionalCompilationImpl::HandleConditionalCompilation(const Package& roo
     }
 }
 
+namespace {
+// Match the `@When` conditions that gate the std's experimental local-mode API. A declaration
+// is marked when its condition implies `local_mode_api == "on"`: the exact equality, a
+// parenthesized form of it, or a conjunction that contains such a condition. An OR only
+// qualifies when both operands qualify, because the declaration would otherwise also exist
+// when local mode is off.
+bool IsExperimentOnlyWhenCondition(const Expr& condition)
+{
+    const Expr* cur = &condition;
+    while (cur->astKind == ASTKind::PAREN_EXPR) {
+        auto& pe = static_cast<const ParenExpr&>(*cur);
+        if (pe.expr == nullptr) {
+            return false;
+        }
+        cur = pe.expr.get();
+    }
+    if (cur->astKind != ASTKind::BINARY_EXPR) {
+        return false;
+    }
+    auto& be = static_cast<const BinaryExpr&>(*cur);
+    if (be.leftExpr == nullptr || be.rightExpr == nullptr) {
+        return false;
+    }
+    if (be.op == TokenKind::AND) {
+        return IsExperimentOnlyWhenCondition(*be.leftExpr) || IsExperimentOnlyWhenCondition(*be.rightExpr);
+    }
+    if (be.op == TokenKind::OR) {
+        return IsExperimentOnlyWhenCondition(*be.leftExpr) && IsExperimentOnlyWhenCondition(*be.rightExpr);
+    }
+    if (be.op != TokenKind::EQUAL) {
+        return false;
+    }
+    if (be.leftExpr->astKind != ASTKind::REF_EXPR || be.rightExpr->astKind != ASTKind::LIT_CONST_EXPR) {
+        return false;
+    }
+    auto& left = static_cast<const RefExpr&>(*be.leftExpr);
+    auto& right = static_cast<const LitConstExpr&>(*be.rightExpr);
+    return left.ref.identifier.Val() == "local_mode_api" && right.kind == LitConstKind::STRING &&
+        right.stringValue == "on";
+}
+
+bool HasExperimentOnlyGate(const std::vector<OwnedPtr<Annotation>>& annotations)
+{
+    return std::any_of(annotations.begin(), annotations.end(), [](const auto& anno) {
+        return anno->kind == AnnotationKind::WHEN && anno->condExpr != nullptr &&
+            IsExperimentOnlyWhenCondition(*anno->condExpr);
+    });
+}
+} // namespace
+
 template <typename T> bool ConditionalCompilationImpl::EvalNodeCondition(Ptr<T> node)
 {
     // Eval condition.
     auto evalResult = true;
+    if constexpr (std::is_same_v<T, Decl>) {
+        // Mark declarations gated by `@When[local_mode_api == "on"]` (an experimental feature)
+        // before the annotation is erased, so CJO importers can filter them out unless
+        // experimental features are enabled downstream. Only a compilation that enables
+        // experimental features produces the marker: 'local_mode_api' is a user-defined --cfg
+        // condition, so an unrelated package built without '--experimental' may reuse the name
+        // for its own purpose and must not make downstream consumers drop its symbols. The
+        // official std/stdx local-mode builds always pass '--experimental'.
+        if (ci->invocation.globalOptions.experimentalMode && HasExperimentOnlyGate(node->annotations)) {
+            node->EnableAttr(Attribute::EXPERIMENT_ONLY);
+        }
+    }
     auto filterPred = [this, &evalResult](const auto& anno) -> bool {
         if (anno->kind != AnnotationKind::WHEN) {
             return false;

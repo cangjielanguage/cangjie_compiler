@@ -785,6 +785,17 @@ enum class Attribute {
     // W: ArkTS prepare validation and the CJO loader.
     // R: later @HasThis lowering and the CJO writer/loader.
     ARKTS_HAS_THIS,
+
+    /**
+     * Mark a declaration that is only available with experimental features enabled (currently the
+     * declarations gated by `@When[local_mode_api == "on"]`). The attribute is set during
+     * conditional compilation and persisted to CJO; CJO importers drop such declarations unless
+     * '--experimental' is enabled downstream.
+     * W: ConditionalCompilation.
+     * R: ASTLoader.
+     */
+    EXPERIMENT_ONLY,
+
     AST_ATTR_END,
 };
 
