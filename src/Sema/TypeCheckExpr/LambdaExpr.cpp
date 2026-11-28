@@ -430,6 +430,13 @@ void TypeChecker::TypeCheckerImpl::ResetLambdaForReinfer(ASTContext& ctx, const 
     AddRetTypeNode(*le.funcBody);
     le.funcBody->Clear();
     Walker(le.funcBody->body.get(), [](Ptr<Node> node) {
+        // The type of a generic parameter is built in PreCheck and is not rebuilt when the body is
+        // re-checked here, while calls to a local generic declaration in the body still read it
+        // (e.g. FillTypeArgumentsTy). Clearing it leaves an initial type that fails the cast to
+        // GenericsTy.
+        if (Is<GenericParamDecl>(node)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
         if ((Is<Decl>(node) || Is<Expr>(node)) && !Ty::IsInitialTy(node->DataTy())) {
             node->Clear();
         }
