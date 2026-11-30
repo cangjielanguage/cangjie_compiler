@@ -809,51 +809,67 @@ template <class T> void TarjanSort<T>::UpdateSccUnit(std::unordered_map<T, std::
 
 template <class T> void TarjanSort<T>::TarjanSortImpl(DepsUnit<T>& unit, int& index, std::stack<DepsUnit<T>*>& st)
 {
-    unit.disc = index;
-    unit.low = index;
-    ++index;
-    st.push(&unit);
-    unit.stackMember = true;
-    visitedUnits.insert(&unit);
+    struct Frame {
+        DepsUnit<T>* node;
+        size_t nextDep;
+    };
+    // Keep DFS frames separate from the SCC stack so long dependency chains do not exhaust the thread stack.
+    std::vector<Frame> frames;
+    auto pushFrame = [this, &frames, &index, &st](DepsUnit<T>& node) {
+        node.disc = index;
+        node.low = index;
+        ++index;
+        st.push(&node);
+        node.stackMember = true;
+        visitedUnits.insert(&node);
+        frames.push_back({&node, 0});
+    };
+    pushFrame(unit);
 
-    for (auto dep : unit.depsUnits) {
-        if (dep->disc == -1) {
-            // For the dep nodes which are not visited yet, traverse them recursively
-            // and update the `low` value based on the traverse result
-            TarjanSortImpl(*dep, index, st);
-            unit.low = std::min(unit.low, dep->low);
-        } else {
-            // For the dep nodes which are already visited and also in the stack
-            if (dep->stackMember) {
-                unit.low = std::min(unit.low, dep->disc);
+    while (!frames.empty()) {
+        auto& node = *frames.back().node;
+        auto& nextDep = frames.back().nextDep;
+        if (nextDep < node.depsUnits.size()) {
+            auto dep = node.depsUnits[nextDep++];
+            if (dep->disc == -1) {
+                pushFrame(*dep);
+            } else if (dep->stackMember) {
+                node.low = std::min(node.low, dep->disc);
             }
+            continue;
         }
-    }
 
-    // If the `disc` and `low` value is equal, which means it is the root of the SCC,
-    // then we can pop out the stack the get the whole set of the SCC.
-    if (unit.disc == unit.low) {
-        diagUnits.emplace_back(&unit);
-        auto newsccUnit = std::make_unique<DepsUnit<T>>(unit);
-        newsccUnit->depsUnits.clear();
-        node2SccUnitMap[unit.element] = newsccUnit.get();
-        newsccUnit->circularDepElements.emplace_back(unit.element);
-        while (st.top() != &unit) {
+        // If the `disc` and `low` value is equal, the node is the root of an SCC.
+        if (node.disc == node.low) {
+            diagUnits.emplace_back(&node);
+            auto newsccUnit = std::make_unique<DepsUnit<T>>(node);
+            newsccUnit->depsUnits.clear();
+            node2SccUnitMap[node.element] = newsccUnit.get();
+            newsccUnit->circularDepElements.emplace_back(node.element);
+            while (st.top() != &node) {
+                auto topUnit = st.top();
+                topUnit->stackMember = false;
+                diagUnits.emplace_back(topUnit);
+                node2SccUnitMap[topUnit->element] = newsccUnit.get();
+                newsccUnit->circularDepElements.emplace_back(topUnit->element);
+                st.pop();
+            }
             auto topUnit = st.top();
             topUnit->stackMember = false;
-            diagUnits.emplace_back(topUnit);
-            node2SccUnitMap[topUnit->element] = newsccUnit.get();
-            newsccUnit->circularDepElements.emplace_back(topUnit->element);
             st.pop();
+            DetectCircularDep();
+            newSccUnits.emplace_back(newsccUnit.get());
+            allNewSccUnits.emplace_back(std::move(newsccUnit));
         }
-        auto topUnit = st.top();
-        topUnit->stackMember = false;
-        st.pop();
-        DetectCircularDep();
-        newSccUnits.emplace_back(newsccUnit.get());
-        allNewSccUnits.emplace_back(std::move(newsccUnit));
+        diagUnits.clear();
+
+        frames.pop_back();
+        if (!frames.empty()) {
+            // Resume the parent after its child has completed, as in the recursive traversal.
+            auto& parent = *frames.back().node;
+            parent.low = std::min(parent.low, node.low);
+        }
     }
-    diagUnits.clear();
 }
 
 VarCirDepsChecker::VarCirDepsChecker(DiagnosticEngine& ciDiag) : diag(ciDiag)
