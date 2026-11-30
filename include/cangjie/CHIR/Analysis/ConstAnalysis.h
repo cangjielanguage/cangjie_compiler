@@ -607,8 +607,8 @@ private:
      * a) ADD: none.
      * b) SUB: none. (We handle the `a - a` in @fn HandleArithmeticOpOfInt.)
      * c) MUL: `a * 0 = 0` and `0 * a = 0`
-     * d) DIV: `a \ 0` and `0 \ a = 0`
-     * e) MOD: `a % 0`, `0 % a = 0` and `a % 1 == 0`
+     * d) DIV: `a / 0` (division by zero).
+     * e) MOD: `a % 0` (division by zero) and `a % 1 == 0`.
      * f) EXP: We don't handle this kind of operations in this funciton. See @fn HandleExpOp.
      */
     template <typename T>
@@ -635,12 +635,10 @@ private:
                 return ExceptionKind::SUCCESS;
             }
         }
-        if (left && left->GetVal() == 0) {
-            if (kind == BinaryExprKind::MUL || kind == BinaryExprKind::DIV || kind == BinaryExprKind::MOD) {
-                // `0 * a`, `0 \ a` or `0 % a`
-                state.Update(dest, std::make_unique<T>(0));
-                return ExceptionKind::SUCCESS;
-            }
+        if (left && left->GetVal() == 0 && kind == BinaryExprKind::MUL) {
+            // `0 * a` => 0. DIV and MOD may still divide by zero when the divisor is unknown.
+            state.Update(dest, std::make_unique<T>(0));
+            return ExceptionKind::SUCCESS;
         }
         return ExceptionKind::NA;
     }

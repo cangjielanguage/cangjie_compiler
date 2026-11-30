@@ -336,6 +336,10 @@ SIntDomain ComputeMod(const CHIRArithmeticBinopArgs& args)
 {
     auto& ln = args.ld.NumericBound();
     auto& rn = args.rd.NumericBound();
+    if (rn.Contains(SInt::Zero(rn.Width()))) {
+        // A remainder range for successful executions must not hide a possible division by zero.
+        return {ConstantRange::Full(ln.Width()), args.uns};
+    }
     return args.uns ? SIntDomain{ln.URem(rn), true} : SIntDomain{ln.SRem(rn), false};
 }
 
