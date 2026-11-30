@@ -145,6 +145,10 @@ int64_t ConstIntVal::GetVal() const
 
 std::optional<std::unique_ptr<ConstValue>> ConstFloatVal::Join(const ConstValue& rhs) const
 {
+    if (rhs.GetConstKind() != ConstKind::FLOAT) {
+        return nullptr;
+    }
+    const auto& rhsFloat = StaticCast<const ConstFloatVal&>(rhs);
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"
@@ -152,8 +156,8 @@ std::optional<std::unique_ptr<ConstValue>> ConstFloatVal::Join(const ConstValue&
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wfloat-equal"
 #endif
-    // this float equal is intentional
-    if (rhs.GetConstKind() == ConstKind::FLOAT && this->val == StaticCast<const ConstFloatVal&>(rhs).val) {
+    // Numeric equality alone would merge +0.0 and -0.0, whose signs are observable.
+    if (this->val == rhsFloat.val && std::signbit(this->val) == std::signbit(rhsFloat.val)) {
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #else
