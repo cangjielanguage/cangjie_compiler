@@ -657,21 +657,20 @@ private:
         auto rhs = binary->GetRHSOperand();
         const ConstIntVal* lhsAbsVal = static_cast<const ConstIntVal*>(state.CheckAbstractValue(lhs));
         const ConstUIntVal* rhsAbsVal = static_cast<const ConstUIntVal*>(state.CheckAbstractValue(rhs));
-        if (rhsAbsVal) {
-            // `a ** 0 = 1` has a higher priority than `0 ** a = 0` as `0 ** 0 = 1`
-            if (rhsAbsVal->GetVal() == 0) {
-                // `a ** 0 = 1`
-                state.Update(dest, std::make_unique<ConstIntVal>(1));
-                return ExceptionKind::SUCCESS;
-            }
+        if (rhsAbsVal && rhsAbsVal->GetVal() == 0) {
+            // `a ** 0 = 1`, including `0 ** 0` and an unknown base.
+            state.Update(dest, std::make_unique<ConstIntVal>(1));
+            return ExceptionKind::SUCCESS;
         }
-        if (lhsAbsVal) {
-            auto val = lhsAbsVal->GetVal();
-            if (val == 0 || val == 1) {
-                // `0 ** a = 0` and `1 ** a = 1`
-                state.Update(dest, std::make_unique<ConstIntVal>(val));
-                return ExceptionKind::SUCCESS;
-            }
+        if (lhsAbsVal && lhsAbsVal->GetVal() == 1) {
+            // `1 ** n = 1`, even when the exponent is unknown.
+            state.Update(dest, std::make_unique<ConstIntVal>(1));
+            return ExceptionKind::SUCCESS;
+        }
+        if (lhsAbsVal && lhsAbsVal->GetVal() == 0 && rhsAbsVal && rhsAbsVal->GetVal() > 0) {
+            // `0 ** n = 0` only when the exponent is known to be positive.
+            state.Update(dest, std::make_unique<ConstIntVal>(0));
+            return ExceptionKind::SUCCESS;
         }
         if (!lhsAbsVal || !rhsAbsVal) {
             state.SetToBound(dest, /* isTop = */ true);
