@@ -430,6 +430,21 @@ void TypeChecker::TypeCheckerImpl::ResetLambdaForReinfer(ASTContext& ctx, const 
     AddRetTypeNode(*le.funcBody);
     le.funcBody->Clear();
     Walker(le.funcBody->body.get(), [](Ptr<Node> node) {
+        // The type of a generic parameter is built in PreCheck and is not rebuilt when the body is
+        // re-checked here, while calls to a local generic declaration in the body still read it
+        // (e.g. FillTypeArgumentsTy). Clearing it leaves an initial type that fails the cast to
+        // GenericsTy.
+        if (Is<GenericParamDecl>(node)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        // The desugar function of a default parameter and its HAS_INITIAL marker are built by
+        // AddDefaultFunction in PrepareTypeCheck and are not rebuilt when the body is re-checked
+        // here, and FuncParam::Clear() would drop HAS_INITIAL, which the call check needs to fill
+        // the default argument. Keep the parameter itself, but still clear its default value and
+        // desugar function, as they may reference the lambda parameter being re-inferred.
+        if (Is<FuncParam>(node) && node->TestAttr(AST::Attribute::HAS_INITIAL)) {
+            return VisitAction::WALK_CHILDREN;
+        }
         if ((Is<Decl>(node) || Is<Expr>(node)) && !Ty::IsInitialTy(node->DataTy())) {
             node->Clear();
         }
