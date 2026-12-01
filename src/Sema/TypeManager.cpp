@@ -2525,6 +2525,18 @@ SubstPack TypeManager::GetInstMapping()
     return instCtxScopes.back()->maps;
 }
 
+bool TypeManager::IsGenericParamDeclaredInTyVarScope(Ptr<TyVar> ty, const AST::GenericParamDecl& decl)
+{
+    // A type var is registered in exactly one scope; search from the innermost one anyway so that
+    // the lookup keeps working if a type var is ever shared by nested scopes.
+    for (auto it = tyVarScopes.rbegin(); it != tyVarScopes.rend(); ++it) {
+        if ((*it)->ContainsTyVar(ty)) {
+            return (*it)->ContainsGenericParam(decl);
+        }
+    }
+    return false;
+}
+
 ModalTy TypeManager::ApplySubstPack(ModalTy declaredTy, const SubstPack& maps, bool ignoreUnsolved)
 {
     ModalTy t1;

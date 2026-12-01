@@ -379,7 +379,8 @@ bool LocalTypeArgumentSynthesis::UnifyTyVar(const Tracked<ModalTy>& argTTy, cons
             one = {tyMgr.GetClassTy(*ctt->declPtr, ctt->TyArgs()), one.Mode()};
         }
 
-        if (deterministic && IsGreedySolution(*tyVar, {one}, isUb)) {
+        // An out-of-scope bound can neither be recorded nor decide the solution greedily.
+        if (deterministic && IsNotOutOfScopeBound(*tyVar, *one) && IsGreedySolution(*tyVar, {one}, isUb)) {
             other = one;
             auto& eq = cms.front().constraint[tyVar].eq;
             if (eq.empty()) {
@@ -409,6 +410,32 @@ bool LocalTypeArgumentSynthesis::UnifyTyVar(const Tracked<ModalTy>& argTTy, cons
     return res;
 }
 
+std::pair<bool, bool> LocalTypeArgumentSynthesis::InsertConstraintIfSuitable(
+    TyVar& tyVar, const Tracked<ModalTy>& lbTTy, const Tracked<ModalTy>& ubTTy)
+{
+    auto& lb = lbTTy.ty;
+    auto& ub = ubTTy.ty;
+    Constraint& c = cms.front().constraint;
+    // A bound mentioning a type parameter that is out of scope for 'tyVar' must be ignored as a
+    // whole: recording it would let the solver pick a type that cannot be expressed where 'tyVar'
+    // was introduced. The flags also tell the caller not to cross-check with such a bound.
+    bool lbUsable = lb.IsCorrect() && IsNotOutOfScopeBound(tyVar, *lb);
+    bool ubUsable = ub.IsCorrect() && IsNotOutOfScopeBound(tyVar, *ub);
+    if (lbUsable) {
+        TyVarBounds bounds;
+        bounds.lbs.insert(lb);
+        bounds.lb2Blames[lb] = lbTTy.blames;
+        InsertConstraint(c, tyVar, bounds);
+    }
+    if (ubUsable) {
+        TyVarBounds bounds;
+        bounds.ubs.insert(ub);
+        bounds.ub2Blames[ub] = ubTTy.blames;
+        InsertConstraint(c, tyVar, bounds);
+    }
+    return {lbUsable, ubUsable};
+}
+
 bool LocalTypeArgumentSynthesis::UnifyTyVarCollectConstraints(
     TyVar& tyVar, const Tracked<ModalTy>& lbTTy, const Tracked<ModalTy>& ubTTy)
 {
@@ -416,22 +443,10 @@ bool LocalTypeArgumentSynthesis::UnifyTyVarCollectConstraints(
         return false;
     }
     auto& lb = lbTTy.ty;
-    auto& ub = ubTTy.ty;
     Constraint& c = cms.front().constraint;
-    if (lb.IsCorrect()) {
-        TyVarBounds bounds;
-        bounds.lbs.insert(lb);
-        bounds.lb2Blames[lb] = lbTTy.blames;
-        InsertConstraint(c, tyVar, bounds);
-    }
-    if (ub.IsCorrect()) {
-        TyVarBounds bounds;
-        bounds.ubs.insert(ub);
-        bounds.ub2Blames[ub] = ubTTy.blames;
-        InsertConstraint(c, tyVar, bounds);
-    }
+    auto [lbUsable, ubUsable] = InsertConstraintIfSuitable(tyVar, lbTTy, ubTTy);
 
-    if (lb.IsCorrect()) {
+    if (lbUsable) {
         // the reference to `c` may be invalidated in the following loop; must copy here
         auto ubs = c[&tyVar].ubs;
         auto ub2Blames = c[&tyVar].ub2Blames;
@@ -465,7 +480,7 @@ bool LocalTypeArgumentSynthesis::UnifyTyVarCollectConstraints(
             }
         }
     }
-    if (ub.IsCorrect()) {
+    if (ubUsable) {
         // the reference to `c` may be invalidated in the following loop; must copy here
         auto lbs = c[&tyVar].lbs;
         auto lb2Blames = c[&tyVar].lb2Blames;
@@ -1310,9 +1325,54 @@ std::optional<TypeSubst> LocalTypeArgumentSynthesis::SolveConstraints(TypeManage
     return synIns.SolveConstraints(true);
 }
 
+/**
+ * A type variable may only be solved by types that can be expressed where the variable was
+ * introduced. A generic parameter declared in the subtree of the generic call or lambda that
+ * introduced the variable (typically a local generic function declared in a lambda body) is
+ * therefore not a usable bound. For example:
+ * ```cj
+ * class MyClass<T> {
+ *     func add(t: T) {}
+ * }
+ *
+ * func bar<T>(f: (MyClass<T>) -> Unit): Unit {
+ *     return f(MyClass<T>())
+ * }
+ *
+ * func foo() {
+ *     bar { it =>
+ *         func local<T1>(t: T1) {
+ *             it.add(t)
+ *         }
+ *     }
+ * }
+ * ```
+ * `it.add(t)` gives the placeholder of the bar call the lower bound T1 <: T'. T1 is declared by
+ * the local function, which is nested in the bar call, so T1 is not in scope at the call site:
+ * T' cannot be solved as T1 (nor as any type containing T1). Placeholder bounds are left to the
+ * existing scope depth comparison in IsGreedySolution.
+ */
+bool LocalTypeArgumentSynthesis::IsNotOutOfScopeBound(TyVar& ty, Ty& bound) const
+{
+    if (!bound.HasGeneric() || bound.IsPlaceholder()) {
+        return true;
+    }
+    // The set of generic parameters inside the introducing node is cached in its TyVarScope, so
+    // the node subtree is walked once per scope instead of once per bound.
+    for (auto& genericTy : bound.GetGenericTyArgs()) {
+        auto genTy = DynamicCast<GenericsTy*>(genericTy.Ty());
+        if (genTy && !genTy->isPlaceholder && genTy->decl &&
+            tyMgr.IsGenericParamDeclaredInTyVarScope(&ty, *genTy->decl)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool LocalTypeArgumentSynthesis::IsGreedySolution(const TyVar& tv, ModalTy bound, bool isUpperbound)
 {
-    // the bound is universal ty var
+    // the bound is universal ty var; callers keep out-of-scope universal bounds out of the
+    // constraints (see IsNotOutOfScopeBound)
     bool tyParam = bound->IsGeneric() && !bound->IsPlaceholder();
     // the bound is placeholder ty var, and depth is no deeper than this one
     // NOTE: if the bound's ty var is introduced in a deeper scope, it will leak out of its scope if used as a solution

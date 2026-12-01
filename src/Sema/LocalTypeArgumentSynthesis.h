@@ -117,6 +117,13 @@ private:
     bool IsUnifiedWithoutConstraints(const AST::Ty& argTy, const AST::Ty& paramTy) const;
     bool UnifyOne(const Tracked<AST::ModalTy>& argTTy, const Tracked<AST::ModalTy>& paramTTy);
     bool UnifyTyVar(const Tracked<AST::ModalTy>& argTTy, const Tracked<AST::ModalTy>& paramTTy);
+    /**
+     * Record the lower/upper bound of \p tyVar unless the bound mentions a universal type
+     * parameter that is not in scope where \p tyVar was introduced; see IsNotOutOfScopeBound.
+     * @return whether the lower and upper bound are usable, i.e. were considered.
+     */
+    std::pair<bool, bool> InsertConstraintIfSuitable(
+        TyVar& tyVar, const Tracked<AST::ModalTy>& lbTTy, const Tracked<AST::ModalTy>& ubTTy);
     bool UnifyTyVarCollectConstraints(
         TyVar& tyVar, const Tracked<AST::ModalTy>& lbTTy, const Tracked<AST::ModalTy>& ubTTy);
     bool UnifyContextTyVar(const Tracked<AST::Ty>& argTTy, const Tracked<AST::Ty>& paramTTy);
@@ -165,6 +172,12 @@ private:
     void CopyUpperbound();
 
     bool IsGreedySolution(const TyVar& tv, AST::ModalTy bound, bool isUpperbound);
+    /**
+     * A bound is out of scope for \p ty when it mentions a universal type parameter declared
+     * inside the generic call or lambda that introduced \p ty: such a type cannot be expressed
+     * at the introduction site, so it must not be used as a bound.
+     */
+    bool IsNotOutOfScopeBound(TyVar& ty, AST::Ty& bound) const;
 
     bool VerifyAndSetCMS(const ConstraintWithMemos& newCMS);
 };
