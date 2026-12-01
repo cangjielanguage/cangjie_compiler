@@ -812,19 +812,19 @@ private:
 
         using LValType = decltype(left->GetVal());
         using RValType = decltype(right->GetVal());
-        // Use common type for bitwise operations to avoid sign-conversion warnings
-        using CommonType = std::common_type_t<LValType, RValType>;
         const static std::unordered_map<BinaryExprKind, std::function<LValType(LValType, RValType)>> ops = {
             {BinaryExprKind::LSHIFT, [](LValType x, RValType y) {
-                return static_cast<LValType>(static_cast<CommonType>(x) << static_cast<CommonType>(y)); }},
-            {BinaryExprKind::RSHIFT, [](LValType x, RValType y) {
-                return static_cast<LValType>(static_cast<CommonType>(x) >> static_cast<CommonType>(y)); }},
-            {BinaryExprKind::BITAND, [](LValType x, RValType y) {
-                return static_cast<LValType>(static_cast<CommonType>(x) & static_cast<CommonType>(y)); }},
-            {BinaryExprKind::BITXOR, [](LValType x, RValType y) {
-                return static_cast<LValType>(static_cast<CommonType>(x) ^ static_cast<CommonType>(y)); }},
-            {BinaryExprKind::BITOR, [](LValType x, RValType y) {
-                return static_cast<LValType>(static_cast<CommonType>(x) | static_cast<CommonType>(y)); }}};
+                // In C++17, left-shifting a negative signed value is undefined.
+                // Shift the unsigned bit pattern to discard high bits and zero-fill low bits.
+                // CutOffHighBits below truncates the result to the Cangjie operand's actual width.
+                using U = std::make_unsigned_t<LValType>;
+                return static_cast<LValType>(static_cast<U>(x) << y);
+            }},
+            // Preserve the left operand's signedness so negative values use arithmetic right shift.
+            {BinaryExprKind::RSHIFT, [](LValType x, RValType y) { return x >> y; }},
+            {BinaryExprKind::BITAND, std::bit_and<>{}},
+            {BinaryExprKind::BITXOR, std::bit_xor<>{}},
+            {BinaryExprKind::BITOR, std::bit_or<>{}}};
 
         auto op = ops.find(kind);
         CJC_ASSERT(op != ops.end());
