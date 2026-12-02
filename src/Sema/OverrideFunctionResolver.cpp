@@ -313,8 +313,14 @@ MemberFuncSet OverrideFunctionResolver::GetTopOverriddenFuncs(
 {
     CJC_NULLPTR_CHECK(typeManager);
     auto key = std::make_pair(DataTy(&instBaseTy), Ptr<const AST::FuncDecl>(&funcDecl));
-    if (auto found = cache.find(key); found != cache.end()) {
-        return found->second;
+    // Register the subproblem before descending: in a cyclic inheritance hierarchy (already diagnosed in the
+    // pre-check) the walk can reach this same type and function again, and must stop instead of recursing.
+    auto [cached, isNew] = cache.emplace(key, MemberFuncSet{});
+    // Element references survive rehashing, unlike iterators: the recursive calls below may insert into
+    // the cache and invalidate @c cached.
+    MemberFuncSet& cachedResult = cached->second;
+    if (!isNew) {
+        return cachedResult;
     }
     auto baseDecl = AST::Ty::GetDeclPtrOfTy<AST::InheritableDecl>(&instBaseTy);
     std::set<Ptr<ClassLikeDecl>> superDecls;
@@ -349,6 +355,6 @@ MemberFuncSet OverrideFunctionResolver::GetTopOverriddenFuncs(
         };
         TypeCheckUtil::WorkForMembersOfDecl(*superDecl, visit);
     }
-    cache.emplace(key, result);
+    cachedResult = result;
     return result;
 }

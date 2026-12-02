@@ -977,3 +977,44 @@ main(): Int64 {
     });
     checker.Walk();
 }
+
+// A type alias is only legal at top level. When the parser rejects one inside an aggregate body it
+// marks the declaration broken but keeps it in the AST; name resolution must not descend into its
+// RHS. A self reference such as 'class C { type E = C.E }' would otherwise bind E to its own alias
+// type, and alias substitution would recurse until the stack overflows.
+TEST_F(TypeCheckerTest, RejectedMemberTypeAliasIsNotResolved)
+{
+    instance->code = R"(
+class C {
+    type E = C.E
+}
+
+main(): Int64 {
+    return 0
+}
+)";
+
+    instance->invocation.globalOptions.implicitPrelude = true;
+    auto ret = instance->Compile(CompileStage::SEMA);
+
+    // The parser diagnostic is the only error; Sema must not add anything for the broken alias.
+    EXPECT_FALSE(ret);
+    EXPECT_EQ(diag.GetErrorCount(), 1u);
+    EXPECT_TRUE(diag.GetCategoryDiagnostic(DiagCategory::SEMA).empty());
+
+    // The rejected alias must keep an unresolved RHS: resolving 'C.E' would bind the alias to its own
+    // alias type.
+    Ptr<TypeAliasDecl> alias{nullptr};
+    Walker findAlias(instance->GetSourcePackages()[0]->files[0].get(), [&alias](Ptr<Node> node) -> VisitAction {
+        if (auto tad = DynamicCast<TypeAliasDecl*>(node)) {
+            alias = tad;
+        }
+        return VisitAction::WALK_CHILDREN;
+    });
+    findAlias.Walk();
+    ASSERT_TRUE(alias);
+    EXPECT_TRUE(alias->TestAttr(Attribute::IS_BROKEN));
+    ASSERT_TRUE(alias->type);
+    EXPECT_TRUE(Ty::IsInitialTy(alias->type->GetTy().Ty()));
+    EXPECT_EQ(alias->type->GetTarget(), nullptr);
+}
