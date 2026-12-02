@@ -11,6 +11,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -339,4 +340,75 @@ TEST_F(ProfileRecorderTest, CodeInfoJsonHandlesEmptyAndPopulatedRecords)
     // Only the final entry loses its comma.
     EXPECT_EQ(json.find(",\n}"), std::string::npos);
     empty.Enable(false);
+}
+
+TEST_F(ProfileRecorderTest, ParallelStagesKeepAllProfileRecords)
+{
+    // The driver records backend execution while another thread deletes the compiler instance.
+    UserTimer timer;
+    UserMemoryUsage memory;
+    UserCodeInfo codeInfo;
+    timer.Enable(true);
+    memory.Enable(true);
+    codeInfo.Enable(true);
+    timer.Start("Parallel stages", "parallel_seed", "");
+    timer.Stop("Parallel stages", "parallel_seed", "");
+    memory.Start("Parallel stages", "parallel_seed", "");
+    memory.Stop("Parallel stages", "parallel_seed", "");
+    codeInfo.RecordInfo("parallel_seed", 1);
+
+    constexpr size_t threadCount = 4;
+    constexpr size_t stageCount = 64;
+    std::atomic<size_t> ready{0};
+    std::atomic<size_t> completed{0};
+    std::atomic<bool> start{false};
+    std::vector<std::thread> workers;
+    for (size_t thread = 0; thread < threadCount; ++thread) {
+        workers.emplace_back([&, thread]() {
+            ++ready;
+            while (!start.load()) {
+                std::this_thread::yield();
+            }
+            for (size_t stage = 0; stage < stageCount; ++stage) {
+                const std::string name = "parallel_" + std::to_string(thread) + "_" + std::to_string(stage);
+                timer.Start("Parallel stages", name, "");
+                memory.Start("Parallel stages", name, "");
+                codeInfo.RecordInfo(name, 1);
+                std::this_thread::yield();
+                memory.Stop("Parallel stages", name, "");
+                timer.Stop("Parallel stages", name, "");
+            }
+            ++completed;
+        });
+    }
+    while (ready.load() != threadCount) {
+        std::this_thread::yield();
+    }
+    start.store(true);
+    // Read snapshots before joining, so a missing lock on a result path is visible to TSan.
+    // Every snapshot must retain the completed seed while workers add and update other entries.
+    do {
+        EXPECT_NE(timer.GetResult().find("\"parallel_seed\": "), std::string::npos);
+        EXPECT_NE(memory.GetResult().find("\"parallel_seed\": "), std::string::npos);
+        EXPECT_NE(codeInfo.GetResult().find("\"parallel_seed\": 1"), std::string::npos);
+        std::this_thread::yield();
+    } while (completed.load() != threadCount);
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    const std::string timeJson = timer.GetResult();
+    const std::string memoryJson = memory.GetResult();
+    const std::string codeInfoJson = codeInfo.GetResult();
+    timer.Enable(false);
+    memory.Enable(false);
+    codeInfo.Enable(false);
+    for (size_t thread = 0; thread < threadCount; ++thread) {
+        for (size_t stage = 0; stage < stageCount; ++stage) {
+            const std::string key = "\"parallel_" + std::to_string(thread) + "_" + std::to_string(stage) + "\": ";
+            EXPECT_NE(timeJson.find(key), std::string::npos) << key;
+            EXPECT_NE(memoryJson.find(key), std::string::npos) << key;
+            EXPECT_NE(codeInfoJson.find(key + "1"), std::string::npos) << key;
+        }
+    }
 }

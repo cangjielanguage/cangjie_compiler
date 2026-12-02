@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <list>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -29,6 +30,8 @@ public:
         return single;
     }
 
+    // Start/Stop pairs for the same (title, subtitle, desc) must not overlap.
+    // Completed pairs with the same key accumulate their elapsed time.
     void Start(const std::string& title, const std::string& subtitle, const std::string& desc);
     void Stop(const std::string& title, const std::string& subtitle, const std::string& desc);
 
@@ -59,6 +62,8 @@ private:
     {
         return ".time.prof";
     }
+    // Backend execution and compiler-instance destruction can record stages concurrently.
+    mutable std::mutex recordMutex;
     std::list<Info> infoList;
 };
 } // namespace Cangjie

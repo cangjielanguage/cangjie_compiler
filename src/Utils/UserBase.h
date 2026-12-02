@@ -19,6 +19,8 @@ public:
 
     virtual ~UserBase() = default;
 
+    // Configuration is not synchronized. Set it before concurrent recording/output begins,
+    // and wait for those operations to finish before changing it.
     void Enable(bool en);
     bool IsEnable() const;
     void SetPackageName(const std::string& name);
