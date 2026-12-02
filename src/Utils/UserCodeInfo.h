@@ -8,6 +8,7 @@
 #define CANGJIE_USERCODEINFO_H
 
 #include <list>
+#include <mutex>
 #include <string>
 
 #include "UserBase.h"
@@ -34,6 +35,7 @@ private:
     {
         return ".info.prof";
     }
+    mutable std::mutex recordMutex;
     std::list<std::pair<std::string, int64_t>> codeInfo;
 };
 } // namespace Cangjie

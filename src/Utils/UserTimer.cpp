@@ -37,6 +37,7 @@ std::string UserTimer::GetJson() const
 
 void UserTimer::Start(const std::string& title, const std::string& subtitle, const std::string& desc)
 {
+    std::lock_guard<std::mutex> lock(recordMutex);
     auto infoIt = std::find_if(infoList.begin(), infoList.end(), [&title, &subtitle, &desc](const Info& it) {
         return it.title == title && it.subtitle == subtitle && it.desc == desc;
     });
@@ -58,6 +59,7 @@ void UserTimer::Start(const std::string& title, const std::string& subtitle, con
 
 void UserTimer::Stop(const std::string& title, const std::string& subtitle, const std::string& desc)
 {
+    std::lock_guard<std::mutex> lock(recordMutex);
     auto infoIt = std::find_if(infoList.begin(), infoList.end(), [&title, &subtitle, &desc](const Info& it) {
         return it.title == title && it.subtitle == subtitle && it.desc == desc;
     });
@@ -76,6 +78,7 @@ void UserTimer::Stop(const std::string& title, const std::string& subtitle, cons
 
 std::pair<UserTimer::ResultDataType, std::vector<std::string>> UserTimer::GetDataAndOrder() const
 {
+    std::lock_guard<std::mutex> lock(recordMutex);
     ResultDataType result;
     std::vector<std::string> order; // Record the order of inserting keys in the map.
     for (const auto& info : std::as_const(infoList)) {

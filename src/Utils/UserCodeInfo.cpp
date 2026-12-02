@@ -10,11 +10,13 @@ namespace Cangjie {
 
 void UserCodeInfo::RecordInfo(const std::string& item, int64_t value)
 {
+    std::lock_guard<std::mutex> lock(recordMutex);
     codeInfo.emplace_back(item, value);
 }
 
 std::string UserCodeInfo::GetJson() const
 {
+    std::lock_guard<std::mutex> lock(recordMutex);
     std::string output;
     output += "{";
     for (auto& it : codeInfo) {
