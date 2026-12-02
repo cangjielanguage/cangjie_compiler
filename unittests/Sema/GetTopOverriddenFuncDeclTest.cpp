@@ -705,3 +705,42 @@ main() {}
         EXPECT_EQ(GetTop(func->second.get()), func->second) << name;
     }
 }
+
+// Mutually recursive interface bounds are reported as an inheritance cycle in the pre-check, but
+// the post-type-check plugin walk still asks for top overridden functions. Walking the super
+// declarations of a cyclic hierarchy must terminate instead of recursing through the cycle.
+TEST_F(GetTopOverriddenFuncDeclTest, CyclicInheritanceTerminatesLookup)
+{
+    BeginMainPackage("", {}, R"(
+interface CA<T> <: CB<CA<T>> {
+    func a(): Int64
+}
+interface CB<T> <: CA<CB<T>> {
+    func a(): Int64
+}
+
+main(): Int64 {
+    return 0
+}
+    )");
+
+    auto ret = instance->Compile(CompileStage::SEMA);
+
+    // Only the inheritance cycle error is expected; the lookup must not recurse forever.
+    EXPECT_FALSE(ret);
+    EXPECT_EQ(diag.GetErrorCount(), 1u);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 1u);
+    EXPECT_EQ(diagnostics[0].kind, DiagKind::sema_inheritance_cycle);
+
+    // The plugin walk above is implicit; query the resolver directly so the termination requirement
+    // stays covered even if that walk changes. Re-entering the cycle returns the in-progress result,
+    // so the queried function is reported as the top of the cyclic chain.
+    auto funcs = CollectFuncDecls();
+    auto caA = funcs.find("CA.a");
+    ASSERT_NE(caA, funcs.end());
+    auto tops = OverrideFunctionResolver(*instance->typeManager).GetTopOverriddenFuncs(
+        *caA->second->outerDecl->GetTy(), *caA->second);
+    ASSERT_EQ(tops.size(), 1u);
+    EXPECT_EQ(*tops.begin(), caA->second);
+}
