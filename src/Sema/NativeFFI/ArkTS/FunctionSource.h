@@ -34,18 +34,18 @@ namespace Cangjie::Native::FFI::ArkTS {
 // Example: package "entry" (no module option) -> requireArkModule("entry").
 std::string ArkTSDefaultModule(const std::string& package);
 
-// Resolve the compiler-owned support names of one generated root (the
-// package-qualified interop surface, BigInt, Exception, Option and the
-// conversion exception) to declarations visible through the owner file's
-// imports. A same-named user declaration never captures them; a missing import
-// is diagnosed and the root is refused. Accepts an already-bound reference.
-// @p diagnosticName, when given, is the user-facing name the missing-support
-// diagnostic names instead of the owner identifier: a generated class member
-// carries an internal spelling (the wrapping constructor or the 'get'/'set'
-// accessor), so the caller passes the class or property name the user wrote.
+// Resolve the compiler-owned support names of one generated root (the package-qualified interop surface, BigInt,
+// Exception, Option and the conversion exception) to declarations visible through the owner file's imports. A
+// same-named user declaration never captures them; a missing import is diagnosed and the root is refused. Accepts an
+// already-bound reference. @p diagnosticName, when given, is the user-facing name the missing-support diagnostic names
+// instead of the owner identifier: a generated class member carries an internal spelling (the wrapping constructor or
+// the 'get'/'set' accessor), so the caller passes the class or property name the user wrote. @p runtimeOwner,
+// @p runtimeName and @p runtimeReported identify the top-level @ArkTS declaration that owns the generated body: the
+// runtime-mismatch diagnostic is reported on that declaration (a class or interface, not its member), once per
+// declaration, and @p runtimeName overrides its name (a generated entry uses the user entry's name).
 bool BindArkTSSupportReferences(AST::Decl& owner, AST::Node& root, ImportManager& imports, DiagnosticEngine& diag,
-    std::unordered_map<Ptr<const AST::Node>, Ptr<AST::Decl>>& supportRefs,
-    const std::string& diagnosticName = {});
+    std::unordered_map<Ptr<const AST::Node>, Ptr<AST::Decl>>& supportRefs, const std::string& diagnosticName = {},
+    AST::Decl* runtimeOwner = nullptr, const std::string* runtimeName = nullptr, bool* runtimeReported = nullptr);
 std::string ArkTSScalarName(Ptr<AST::Ty> ty);
 
 // Why an option set is refused. The kinds are kept apart so every caller can

@@ -255,6 +255,121 @@ TEST_F(ParserTest, EnumDecl)
     EXPECT_TRUE(std::equal(lits.begin(), lits.end(), expectLits.begin()));
     EXPECT_FALSE(varAttr);
 }
+
+TEST(ParserTestExperimental, ForeignEnumSyntaxIsIndependentOfExperimentalAndTarget)
+{
+    const std::vector<std::string> cases = {
+        "foreign enum A { AA(Int16) }",
+        "foreign { enum A { AA(Int16) } }",
+    };
+    for (auto environment : {Triple::Environment::GNU, Triple::Environment::OHOS}) {
+        for (bool experimental : {false, true}) {
+            for (const auto& code : cases) {
+                SCOPED_TRACE(code);
+                SCOPED_TRACE(experimental);
+                SCOPED_TRACE(static_cast<int>(environment));
+                SourceManager sm;
+                DiagnosticEngine diag;
+                diag.SetSourceManager(&sm);
+                GlobalOptions options;
+                options.experimentalMode = experimental;
+                options.target.env = environment;
+                Parser parser(code, diag, sm, {0, 1, 1}, false, &options);
+                auto file = parser.ParseTopLevel();
+                ASSERT_NE(file, nullptr);
+                const auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::PARSE);
+                EXPECT_TRUE(diagnostics.empty());
+                ASSERT_EQ(file->decls.size(), 1U);
+                auto decl = DynamicCast<EnumDecl*>(file->decls.front().get());
+                ASSERT_NE(decl, nullptr);
+                EXPECT_TRUE(decl->TestAttr(Attribute::FOREIGN));
+            }
+        }
+    }
+}
+
+TEST(ParserTestExperimental, ForeignEnumVisibilityParsesWithoutOptions)
+{
+    for (const std::string access : {"public", "private", "internal", "protected"}) {
+        const std::vector<std::string> cases = {
+            access + " foreign enum A { AA }",
+            "foreign " + access + " enum A { AA }",
+            "foreign { " + access + " enum A { AA } }",
+        };
+        for (const auto& code : cases) {
+            SCOPED_TRACE(code);
+            SourceManager sm;
+            DiagnosticEngine diag;
+            diag.SetSourceManager(&sm);
+            Parser parser(code, diag, sm);
+            auto file = parser.ParseTopLevel();
+            ASSERT_NE(file, nullptr);
+            const auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::PARSE);
+            EXPECT_TRUE(diagnostics.empty());
+            ASSERT_EQ(file->decls.size(), 1U);
+            auto decl = DynamicCast<EnumDecl*>(file->decls.front().get());
+            ASSERT_NE(decl, nullptr);
+            EXPECT_TRUE(decl->TestAttr(Attribute::FOREIGN));
+        }
+    }
+}
+
+TEST(ParserTestExperimental, ForeignEnumVisibilityWithoutArkTSIsIndependentOfExperimentalAndTarget)
+{
+    for (auto environment : {Triple::Environment::GNU, Triple::Environment::OHOS}) {
+        for (bool experimental : {false, true}) {
+            for (const std::string access : {"public", "private", "internal", "protected"}) {
+                const std::vector<std::string> cases = {
+                    access + " foreign enum A { AA }",
+                    "foreign " + access + " enum A { AA }",
+                    "foreign { " + access + " enum A { AA } }",
+                };
+                for (const auto& code : cases) {
+                    SCOPED_TRACE(code);
+                    SCOPED_TRACE(experimental);
+                    SCOPED_TRACE(static_cast<int>(environment));
+                    SourceManager sm;
+                    DiagnosticEngine diag;
+                    diag.SetSourceManager(&sm);
+                    GlobalOptions options;
+                    options.experimentalMode = experimental;
+                    options.target.env = environment;
+                    Parser parser(code, diag, sm, {0, 1, 1}, false, &options);
+                    auto file = parser.ParseTopLevel();
+                    ASSERT_NE(file, nullptr);
+                    const auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::PARSE);
+                    EXPECT_TRUE(diagnostics.empty());
+                    ASSERT_EQ(file->decls.size(), 1U);
+                    auto decl = DynamicCast<EnumDecl*>(file->decls.front().get());
+                    ASSERT_NE(decl, nullptr);
+                    EXPECT_TRUE(decl->TestAttr(Attribute::FOREIGN));
+                    EXPECT_FALSE(decl->HasAnno(AnnotationKind::ARKTS));
+                }
+            }
+        }
+    }
+}
+
+TEST(ParserTestExperimental, ForeignEnumAccessConflictsAreStillReported)
+{
+    const std::vector<std::string> cases = {
+        "public private foreign enum A { AA }",
+        "foreign private public enum A { AA }",
+    };
+    for (const auto& code : cases) {
+        SCOPED_TRACE(code);
+        SourceManager sm;
+        DiagnosticEngine diag;
+        diag.SetSourceManager(&sm);
+        Parser parser(code, diag, sm);
+        auto file = parser.ParseTopLevel();
+        ASSERT_NE(file, nullptr);
+        const auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::PARSE);
+        ASSERT_EQ(diagnostics.size(), 1U);
+        EXPECT_EQ(diagnostics[0].rKind, DiagKindRefactor::parse_conflict_modifier);
+    }
+}
+
 TEST_F(ParserTest, Expr)
 {
     std::vector<std::string> expectLits{"123", "40", "2", "3", "3"};

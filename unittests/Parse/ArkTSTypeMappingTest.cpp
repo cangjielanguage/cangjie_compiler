@@ -782,6 +782,19 @@ TEST_F(ArkTSTypeMappingTest, ScalarDescriptionsKeepTheAr02Contract)
     EXPECT_NE(bound.find(": ark_interop.JSContext ="), std::string::npos);
 }
 
+TEST_F(ArkTSTypeMappingTest, InvalidDescriptionKindIsRejected)
+{
+    ArkTSTypeDesc desc;
+    desc.kind = static_cast<ArkTSTypeDesc::Kind>(-1);
+#if defined(CMAKE_ENABLE_ASSERT) || !defined(NDEBUG)
+    EXPECT_DEATH_IF_SUPPORTED(ArkTSTypeDescName(desc), "");
+    EXPECT_DEATH_IF_SUPPORTED(ArkTSTypeDescGeneratable(desc), "");
+#else
+    EXPECT_TRUE(ArkTSTypeDescName(desc).empty());
+    EXPECT_FALSE(ArkTSTypeDescGeneratable(desc));
+#endif
+}
+
 TEST_F(ArkTSTypeMappingTest, UnsupportedDescriptionsRefuseGeneration)
 {
     const std::vector<ArkTSTypeDesc> unsupported{{}, {ArkTSTypeDesc::Kind::SCALAR, "IntNative", {}},

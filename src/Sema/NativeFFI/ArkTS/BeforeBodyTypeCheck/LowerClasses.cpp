@@ -233,6 +233,10 @@ struct TypeChecker::TypeCheckerImpl::ArkTSDeclLoweringContext {
     std::string className;
     std::vector<std::string> namespaces;
     DiagKindRefactor invalidKind{DiagKindRefactor::sema_arkts_foreign_class_invalid};
+    // One runtime-mismatch diagnostic per top-level @ArkTS class/interface:
+    // a missing conversion exception breaks every member, but the declaration
+    // is the user-facing anchor and reports once.
+    bool runtimeSupportReported{false};
 };
 
 namespace {
@@ -1517,8 +1521,12 @@ void TypeChecker::TypeCheckerImpl::InstallArkTSMemberBody(ASTContext& ctx, ArkTS
     // the body passes BindArkTSSupportReferences.
     std::unordered_map<Ptr<const Node>, Ptr<Decl>> pendingRefs;
     RebindArkTSPlaceholders(*fb.body, member, lowering.owner, file, params, literals, classRefs, pendingRefs);
+    // The runtime-mismatch diagnostic belongs to the top-level @ArkTS class or
+    // interface, not to one generated member. The generic missing-support
+    // diagnostic keeps naming the member.
     if (!BindArkTSSupportReferences(member, *fb.body, *ci->importManager, diag, pendingRefs,
-        ArkTSMemberDiagnosticName(member, lowering.owner, memberName))) {
+        ArkTSMemberDiagnosticName(member, lowering.owner, memberName), &lowering.owner, nullptr,
+        &lowering.runtimeSupportReported)) {
         fb.body.reset();
         // The missing support belongs to this member's body, so only the
         // member is refused and the class keeps lowering the rest.

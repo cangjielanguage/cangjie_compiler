@@ -33,13 +33,38 @@ struct ArkTSSupportReport {
     Decl& owner;
     bool generatedSupport;
     const std::string& diagnosticName;
+    Decl* runtimeOwner;
+    const std::string* runtimeName;
+    bool* runtimeReported;
     std::set<std::tuple<Ptr<File>, Position, Position>>* reportedRanges;
 
-    void Missing() const
+    // @p supportName is the generated support declarations' name. The conversion exception is provided by the standard
+    // library only when it is built with ArkTS interop, so its absence reports the runtime build mismatch instead of a
+    // missing project import. That diagnostic names the top-level @ArkTS declaration: a class/interface member is not
+    // annotated itself, and one missing library is one error per declaration.
+    void Missing(const std::string& supportName = {}) const
     {
         if (generatedSupport && reportedRanges != nullptr &&
             !reportedRanges->emplace(owner.curFile, owner.begin, owner.end).second) {
             return; // The entry's other generated declaration already reported it.
+        }
+        if (IsArkTSConversionExceptionSupport(supportName)) {
+            if (runtimeReported != nullptr) {
+                if (*runtimeReported) {
+                    return;
+                }
+                *runtimeReported = true;
+            }
+            Decl& target = runtimeOwner != nullptr ? *runtimeOwner : owner;
+            auto name = target.identifier.Val();
+            if (runtimeName != nullptr) {
+                name = *runtimeName;
+            } else if (runtimeOwner == nullptr && !diagnosticName.empty()) {
+                name = diagnosticName;
+            }
+            diag.DiagnoseRefactor(DiagKindRefactor::sema_arkts_foreign_runtime_unavailable, target,
+                TypeCheckUtil::DeclKindToString(target), name);
+            return;
         }
         const auto name = diagnosticName.empty() ? owner.identifier.Val() : diagnosticName;
         diag.DiagnoseRefactor(DiagKindRefactor::sema_arkts_foreign_support_unavailable, owner, name);
@@ -170,7 +195,7 @@ void BindArkTSSupportDeclReference(Node& node, Reference& ref, [[maybe_unused]] 
     auto target = FindArkTSSupportDecl(imports, declName, found->second);
     if (target == nullptr) {
         if (valid) {
-            report.Missing();
+            report.Missing(declName);
         }
         valid = false;
         return;
@@ -254,13 +279,15 @@ VisitAction BindSupportReferenceNode(Node& node, Decl& owner, ImportManager& imp
 // package yields exactly one diagnostic for the user entry.
 bool BindSupportReferences(Decl& owner, Node& root, ImportManager& imports, DiagnosticEngine& diag,
     std::unordered_map<Ptr<const Node>, Ptr<Decl>>& supportRefs, bool generatedSupport,
-    const std::string& diagnosticName, std::set<std::tuple<Ptr<File>, Position, Position>>* reportedRanges)
+    const std::string& diagnosticName, std::set<std::tuple<Ptr<File>, Position, Position>>* reportedRanges,
+    Decl* runtimeOwner = nullptr, const std::string* runtimeName = nullptr, bool* runtimeReported = nullptr)
 {
     // Only committed once every support reference is bound, so a rejected
     // wrapper (whose generated body is dropped) leaves no stale node keys.
     std::vector<std::pair<Ptr<Node>, Ptr<Decl>>> bound;
     bool valid = true;
-    ArkTSSupportReport report{diag, owner, generatedSupport, diagnosticName, reportedRanges};
+    ArkTSSupportReport report{
+        diag, owner, generatedSupport, diagnosticName, runtimeOwner, runtimeName, runtimeReported, reportedRanges};
     Walker(&root, [&owner, &imports, &report, &bound, &valid](Ptr<Node> node) {
         return BindSupportReferenceNode(*node, owner, imports, report, bound, valid);
     }).Walk();
@@ -282,27 +309,37 @@ void BindGeneratedArkTSSupportDecl(Decl& decl, File& file, ImportManager& import
     std::set<std::tuple<Ptr<File>, Position, Position>>& reportedRanges)
 {
     std::string entryName;
+    Ptr<Decl> entry{nullptr};
     for (auto& source : file.decls) {
         if (source != nullptr && !source->TestAttr(Attribute::COMPILER_ADD) && source->begin == decl.begin &&
             source->end == decl.end) {
             entryName = source->identifier.Val();
+            entry = source.get();
             break;
         }
     }
-    if (!BindSupportReferences(decl, decl, imports, diag, supportRefs, true, entryName, &reportedRanges)) {
+    Decl* runtimeOwner = entry != nullptr ? entry.get() : &decl;
+    if (!BindSupportReferences(decl, decl, imports, diag, supportRefs, true, entryName, &reportedRanges, runtimeOwner,
+        entryName.empty() ? nullptr : &entryName, nullptr)) {
         decl.EnableAttr(Attribute::IS_BROKEN);
     }
 }
 } // namespace
+
+bool Cangjie::Native::FFI::ArkTS::IsArkTSConversionExceptionSupport(const std::string& name)
+{
+    return name == ARKTS_CONVERSION_EXCEPTION;
+}
 
 // Class member bodies bind their support names through the same pins as
 // function wrappers: a member is the diagnostic owner of its own generated
 // body, so the entry-pair deduplication is not needed here.
 bool Cangjie::Native::FFI::ArkTS::BindArkTSSupportReferences(Decl& owner, Node& root, ImportManager& imports,
     DiagnosticEngine& diag, std::unordered_map<Ptr<const Node>, Ptr<Decl>>& supportRefs,
-    const std::string& diagnosticName)
+    const std::string& diagnosticName, Decl* runtimeOwner, const std::string* runtimeName, bool* runtimeReported)
 {
-    return BindSupportReferences(owner, root, imports, diag, supportRefs, false, diagnosticName, nullptr);
+    return BindSupportReferences(owner, root, imports, diag, supportRefs, false, diagnosticName, nullptr, runtimeOwner,
+        runtimeName, runtimeReported);
 }
 
 namespace {
@@ -776,7 +813,7 @@ bool InstallArkTSForeignFunctionBody(ASTContext& ctx, DiagnosticEngine& diag, Im
     }
     std::unordered_map<Ptr<const Node>, Ptr<Decl>> pendingRefs;
     RebindArkTSForeignFunctionPlaceholders(*fb.body, fd, file, sig.params, sig.literals, sig.classRefs, pendingRefs);
-    if (!BindSupportReferences(fd, *fb.body, imports, diag, pendingRefs, false, fd.identifier.Val(), nullptr)) {
+    if (!BindSupportReferences(fd, *fb.body, imports, diag, pendingRefs, false, fd.identifier.Val(), nullptr, {})) {
         fb.body.reset();
         fd.EnableAttr(Attribute::IS_BROKEN);
         fb.EnableAttr(Attribute::IS_BROKEN);
