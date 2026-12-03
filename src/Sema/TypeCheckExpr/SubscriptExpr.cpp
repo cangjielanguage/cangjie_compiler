@@ -9,7 +9,6 @@
 #include "Desugar/DesugarInTypeCheck.h"
 #include "DiagSuppressor.h"
 #include "Diags.h"
-#include "JoinAndMeet.h"
 #include "TypeCheckUtil.h"
 
 #include "cangjie/AST/Match.h"
@@ -18,6 +17,23 @@
 using namespace Cangjie;
 using namespace Sema;
 using namespace TypeCheckUtil;
+
+bool TypeChecker::TypeCheckerImpl::CheckTupleLitElementAccess(
+    SubscriptExpr& se, TupleLit& tl, uint64_t index, ModalInfo modal, ModalTy target)
+{
+    std::vector<DataTy> elemTy;
+    for (auto& child : tl.children) {
+        elemTy.emplace_back(ReplaceIdealTy(*child) ? child->DataTy() : TypeManager::GetInvalidTy());
+    }
+    tl.SetTy({typeManager.GetTupleTy(elemTy), modal});
+    se.SetTy({elemTy[index], modal});
+    if (!typeManager.IsSubtype(se.GetTy(), target)) {
+        DiagMismatchedTypesWithFoundTy(diag, se, target, se.GetTy());
+        se.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
+    return true;
+}
 
 bool TypeChecker::TypeCheckerImpl::ChkSubscriptExpr(ASTContext& ctx, ModalTy target, SubscriptExpr& se)
 {
@@ -41,7 +57,7 @@ bool TypeChecker::TypeCheckerImpl::ChkSubscriptExpr(ASTContext& ctx, ModalTy tar
     // NOTE: Tuple and VArray type support built-in 'SubscriptExpr', others are all operator overload.
     if (auto tupleTy = DynamicCast<TupleTy>(baseTy.Ty()); tupleTy && se.indexExprs.size() == 1) {
         se.isTupleAccess = true;
-        return ChkTupleAccess(ctx, target, se, *tupleTy, baseTy.Mode());
+        return ChkTupleAccess(ctx, target, se);
     }
     if (auto varrTy = DynamicCast<VArrayTy>(baseTy.Ty()); varrTy) {
         return ChkVArrayAccess(ctx, target, se, *varrTy, baseTy.Mode());
@@ -86,12 +102,13 @@ bool TypeChecker::TypeCheckerImpl::ChkSubscriptExpr(ASTContext& ctx, ModalTy tar
     return false;
 }
 
-bool TypeChecker::TypeCheckerImpl::ChkTupleAccess(
-    ASTContext& ctx, ModalTy target, SubscriptExpr& se, TupleTy& tupleTy, ModalInfo modal)
+bool TypeChecker::TypeCheckerImpl::ChkTupleAccess(ASTContext& ctx, ModalTy target, SubscriptExpr& se)
 {
     if (se.baseExpr == nullptr || se.indexExprs.size() != 1) {
         return false;
     }
+    auto tupleTy = se.baseExpr->GetTy();
+    auto modal = tupleTy.Mode();
     if (se.indexExprs[0]->astKind != ASTKind::LIT_CONST_EXPR) {
         diag.Diagnose(*se.indexExprs[0], DiagKind::sema_builtin_invalid_index, "tuple");
         return false;
@@ -102,14 +119,14 @@ bool TypeChecker::TypeCheckerImpl::ChkTupleAccess(
     }
     auto idxExpr = StaticAs<ASTKind::LIT_CONST_EXPR>(se.indexExprs[0].get());
     uint64_t index = idxExpr->constNumValue.asInt.Uint64();
-    if (index >= tupleTy.typeArgs.size()) {
+    if (index >= tupleTy->typeArgs.size()) {
         if (se.ShouldDiagnose(true)) {
             diag.Diagnose(*se.indexExprs[0], DiagKind::sema_builtin_index_in_bound, "tuple");
         }
         return false;
     }
     if (!target) { // Type inferring.
-        se.SetTy({tupleTy.TyArg(index), modal});
+        se.SetTy({tupleTy->TyArg(index), modal});
         return true;
     }
     if (auto tl = AST::As<ASTKind::TUPLE_LIT>(se.baseExpr.get()); tl) {
@@ -122,21 +139,9 @@ bool TypeChecker::TypeCheckerImpl::ChkTupleAccess(
             tl->SetTy({TypeManager::GetInvalidTy()});
             return false;
         }
-        std::vector<DataTy> elemTy;
-        std::set<ModalTy> elemModalTys;
-        for (auto& it : tl->children) {
-            if (it != nullptr && ReplaceIdealTy(*it)) {
-                elemTy.emplace_back(it->DataTy());
-                elemModalTys.insert(it->GetTy());
-            } else {
-                elemTy.emplace_back(TypeManager::GetInvalidTy());
-            }
-        }
-        auto commonMode = JoinAndMeet::JoinMode(typeManager, elemModalTys);
-        tl->SetTy({typeManager.GetTupleTy(elemTy), commonMode});
-        se.SetTy({elemTy[index], commonMode});
+        return CheckTupleLitElementAccess(se, *tl, index, modal, target);
     } else {
-        ModalTy elemTy{tupleTy.TyArg(index), modal};
+        ModalTy elemTy{tupleTy->TyArg(index), modal};
         if (!typeManager.IsSubtype(elemTy, target)) {
             DiagMismatchedTypesWithFoundTy(diag, se, target.String(), elemTy.String());
             return false;

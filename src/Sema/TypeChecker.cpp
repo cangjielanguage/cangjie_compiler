@@ -1072,7 +1072,7 @@ ModalTy TypeChecker::TypeCheckerImpl::Synthesize(const CheckerContext& ctx, Ptr<
     }
     CJC_ASSERT(!node->GetTy().IsCorrect() || As<ASTKind::EXPR>(node) == nullptr ||
         StaticAs<ASTKind::EXPR>(node)->desugarExpr == nullptr ||
-        node->GetTy() == StaticAs<ASTKind::EXPR>(node)->desugarExpr->GetTy());
+        typeManager.IsTyEqual(node->GetTy(), StaticAs<ASTKind::EXPR>(node)->desugarExpr->GetTy()));
     node->SetTy(typeManager.TryGreedySubst(node->GetTy()));
     return TypeManager::GetNonNullTy(node->GetTy());
 }
@@ -1384,7 +1384,7 @@ bool TypeChecker::TypeCheckerImpl::Check(ASTContext& ctx, ModalTy target, Ptr<No
     }
     CJC_ASSERT(!node->GetTy().IsCorrect() || As<ASTKind::EXPR>(node) == nullptr ||
         StaticAs<ASTKind::EXPR>(node)->desugarExpr == nullptr ||
-        node->GetTy() == StaticAs<ASTKind::EXPR>(node)->desugarExpr->GetTy());
+        typeManager.IsTyEqual(node->GetTy(), StaticAs<ASTKind::EXPR>(node)->desugarExpr->GetTy()));
     ctx.targetTypeMap[node] = ModalTy{};
     node->SetTy(typeManager.TryGreedySubst(node->GetTy()));
     // Contextual checking of a join can produce a different result type from the target.

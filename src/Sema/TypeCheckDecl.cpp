@@ -120,6 +120,12 @@ void TypeChecker::TypeCheckerImpl::CheckFuncDecl(ASTContext& ctx, FuncDecl& fd)
         return;
     }
     fd.EnableAttr(Attribute::IS_CHECK_VISITED);
+    if (fd.TestAttr(Attribute::GLOBAL) && fd.GetTy().IsCorrect() && fd.GetTy().IsLocalType()) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_invalid_global_func_mode,
+            MakeRange(fd.modal.AtBegin(), fd.modal.End()), fd.TyMode().ToString());
+        fd.SetTy({TypeManager::GetInvalidTy()});
+        return;
+    }
     if (!IsGlobalOrMember(fd) && fd.modal.Local() == ASTMode::FULL) {
         DiagInvalidLocalFuncType(fd);
         fd.SetTy({TypeManager::GetInvalidTy()});
