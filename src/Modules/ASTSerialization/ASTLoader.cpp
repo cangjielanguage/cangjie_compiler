@@ -20,6 +20,7 @@
 #include "cangjie/Option/Option.h"
 #include "cangjie/Utils/CheckUtils.h"
 #include "cangjie/Utils/ICEUtil.h"
+#include "cangjie/Utils/Utils.h"
 #include "flatbuffers/CjoFormat_generated.h"
 
 using namespace Cangjie;
@@ -1400,13 +1401,22 @@ template <typename DeclT> OwnedPtr<DeclT> ASTLoader::ASTLoaderImpl::LoadDecl(For
 {
     auto decl = GetFormatDeclByIndex(declIndex);
     // A declaration marked EXPERIMENT_ONLY is not loaded unless experimental features are
-    // enabled downstream ('--experimental'). Intrinsic functions the std's serialized bodies
-    // depend on stay loadable (see IsAlwaysLoadExperimentOnlyIntrinsic). The marker is only set
-    // on package-level declarations and type members (see ConditionalCompilation), so the
-    // call sites that must handle a null return are the package/type-member loaders.
-    if (!opts.experimentalMode && HasRawAttribute(decl->attributes(), Attribute::EXPERIMENT_ONLY) &&
-        !IsAlwaysLoadExperimentOnlyIntrinsic(
-            *decl, package->fullPkgName() ? package->fullPkgName()->str() : std::string{})) {
+    // enabled downstream ('--experimental'). The marker and this filter are scoped to the
+    // standard library and its extension modules: the gated condition is user-definable, so a
+    // package outside std/stdx must keep its declarations importable regardless of the marker.
+    // Intrinsic functions the std's serialized bodies depend on stay loadable (see
+    // IsAlwaysLoadExperimentOnlyIntrinsic). The marker is only set on package-level declarations
+    // and type members (see ConditionalCompilation), so the call sites that must handle a null
+    // return are the package/type-member loaders.
+    const auto packageName = package->fullPkgName() ? package->fullPkgName()->str() : std::string{};
+    // The module name is the first segment of the full package name; GetRootPackageName keeps
+    // the trailing dot for non-root packages.
+    const auto rootPackageName = Cangjie::Utils::GetRootPackageName(packageName);
+    const bool fromStdOrStdx = rootPackageName == "std" || rootPackageName == "std." ||
+        rootPackageName == "stdx" || rootPackageName == "stdx.";
+    if (!opts.experimentalMode && fromStdOrStdx &&
+        HasRawAttribute(decl->attributes(), Attribute::EXPERIMENT_ONLY) &&
+        !IsAlwaysLoadExperimentOnlyIntrinsic(*decl, packageName)) {
         return nullptr;
     }
     OwnedPtr<Decl> ret;

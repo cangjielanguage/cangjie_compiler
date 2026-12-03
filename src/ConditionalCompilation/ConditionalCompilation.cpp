@@ -23,6 +23,7 @@
 #include "cangjie/Frontend/CompilerInstance.h"
 #include "cangjie/Option/Option.h"
 #include "cangjie/Utils/FileUtil.h"
+#include "cangjie/Utils/Utils.h"
 #include "cangjie/ConditionalCompilation/ConditionalCompilation.h"
 
 using namespace Cangjie::FileUtil;
@@ -478,8 +479,25 @@ bool ConditionalCompilationImpl::EvalConditionExpr(const Expr& condition)
     }
 }
 
+namespace {
+// Whether the package belongs to the standard library ('std') or its extension modules
+// ('stdx'). The module name is the first segment of the full package name.
+bool IsStdOrStdxPackageModule(const std::string& fullPackageName)
+{
+    auto dotPos = fullPackageName.find('.');
+    auto moduleName = dotPos == std::string::npos ? fullPackageName : fullPackageName.substr(0, dotPos);
+    return moduleName == "std" || moduleName == "stdx";
+}
+} // namespace
+
 void ConditionalCompilationImpl::HandleConditionalCompilation(const Package& root)
 {
+    // The EXPERIMENT_ONLY marker is only produced for the standard library and its extension
+    // modules, and only when the compilation itself enables experimental features. The
+    // condition name 'local_mode_api' is user-defined, so an unrelated package using the same
+    // name must not have its declarations hidden from downstream consumers.
+    markExperimentOnly =
+        ci->invocation.globalOptions.experimentalMode && IsStdOrStdxPackageModule(root.fullPackageName);
     for (auto& file : root.files) {
         HandleFileConditionalCompilation(*file.get());
         if (file->hasMacro) {
@@ -561,7 +579,9 @@ template <typename T> bool ConditionalCompilationImpl::EvalNodeCondition(Ptr<T> 
         // condition, so an unrelated package built without '--experimental' may reuse the name
         // for its own purpose and must not make downstream consumers drop its symbols. The
         // official std/stdx local-mode builds always pass '--experimental'.
-        if (ci->invocation.globalOptions.experimentalMode && HasExperimentOnlyGate(node->annotations)) {
+        // This marking should be removed once local mode is delivered as an official feature
+        // (no longer controlled by '--experimental').
+        if (markExperimentOnly && HasExperimentOnlyGate(node->annotations)) {
             node->EnableAttr(Attribute::EXPERIMENT_ONLY);
         }
     }

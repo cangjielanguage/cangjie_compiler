@@ -75,6 +75,9 @@ private:
     VersionInfo cjcVersionInfo;
     bool debug;
     bool test;
+    // Whether the current compilation may mark experimental-only declarations (standard library
+    // and its extension modules built with experimental features enabled).
+    bool markExperimentOnly{false};
     std::unordered_map<std::string, std::string> passedCondition;
 
     bool EvalConditionExpr(const Expr& condition);
