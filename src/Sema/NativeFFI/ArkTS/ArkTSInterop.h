@@ -41,6 +41,10 @@ bool CapabilityEnabled();
 // source package. Every prepare/lower entry point uses this one predicate so
 // a new pass cannot drift from the gate.
 bool PassEnabled(const AST::Package& pkg);
+// Whether a missing generated support declaration is the conversion exception. The standard library provides it only
+// when built with the arkts_interop condition, so its absence is a compiler/runtime build mismatch, not a missing
+// project import.
+bool IsArkTSConversionExceptionSupport(const std::string& name);
 // Report the failed gate diagnostic at the first ArkTS-only annotation of
 // each file: the experimental diagnostic when @p experimentalGate is set, the
 // OHOS-target diagnostic otherwise. No-op for imported packages.

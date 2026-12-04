@@ -1630,10 +1630,9 @@ OwnedPtr<EnumDecl> ParserImpl::ParseEnumDecl(
     ret->begin = lookahead.Begin();
     ret->keywordPos = lookahead.Begin();
     CheckDeclarationInScope(scopeKind, DefKind::ENUM);
-    // Match class/interface: an @ArkTS-annotated enum declaration also needs the
-    // access x FOREIGN conflict waived, so the preset `@ArkTS public foreign enum`
-    // spelling parses. `annos` has already been moved into ret->annotations, so
-    // read it from there.
+    // FOREIGN has no enum-specific conflicts, so the access x FOREIGN waiver is no longer needed for a foreign enum.
+    // Keep passing the @ArkTS flag because the CJO writer below needs the annotation attribute; `annos` has already
+    // been moved into ret->annotations, so read it from there.
     const bool arktsEnum = HasArkTSAnnotation(ret->annotations);
     if (arktsEnum) {
         // The CJO writer keys the annotation and option export on this

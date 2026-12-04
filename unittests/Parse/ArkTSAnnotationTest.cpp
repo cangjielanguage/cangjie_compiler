@@ -2468,6 +2468,27 @@ foreign {
     EXPECT_TRUE(cd.HasAnno(AnnotationKind::ARKTS));
 }
 
+TEST_F(ArkTSEntryTest, ExperimentalForeignEnumsKeepVisibilityAndBlockAnnotation)
+{
+    const std::vector<std::string> cases = {
+        "@ArkTS public foreign enum A { AA }",
+        "@ArkTS foreign public enum A { AA }",
+        "@ArkTS foreign { public enum A { AA } }",
+    };
+    for (const auto& code : cases) {
+        SCOPED_TRACE(code);
+        diag.Reset();
+        auto file = ParseKeepingDiagnostics(code);
+        ASSERT_NE(file, nullptr);
+        EXPECT_TRUE(diag.GetCategoryDiagnostic(DiagCategory::PARSE).empty());
+        ASSERT_EQ(file->decls.size(), 1U);
+        auto decl = DynamicCast<EnumDecl*>(file->decls.front().get());
+        ASSERT_NE(decl, nullptr);
+        EXPECT_TRUE(decl->TestAttr(Attribute::FOREIGN));
+        EXPECT_TRUE(decl->HasAnno(AnnotationKind::ARKTS));
+    }
+}
+
 TEST_F(ArkTSEntryTest, BodylessInitOfForeignClassWithoutArkTSStillDiagnosed)
 {
     // Init-exemption gate guard: an ordinary foreign class (no @ArkTS

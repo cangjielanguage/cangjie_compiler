@@ -6261,3 +6261,53 @@ public func use(): Unit {
     runWalker.Walk();
     EXPECT_TRUE(found);
 }
+
+// The conversion exception is provided by the standard library only when it is built with ArkTS interop. The host SDK
+// used by this fixture predates that move, so its core has no declaration and the generated getter hits the
+// runtime-mismatch path without any test-only cache manipulation.
+TEST_F(ArkTSForeignDiagTest, MissingConversionExceptionReportsRuntimeDiagnostic)
+{
+    EXPECT_TRUE(Native::FFI::ArkTS::IsArkTSConversionExceptionSupport("ExternConversionException"));
+    EXPECT_FALSE(Native::FFI::ArkTS::IsArkTSConversionExceptionSupport("BigInt"));
+
+    PrepareArkTSSupport();
+    CompileSema(R"(package entry
+
+import arkts.lang.*
+
+@ArkTS[module: "actual", globalVar: true]
+foreign func flag(): Bool
+
+@ArkTS[module: "actual"]
+public foreign class Sample {
+    public prop value: Bool
+    public prop other: Bool
+}
+)");
+    if (!HasErrorContaining("standard library built with ArkTS interop support")) {
+        GTEST_SKIP() << "the host SDK provides std.core.ExternConversionException";
+    }
+    EXPECT_TRUE(HasErrorContaining("'@ArkTS' foreign function 'flag'"));
+    EXPECT_TRUE(HasErrorContaining("'@ArkTS' foreign class 'Sample'"));
+    // One missing library is one diagnostic per top-level declaration, and the
+    // class members do not report their own.
+    EXPECT_EQ(CountErrorsContaining("'@ArkTS' foreign class 'Sample'"), 1U);
+    EXPECT_FALSE(HasErrorContaining("'@ArkTS' foreign property"));
+    auto getter = FindFunction("flag");
+    ASSERT_NE(getter, nullptr);
+    EXPECT_TRUE(getter->TestAttr(Attribute::IS_BROKEN));
+}
+
+// The conversion guards are emitted for @ArkTS foreign declarations only. A
+// non-foreign @ArkTS entry only calls the original and returns undefined, so a
+// standard library without the conversion exception must not affect it.
+TEST_F(ArkTSForeignDiagTest, NonForeignArkTSEntryDoesNotNeedConversionException)
+{
+    PrepareArkTSSupport();
+    CompileSema(R"(package entry
+
+@ArkTS
+public func run(): Unit {}
+)");
+    EXPECT_EQ(diag.GetErrorCount(), 0) << (handler->messages.empty() ? "" : handler->messages.front());
+}

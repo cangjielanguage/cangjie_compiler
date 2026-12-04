@@ -603,4 +603,6 @@ ERROR(sema_arkts_has_this_type_unsupported,
 // would add members the ArkTS side cannot see, so no extend may target it.
 ERROR(sema_arkts_decl_cannot_be_extended,
     "'@ArkTS' declaration '%s' cannot be extended")
+ERROR(sema_arkts_foreign_runtime_unavailable,
+    "'@ArkTS' foreign %s '%s' requires a standard library built with ArkTS interop support")
 ERROR(sema_diag_end, "")
