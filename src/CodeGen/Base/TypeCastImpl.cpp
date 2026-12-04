@@ -20,11 +20,18 @@
 #include "Utils/CGCommonDef.h"
 #include "Utils/CGUtils.h"
 #include "cangjie/CHIR/IR/Type/Type.h"
+#include "cangjie/Utils/ICEUtil.h"
 
 using namespace Cangjie;
 using namespace CodeGen;
 
 namespace {
+std::string GetModalFreeTypeName(const CHIR::Type& ty)
+{
+    auto ite = CHIR::TYPEKIND_TO_STRING.find(ty.GetTypeKind());
+    return ite == CHIR::TYPEKIND_TO_STRING.end() ? "UnknownType" : ite->second;
+}
+
 std::string StringIntX(Triple::ArchType archType, const CHIR::IntType& intTy)
 {
     if (archType == Triple::ArchType::X86_64 || archType == Triple::ArchType::AARCH64) {
@@ -33,17 +40,17 @@ std::string StringIntX(Triple::ArchType archType, const CHIR::IntType& intTy)
         } else if (intTy.IsUIntNative()) {
             return "UInt64";
         }
-        return intTy.ToString();
+        return GetModalFreeTypeName(intTy);
     } else if (archType == Triple::ArchType::ARM32) {
         if (intTy.IsIntNative()) {
             return "Int32";
         } else if (intTy.IsUIntNative()) {
             return "UInt32";
         }
-        return intTy.ToString();
+        return GetModalFreeTypeName(intTy);
     }
     CJC_ASSERT_WITH_MSG(false, "Unsupported ArchType.");
-    return intTy.ToString();
+    return GetModalFreeTypeName(intTy);
 }
 
 // Key: AST::sourceTyString() + targetTy.String()
@@ -76,6 +83,21 @@ const std::unordered_map<std::string, std::pair<uint64_t, uint64_t>> G_FLOAT2INT
     {"Float64UInt32", {0xBFF0000000000000, 0x41F0000000000000}},
     {"Float64UInt64", {0xBFF0000000000000, 0x43F0000000000000}},
 };
+
+std::pair<uint64_t, uint64_t> GetFloat2IntBound(
+    IRBuilder2& irBuilder, const CHIR::FloatType& srcTy, const CHIR::IntType& targetTy)
+{
+    auto archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType();
+    auto key = GetModalFreeTypeName(srcTy) + StringIntX(archType, targetTy);
+    auto ite = G_FLOAT2INT_BOUND_MAP.find(key);
+    if (ite == G_FLOAT2INT_BOUND_MAP.end()) {
+        auto msg = "No float-to-int bound for the conversion from " + srcTy.ToString() + " to " +
+            targetTy.ToString() + " (map key: " + key + ").";
+        InternalError(msg);
+        return {0, 0};
+    }
+    return ite->second;
+}
 
 bool NeedsIntToUIntConversion(IRBuilder2& irBuilder, const CHIR::IntType& srcTy, const CHIR::Type::TypeKind typeKind)
 {
@@ -239,8 +261,7 @@ llvm::Value* GenerateCondCheckLowerBound(
          * Conversion from floating-point to integer follows the round-toward-zero mode.
          * The round-toward-zero works by truncate the fractional part and round to the integer closest to zero.
          */
-        auto archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType();
-        auto lowerBound = G_FLOAT2INT_BOUND_MAP.at(srcTy.ToString() + StringIntX(archType, targetTy)).first;
+        auto lowerBound = GetFloat2IntBound(irBuilder, srcTy, targetTy).first;
         if (lowerBound == 0) {
             return irBuilder.getTrue();
         }
@@ -293,8 +314,7 @@ llvm::Value* GenerateCondCheckUpperBound(
          * Conversion from floating-point to integer follows the round-toward-zero mode.
          * The round-toward-zero works by truncate the fractional part and round to the integer closest to zero.
          */
-        auto archType = irBuilder.GetCGContext().GetCompileOptions().target.GetArchType();
-        auto upperBound = G_FLOAT2INT_BOUND_MAP.at(srcTy.ToString() + StringIntX(archType, targetTy)).second;
+        auto upperBound = GetFloat2IntBound(irBuilder, srcTy, targetTy).second;
         if (upperBound == 0) {
             return irBuilder.getTrue();
         }
@@ -324,7 +344,7 @@ llvm::Value* GenerateFloatToIntegerConvExpr(IRBuilder2& irBuilder, const Overflo
                                        : irBuilder.CreateFPToUI(&origSrcValue, targetType.GetLLVMType());
         };
         return GenerateOverflowThrowingBasicBlock(irBuilder, checkInfOrNan, checkLowerBound, checkUpperBound,
-            handleTypecast, targetType.GetOriginal().ToString());
+            handleTypecast, GetModalFreeTypeName(targetType.GetOriginal()));
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
     } else {
         auto& targetTy = StaticCast<const CHIR::IntType&>(targetType.GetOriginal());
@@ -390,7 +410,7 @@ llvm::Value* GenerateIntegerConversionExpr(IRBuilder2& irBuilder, const Overflow
             irBuilder, targetType, checkLowerBound, checkUpperBound, handleTypeCast);
     } else if (strategy == OverflowStrategy::THROWING) {
         return GenerateOverflowThrowingBasicBlock(irBuilder, std::function<llvm::Value*()>(), checkLowerBound,
-            checkUpperBound, handleTypeCast, targetType.GetOriginal().ToString());
+            checkUpperBound, handleTypeCast, GetModalFreeTypeName(targetType.GetOriginal()));
     } else {
         return handleTypeCast(irBuilder);
     }
