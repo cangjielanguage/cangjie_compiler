@@ -20,6 +20,7 @@
 #include "cangjie/Option/Option.h"
 #include "cangjie/Utils/CheckUtils.h"
 #include "cangjie/Utils/ICEUtil.h"
+#include "cangjie/Utils/Utils.h"
 #include "flatbuffers/CjoFormat_generated.h"
 
 using namespace Cangjie;
@@ -579,6 +580,43 @@ void ASTLoader::LoadPackageDecls() const
     pImpl->LoadPackageDecls();
 }
 
+namespace {
+// Direct attribute-bit test. The serialized attributes are a vector of 64-bit words: the word
+// index is 'attr / 64' and the bit index is 'attr % 64'. This avoids materialising an
+// AttributePack (one heap allocation per call) on the declaration-loading hot path.
+bool HasRawAttribute(const flatbuffers::Vector<uint64_t>* rawAttrs, AST::Attribute attr)
+{
+    if (rawAttrs == nullptr) {
+        return false;
+    }
+    const auto idx = static_cast<size_t>(attr);
+    const auto wordIdx = idx / static_cast<size_t>(AST::ATTR_SIZE);
+    const auto bitIdx = idx % static_cast<size_t>(AST::ATTR_SIZE);
+    if (wordIdx >= rawAttrs->size()) {
+        return false;
+    }
+    return ((rawAttrs->Get(static_cast<uoffset_t>(wordIdx)) >> bitIdx) & 1ULL) != 0;
+}
+
+// Intrinsic functions in std.core whose plain variant is gated by
+// `@When[local_mode_api != "on"]`. The std is built once with local mode on, so its serialized
+// bodies reference the local variants of these intrinsics; they must stay loadable for
+// non-experimental consumers even though they carry the EXPERIMENT_ONLY marker.
+// The exemption is limited to 'std.core' intrinsics: a declaration from another package that
+// merely reuses one of the names must not bypass the filter.
+bool IsAlwaysLoadExperimentOnlyIntrinsic(const PackageFormat::Decl& decl, const std::string& packageName)
+{
+    if (packageName != "std.core" || decl.identifier() == nullptr ||
+        !HasRawAttribute(decl.attributes(), AST::Attribute::INTRINSIC)) {
+        return false;
+    }
+    static const std::unordered_set<std::string> alwaysLoadIntrinsics = {
+        "arraySize", "vectorCompare32", "intrinsicRefEq", "intrinsicRefEqRawArray"};
+    return alwaysLoadIntrinsics.count(decl.identifier()->str()) > 0;
+}
+} // namespace
+
+
 /** 'LoadPackageDependencies' must be called before this method. */
 void ASTLoader::ASTLoaderImpl::LoadPackageDecls()
 {
@@ -593,9 +631,11 @@ void ASTLoader::ASTLoaderImpl::LoadPackageDecls()
             }
             // NOTE: FormattedIndex is vector offset plus 1.
             auto tmpDecl = LoadDecl(i + 1);
-            if (!tmpDecl || tmpDecl->TestAttr(Attribute::ALREADY_LOADED)) {
+            if (!tmpDecl) {
+                continue; // EXPERIMENT_ONLY declaration: not loaded without experimental features.
+            }
+            if (tmpDecl->TestAttr(Attribute::ALREADY_LOADED)) {
                 tmpDecl->doNotExport = true;
-                // continue;
             }
             auto fileID = tmpDecl->begin.fileID;
             if (auto found = idToFileMap.find(fileID); found != idToFileMap.end()) {
@@ -1097,12 +1137,14 @@ OwnedPtr<Decl> ASTLoader::ASTLoaderImpl::LoadPropDecl(const PackageFormat::Decl&
     for (uoffset_t i = 0; i < length; i++) {
         auto index = info->setters()->Get(i);
         auto setter = LoadDecl<FuncDecl>(index);
+        CJC_NULLPTR_CHECK(setter);
         propDecl->setters.emplace_back(std::move(setter));
     }
     length = static_cast<uoffset_t>(info->getters()->size());
     for (uoffset_t i = 0; i < length; i++) {
         auto index = info->getters()->Get(i);
         auto getter = LoadDecl<FuncDecl>(index);
+        CJC_NULLPTR_CHECK(getter);
         propDecl->getters.emplace_back(std::move(getter));
     }
     return propDecl;
@@ -1118,14 +1160,17 @@ OwnedPtr<FuncParamList> ASTLoader::ASTLoaderImpl::LoadFuncParamList(const Packag
     for (uoffset_t i = 0; i < length; i++) {
         auto index = funcParamList->params()->Get(i);
         auto param = LoadDecl<FuncParam>(index);
+        CJC_NULLPTR_CHECK(param);
         index = funcParamList->desugars()->Get(i);
         if (index != INVALID_FORMAT_INDEX) {
             param->desugarDecl = LoadDecl<FuncDecl>(index);
+            CJC_NULLPTR_CHECK(param->desugarDecl);
         }
         ret->params.emplace_back(std::move(param));
     }
     if (funcParamList->thisParam() != INVALID_FORMAT_INDEX) {
         ret->thisParam = LoadDecl<ThisParam>(funcParamList->thisParam());
+        CJC_NULLPTR_CHECK(ret->thisParam);
     }
     return ret;
 };
@@ -1209,6 +1254,9 @@ void ASTLoader::ASTLoaderImpl::LoadEnumDeclAdvancedInfo(const PackageFormat::Dec
     for (uint32_t i = 0; i < length; i++) {
         auto index = static_cast<FormattedIndex>(info->body()->Get(i));
         auto d = LoadDecl(index);
+        if (!d) {
+            continue; // EXPERIMENT_ONLY member: not loaded without experimental features.
+        }
         SetOuterDeclForMemberDecl(*d, enumDecl);
         if (d->TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
             enumDecl.constructors.emplace_back(std::move(d));
@@ -1255,8 +1303,12 @@ void ASTLoader::ASTLoaderImpl::LoadInheritableDeclAdvancedInfo(const PackageForm
     CJC_NULLPTR_CHECK(body);
     for (uoffset_t i = 0; i < body->size(); i++) {
         auto index = body->Get(i);
-        members.emplace_back(LoadDecl(index));
-        SetOuterDeclForMemberDecl(*members[i], id);
+        auto member = LoadDecl(index);
+        if (!member) {
+            continue; // EXPERIMENT_ONLY member: not loaded without experimental features.
+        }
+        SetOuterDeclForMemberDecl(*member, id);
+        members.emplace_back(std::move(member));
     }
 }
 
@@ -1310,8 +1362,12 @@ OwnedPtr<Decl> ASTLoader::ASTLoaderImpl::LoadBuiltInDecl(const PackageFormat::De
     if (memberBody != nullptr && memberBody->size() != 0) {
         for (uoffset_t i = 0; i < memberBody->size(); i++) {
             auto index = memberBody->Get(i);
-            members.emplace_back(LoadDecl(index));
-            SetOuterDeclForMemberDecl(*members[i], *bid);
+            auto member = LoadDecl(index);
+            if (!member) {
+                continue; // EXPERIMENT_ONLY member: not loaded without experimental features.
+            }
+            SetOuterDeclForMemberDecl(*member, *bid);
+            members.emplace_back(std::move(member));
         }
     }
     return bid;
@@ -1343,8 +1399,27 @@ OwnedPtr<Decl> ASTLoader::ASTLoaderImpl::LoadInvalidDecl(const PackageFormat::De
 template OwnedPtr<VarDecl> ASTLoader::ASTLoaderImpl::LoadDecl(FormattedIndex declIndex); // For expr loading.
 template <typename DeclT> OwnedPtr<DeclT> ASTLoader::ASTLoaderImpl::LoadDecl(FormattedIndex declIndex)
 {
-    OwnedPtr<Decl> ret;
     auto decl = GetFormatDeclByIndex(declIndex);
+    // A declaration marked EXPERIMENT_ONLY is not loaded unless experimental features are
+    // enabled downstream ('--experimental'). The marker and this filter are scoped to the
+    // standard library and its extension modules: the gated condition is user-definable, so a
+    // package outside std/stdx must keep its declarations importable regardless of the marker.
+    // Intrinsic functions the std's serialized bodies depend on stay loadable (see
+    // IsAlwaysLoadExperimentOnlyIntrinsic). The marker is only set on package-level declarations
+    // and type members (see ConditionalCompilation), so the call sites that must handle a null
+    // return are the package/type-member loaders.
+    const auto packageName = package->fullPkgName() ? package->fullPkgName()->str() : std::string{};
+    // The module name is the first segment of the full package name; GetRootPackageName keeps
+    // the trailing dot for non-root packages.
+    const auto rootPackageName = Cangjie::Utils::GetRootPackageName(packageName);
+    const bool fromStdOrStdx = rootPackageName == "std" || rootPackageName == "std." ||
+        rootPackageName == "stdx" || rootPackageName == "stdx.";
+    if (!opts.experimentalMode && fromStdOrStdx &&
+        HasRawAttribute(decl->attributes(), Attribute::EXPERIMENT_ONLY) &&
+        !IsAlwaysLoadExperimentOnlyIntrinsic(*decl, packageName)) {
+        return nullptr;
+    }
+    OwnedPtr<Decl> ret;
     auto foundHandler = declLoaderMap.find(decl->kind());
     if (foundHandler != declLoaderMap.end()) {
         ret = foundHandler->second(this, *decl, declIndex);

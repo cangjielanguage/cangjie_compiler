@@ -259,6 +259,7 @@ OwnedPtr<Expr> ASTLoader::ASTLoaderImpl::LoadSpawnExpr(const PackageFormat::Expr
     CJC_NULLPTR_CHECK(info);
     auto fullId = info->future();
     se->futureObj = LoadDecl<VarDecl>(fullId->index());
+    CJC_NULLPTR_CHECK(se->futureObj);
     return se;
 }
 
@@ -323,6 +324,7 @@ OwnedPtr<Expr> ASTLoader::ASTLoaderImpl::LoadTryExpr(const PackageFormat::Expr& 
     for (uoffset_t i = 0; i < info->resources()->size(); i++) {
         auto fullId = info->resources()->Get(i);
         te->resourceSpec[i] = LoadDecl<VarDecl>(fullId->index());
+        CJC_NULLPTR_CHECK(te->resourceSpec[i]);
     }
     return te;
 }
@@ -366,12 +368,13 @@ OwnedPtr<Expr> ASTLoader::ASTLoaderImpl::LoadBlock(const PackageFormat::Expr& ex
     CJC_NULLPTR_CHECK(info);
     CJC_ASSERT(expr.operands()->size() <= info->isExpr()->size());
     auto size = expr.operands()->size();
-    block->body.resize(size);
+    block->body.reserve(size);
     for (uoffset_t i = 0; i < size; ++i) {
         if (info->isExpr()->Get(i)) {
-            block->body[i] = LoadExpr(expr.operands()->Get(i));
-        } else {
-            block->body[i] = LoadDecl(expr.operands()->Get(i));
+            block->body.emplace_back(LoadExpr(expr.operands()->Get(i)));
+        } else if (auto loadedDecl = LoadDecl(expr.operands()->Get(i))) {
+            // EXPERIMENT_ONLY declarations are not loaded without experimental features.
+            block->body.emplace_back(std::move(loadedDecl));
         }
     }
     if (info->isExpr()->size() > size && info->isExpr()->Get(size) != 0) {

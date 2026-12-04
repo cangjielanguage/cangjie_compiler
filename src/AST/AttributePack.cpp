@@ -147,6 +147,7 @@ const std::unordered_map<AST::Attribute, std::string> ATTR2STR{
     {AST::Attribute::ARKTS_INTERFACE_WRAPPER, "ARKTS_INTERFACE_WRAPPER"},
     {AST::Attribute::ARKTS_LOWERED, "ARKTS_LOWERED"},
     {AST::Attribute::ARKTS_HAS_THIS, "ARKTS_HAS_THIS"},
+    {AST::Attribute::EXPERIMENT_ONLY, "EXPERIMENT_ONLY"},
     {AST::Attribute::AST_ATTR_END, "AST_ATTR_END"},
 };
 UNSUPPRESS_WARNING()
