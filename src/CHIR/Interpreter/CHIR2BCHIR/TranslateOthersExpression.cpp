@@ -161,7 +161,7 @@ void CHIR2BCHIR::TranslateInvoke(Context& ctx, const Expression& expr)
 
 void CHIR2BCHIR::TranslateTypecast(Context& ctx, const Expression& expr)
 {
-    CJC_ASSERT(expr.GetNumOfOperands() == 1);
+    CJC_ASSERT(expr.GetNumOfNonSuccessorOperands() == 1);
     auto typeCastExpr = StaticCast<const TypeCast*>(&expr);
     auto srcTy = typeCastExpr->GetSourceType();
     auto dstTy = typeCastExpr->GetTargetType();
@@ -172,7 +172,8 @@ void CHIR2BCHIR::TranslateTypecast(Context& ctx, const Expression& expr)
         if (auto numericCast = DynamicCast<const NumericCastBase*>(typeCastExpr)) {
             overflowStrat = numericCast->GetOverflowStrategy();
         }
-        PushOpCodeWithAnnotations(ctx, OpCode::TYPECAST, expr, srcTyIdx, dstTyIdx,
+        auto opCode = expr.IsTerminator() ? OpCode::TYPECAST_EXC : OpCode::TYPECAST;
+        PushOpCodeWithAnnotations<false, true>(ctx, opCode, expr, srcTyIdx, dstTyIdx,
             static_cast<Bchir::ByteCodeContent>(overflowStrat));
     } else {
         CJC_ASSERT((!srcTy->IsPrimitive() && !dstTy->IsPrimitive()) ||

@@ -180,6 +180,9 @@ public:
         return kind >= TYPE_INT8 && kind <= TYPE_FLOAT64;
     }
 
+    /** @brief Integer, floating-point, Rune or Bool; references and enum types are excluded. */
+    bool IsNumericLike() const;
+
     bool IsSignedInteger() const
     {
         return kind >= TYPE_INT8 && kind <= TYPE_INT_NATIVE;

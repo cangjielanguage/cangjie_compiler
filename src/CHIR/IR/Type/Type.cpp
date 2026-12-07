@@ -84,6 +84,11 @@ std::string Type::FormatWithModal(const std::string& baseStr) const
     return baseStr + " " + modal.ToString();
 }
 
+bool Type::IsNumericLike() const
+{
+    return IsNumeric() || IsRune() || IsBoolean();
+}
+
 static size_t HashArgTypes(const std::vector<Type*>& argTys)
 {
     std::size_t hashVal = 0;

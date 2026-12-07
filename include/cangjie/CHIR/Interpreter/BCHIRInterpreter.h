@@ -277,12 +277,13 @@ private:
     template <typename SourceTyRaw, typename TargetTy, typename TargetTyRaw>
     bool CastOrRaiseExceptionForInt(SourceTyRaw v, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx);
     template <typename SourceTyRaw, typename TargetTy, typename TargetTyRaw>
-    bool CastOrRaiseExceptionForFloat(SourceTyRaw floatVal, Bchir::ByteCodeIndex opIdx);
+    bool CastOrRaiseExceptionForFloat(SourceTyRaw floatVal, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx);
     template <typename T>
     bool InterpretTypeCastForInt(
         T val, CHIR::Type::TypeKind targetKind, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx);
     template <typename T>
-    bool InterpretTypeCastForFloat(T floatVal, CHIR::Type::TypeKind targetKind, Bchir::ByteCodeIndex opIdx);
+    bool InterpretTypeCastForFloat(
+        T floatVal, CHIR::Type::TypeKind targetKind, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx);
 
     /* ERROR handling */
     /** @brief terminate interpretation due to unexpected error.

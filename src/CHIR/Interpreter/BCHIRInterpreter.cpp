@@ -15,6 +15,48 @@
 
 using namespace Cangjie::CHIR::Interpreter;
 
+namespace {
+constexpr int FLOAT16_FRACTION_BITS = 10;
+constexpr int FLOAT16_MIN_NORMAL_EXPONENT = -14;
+constexpr int FLOAT16_MIN_SUBNORMAL_EXPONENT = FLOAT16_MIN_NORMAL_EXPONENT - FLOAT16_FRACTION_BITS;
+// The largest finite binary16 value is 65504, with spacing 32. The overflow midpoint is 65504 + 32 / 2.
+constexpr double FLOAT16_OVERFLOW_MIDPOINT = 65520.0;
+constexpr double ROUNDING_MIDPOINT = 0.5;
+// A nonnegative integral significand has remainder 0 when even and 1 when odd, modulo 2.
+constexpr double SIGNIFICAND_PARITY_MODULUS = 2.0;
+constexpr double EVEN_SIGNIFICAND_REMAINDER = 0.0;
+
+float RoundToFloat16(double value)
+{
+    if (!std::isfinite(value) || std::fpclassify(value) == FP_ZERO) {
+        return static_cast<float>(value);
+    }
+    auto magnitude = std::fabs(value);
+    // The halfway value above the largest finite binary16 rounds to infinity.
+    if (magnitude >= FLOAT16_OVERFLOW_MIDPOINT) {
+        return static_cast<float>(std::copysign(std::numeric_limits<float>::infinity(), value));
+    }
+    // Normal spacing depends on the exponent; subnormal spacing is fixed at 2^(-14 - 10).
+    auto stepExponent = magnitude < std::ldexp(1.0, FLOAT16_MIN_NORMAL_EXPONENT)
+        ? FLOAT16_MIN_SUBNORMAL_EXPONENT : std::ilogb(magnitude) - FLOAT16_FRACTION_BITS;
+    // Zero, non-finite values and magnitudes at/above the overflow midpoint have returned above.
+    // For normal values, ilogb(magnitude) is in [-14, 15], so stepExponent is in [-24, 5];
+    // subnormal values use -24. Thus step is in [2^-24, 32], exactly representable in double,
+    // and cannot underflow to zero, so the division below always has a nonzero denominator.
+    auto step = std::ldexp(1.0, stepExponent);
+    auto scaled = magnitude / step;
+    auto integral = std::floor(scaled);
+    auto fraction = scaled - integral;
+    // At the midpoint, increment only an odd significand so the rounded result is even.
+    if (fraction > ROUNDING_MIDPOINT ||
+        (fraction >= ROUNDING_MIDPOINT &&
+            std::fmod(integral, SIGNIFICAND_PARITY_MODULUS) > EVEN_SIGNIFICAND_REMAINDER)) {
+        integral += 1.0;
+    }
+    return static_cast<float>(std::copysign(integral * step, value));
+}
+} // namespace
+
 const IVal& BCHIRInterpreter::PeekValueOfGlobal(Bchir::VarIdx id) const
 {
     return env.PeekGlobal(id);
@@ -505,6 +547,13 @@ void BCHIRInterpreter::Interpret()
                 }
                 continue;
             }
+            case OpCode::TYPECAST_EXC: {
+                InterpretTypeCast<OpCode::TYPECAST_EXC>();
+                if (raiseExnToTopLevel) {
+                    return;
+                }
+                continue;
+            }
             case OpCode::INSTANCEOF: {
                 auto ptr = interpStack.ArgsPop<IPointer>();
                 auto& obj = IValUtils::Get<IObject>(*ptr.content);
@@ -827,31 +876,27 @@ bool BCHIRInterpreter::CastOrRaiseExceptionForInt(SourceTyRaw v, OverflowStrateg
     }
 }
 
-template <typename T, typename K> static bool IsTypecastOverflowForFloat(T x, K* res)
-{
-    CJC_NULLPTR_CHECK(res);
-    CJC_ASSERT((std::is_same<T, double>::value) || (std::is_same<T, float>::value));
-    bool bMax = x > static_cast<double>(std::numeric_limits<K>::max());
-    bool bMin = x < static_cast<double>(std::numeric_limits<K>::min());
-    bool isOverflow = bMax || bMin;
-    *res = static_cast<K>(x);
-    return isOverflow;
-}
-
 template <typename SourceTyRaw, typename TargetTy, typename TargetTyRaw>
-bool BCHIRInterpreter::CastOrRaiseExceptionForFloat(SourceTyRaw floatVal, Bchir::ByteCodeIndex opIdx)
+bool BCHIRInterpreter::CastOrRaiseExceptionForFloat(
+    SourceTyRaw floatVal, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx)
 {
     CJC_ASSERT((std::is_same<SourceTyRaw, double>::value) || (std::is_same<SourceTyRaw, float>::value));
-    TargetTyRaw res = 0;
-    bool isOverflow = IsTypecastOverflowForFloat<SourceTyRaw, TargetTyRaw>(floatVal, &res);
-    // overflow semantics for floats is always THROWING
-    if (isOverflow) {
+    auto value = std::trunc(static_cast<double>(floatVal));
+    auto upper = std::ldexp(1.0, std::numeric_limits<TargetTyRaw>::digits);
+    auto lower = std::is_signed_v<TargetTyRaw> ? -upper : 0.0;
+    bool isOverflow = !std::isfinite(value) || value < lower || value >= upper;
+    if (isOverflow && strategy == OverflowStrategy::THROWING) {
         RaiseOverflowException(opIdx);
         return true;
-    } else {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<TargetTy, TargetTyRaw>(res));
-        return false;
     }
+    // CodeGen saturates all non-throwing float-to-integer casts, including NaN to zero.
+    TargetTyRaw converted = 0;
+    if (!std::isnan(value)) {
+        converted = value < lower ? std::numeric_limits<TargetTyRaw>::min()
+            : value >= upper ? std::numeric_limits<TargetTyRaw>::max() : static_cast<TargetTyRaw>(value);
+    }
+    interpStack.ArgsPush(IValUtils::PrimitiveValue<TargetTy, TargetTyRaw>(converted));
+    return false;
 }
 
 template <typename T>
@@ -859,8 +904,18 @@ bool BCHIRInterpreter::InterpretTypeCastForInt(
     T val, CHIR::Type::TypeKind targetKind, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx)
 {
     switch (targetKind) {
-        case CHIR::Type::TypeKind::TYPE_RUNE:
-            return CastOrRaiseExceptionForInt<T, IRune, uint32_t>(val, strategy, opIdx);
+        case CHIR::Type::TypeKind::TYPE_RUNE: {
+            auto scalar = static_cast<uint64_t>(val);
+            if (scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF)) {
+                RaiseOverflowException(opIdx);
+                return true;
+            }
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<IRune>(static_cast<uint32_t>(scalar)));
+            return false;
+        }
+        case CHIR::Type::TypeKind::TYPE_BOOLEAN:
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<IBool>(val != 0));
+            return false;
         case CHIR::Type::TypeKind::TYPE_INT8:
             return CastOrRaiseExceptionForInt<T, IInt8, int8_t>(val, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_INT16:
@@ -886,7 +941,7 @@ bool BCHIRInterpreter::InterpretTypeCastForInt(
         case CHIR::Type::TypeKind::TYPE_UINT_NATIVE:
             return CastOrRaiseExceptionForInt<T, IUIntNat, size_t>(val, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_FLOAT16:
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<IFloat16>(static_cast<float>(val)));
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<IFloat16>(RoundToFloat16(static_cast<double>(val))));
             return false;
         case CHIR::Type::TypeKind::TYPE_FLOAT32:
             interpStack.ArgsPush(IValUtils::PrimitiveValue<IFloat32>(static_cast<float>(val)));
@@ -904,36 +959,49 @@ bool BCHIRInterpreter::InterpretTypeCastForInt(
 
 template <typename T>
 bool BCHIRInterpreter::InterpretTypeCastForFloat(
-    T floatVal, CHIR::Type::TypeKind targetKind, Bchir::ByteCodeIndex opIdx)
+    T floatVal, CHIR::Type::TypeKind targetKind, OverflowStrategy strategy, Bchir::ByteCodeIndex opIdx)
 {
     CJC_ASSERT((std::is_same<T, double>::value) || (std::is_same<T, float>::value));
     switch (targetKind) {
+        case CHIR::Type::TypeKind::TYPE_BOOLEAN:
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<IBool>(std::fpclassify(floatVal) != FP_ZERO));
+            return false;
+        case CHIR::Type::TypeKind::TYPE_RUNE: {
+            auto scalar = std::trunc(static_cast<double>(floatVal));
+            if (!std::isfinite(scalar) || scalar < 0 || scalar > 0x10FFFF ||
+                (scalar >= 0xD800 && scalar <= 0xDFFF)) {
+                RaiseOverflowException(opIdx);
+                return true;
+            }
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<IRune>(static_cast<uint32_t>(scalar)));
+            return false;
+        }
         case CHIR::Type::TypeKind::TYPE_INT8:
-            return CastOrRaiseExceptionForFloat<T, IInt8, int8_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IInt8, int8_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_INT16:
-            return CastOrRaiseExceptionForFloat<T, IInt16, int16_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IInt16, int16_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_INT32:
-            return CastOrRaiseExceptionForFloat<T, IInt32, int32_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IInt32, int32_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_INT64:
-            return CastOrRaiseExceptionForFloat<T, IInt64, int64_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IInt64, int64_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_INT_NATIVE:
 #if (defined(__x86_64__) || defined(__aarch64__))
-            return CastOrRaiseExceptionForFloat<T, IIntNat, int64_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IIntNat, int64_t>(floatVal, strategy, opIdx);
 #else
-            return CastOrRaiseExceptionForFloat<T, IIntNat, int32_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IIntNat, int32_t>(floatVal, strategy, opIdx);
 #endif
         case CHIR::Type::TypeKind::TYPE_UINT8:
-            return CastOrRaiseExceptionForFloat<T, IUInt8, uint8_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IUInt8, uint8_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_UINT16:
-            return CastOrRaiseExceptionForFloat<T, IUInt16, uint16_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IUInt16, uint16_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_UINT32:
-            return CastOrRaiseExceptionForFloat<T, IUInt32, uint32_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IUInt32, uint32_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_UINT64:
-            return CastOrRaiseExceptionForFloat<T, IUInt64, uint64_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IUInt64, uint64_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_UINT_NATIVE:
-            return CastOrRaiseExceptionForFloat<T, IUIntNat, size_t>(floatVal, opIdx);
+            return CastOrRaiseExceptionForFloat<T, IUIntNat, size_t>(floatVal, strategy, opIdx);
         case CHIR::Type::TypeKind::TYPE_FLOAT16:
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<IFloat16>(static_cast<float>(floatVal)));
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<IFloat16>(RoundToFloat16(static_cast<double>(floatVal))));
             return false;
         case CHIR::Type::TypeKind::TYPE_FLOAT32:
             interpStack.ArgsPush(IValUtils::PrimitiveValue<IFloat32>(static_cast<float>(floatVal)));
@@ -956,16 +1024,20 @@ template <OpCode op> void BCHIRInterpreter::InterpretTypeCast()
     auto srcKind = static_cast<CHIR::Type::TypeKind>(bchir.Get(pc++));
     auto targetKind = static_cast<CHIR::Type::TypeKind>(bchir.Get(pc++));
     auto strat = static_cast<Cangjie::OverflowStrategy>(bchir.Get(pc++));
+    if (srcKind == targetKind) {
+        if constexpr (OpHasExceptionHandler(op)) {
+            pc++;
+        }
+        return;
+    }
+    if constexpr (OpHasExceptionHandler(op)) {
+        interpStack.CtrlPush({op, 0, opIdx, env.GetBP()});
+    }
 
     bool raisedExc = false;
     switch (srcKind) {
         case CHIR::Type::TypeKind::TYPE_RUNE: {
-            if (targetKind == CHIR::Type::TypeKind::TYPE_UINT32) {
-                interpStack.ArgsPush(IValUtils::PrimitiveValue<IUInt32>(interpStack.ArgsPop<IRune>().content));
-            } else {
-                CJC_ASSERT(targetKind == CHIR::Type::TypeKind::TYPE_UINT64);
-                interpStack.ArgsPush(IValUtils::PrimitiveValue<IUInt64>(interpStack.ArgsPop<IRune>().content));
-            }
+            raisedExc = InterpretTypeCastForInt(interpStack.ArgsPop<IRune>().content, targetKind, strat, opIdx);
             break;
         }
         case CHIR::Type::TypeKind::TYPE_INT8:
@@ -999,13 +1071,13 @@ template <OpCode op> void BCHIRInterpreter::InterpretTypeCast()
             raisedExc = InterpretTypeCastForInt(interpStack.ArgsPop<IUIntNat>().content, targetKind, strat, opIdx);
             break;
         case CHIR::Type::TypeKind::TYPE_FLOAT16:
-            raisedExc = InterpretTypeCastForFloat(interpStack.ArgsPop<IFloat16>().content, targetKind, opIdx);
+            raisedExc = InterpretTypeCastForFloat(interpStack.ArgsPop<IFloat16>().content, targetKind, strat, opIdx);
             break;
         case CHIR::Type::TypeKind::TYPE_FLOAT32:
-            raisedExc = InterpretTypeCastForFloat(interpStack.ArgsPop<IFloat32>().content, targetKind, opIdx);
+            raisedExc = InterpretTypeCastForFloat(interpStack.ArgsPop<IFloat32>().content, targetKind, strat, opIdx);
             break;
         case CHIR::Type::TypeKind::TYPE_FLOAT64:
-            raisedExc = InterpretTypeCastForFloat(interpStack.ArgsPop<IFloat64>().content, targetKind, opIdx);
+            raisedExc = InterpretTypeCastForFloat(interpStack.ArgsPop<IFloat64>().content, targetKind, strat, opIdx);
             break;
         case CHIR::Type::TypeKind::TYPE_BOOLEAN:
             raisedExc = InterpretTypeCastForInt(interpStack.ArgsPop<IBool>().content, targetKind, strat, opIdx);
@@ -1015,7 +1087,14 @@ template <OpCode op> void BCHIRInterpreter::InterpretTypeCast()
             CJC_ABORT();
         }
     };
-    (void)raisedExc;
+    if constexpr (OpHasExceptionHandler(op)) {
+        if (!raisedExc) {
+            interpStack.CtrlDrop();
+            pc++;
+        }
+    } else {
+        (void)raisedExc;
+    }
 }
 
 template <OpCode op> void BCHIRInterpreter::InterpretApply()
