@@ -8,11 +8,11 @@
 #define CANGJIE_PRIVATE_SEMA_ARKTS_UTILS_REFERENCE_MEMBERS_H
 
 #include "cangjie/AST/Node.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/SourceManager.h"
+#include "cangjie/Modules/ImportManager.h"
 
 namespace Cangjie {
-class DiagnosticEngine;
-class ImportManager;
-class SourceManager;
 namespace Native::FFI::ArkTS {
 // Generated member names shared by class and interface wrappers. A member
 // spelling one of these prefixes is reserved for compiler-owned storage.

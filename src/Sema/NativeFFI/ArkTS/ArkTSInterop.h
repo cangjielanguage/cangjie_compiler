@@ -8,15 +8,16 @@
 #define CANGJIE_PRIVATE_NATIVE_FFI_ARKTS_INTEROP_H
 
 #include "FunctionSource.h"
-#include "cangjie/AST/Node.h"
 
 #include <functional>
 
+#include "cangjie/AST/Node.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/SourceManager.h"
+#include "cangjie/Modules/ImportManager.h"
+#include "cangjie/Option/Option.h"
+
 namespace Cangjie {
-class GlobalOptions;
-class DiagnosticEngine;
-class SourceManager;
-class ImportManager;
 namespace Native::FFI::ArkTS {
 // ArkTS interop is an experimental capability. The checker sets the gate once
 // per semantic pass from GlobalOptions::experimentalMode; every prepare/lower

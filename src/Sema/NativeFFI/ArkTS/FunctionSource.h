@@ -14,16 +14,9 @@
 #include <vector>
 
 #include "cangjie/AST/Node.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Modules/ImportManager.h"
 #include "Utils/TypeMapper.h"
-
-namespace Cangjie {
-class DiagnosticEngine;
-class ImportManager;
-enum class DiagKindRefactor : unsigned;
-namespace AST {
-struct Package;
-}
-} // namespace Cangjie
 
 // Private Sema implementation surface, also used by compiler unit tests.
 namespace Cangjie::Native::FFI::ArkTS {

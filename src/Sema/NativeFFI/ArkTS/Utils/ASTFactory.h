@@ -11,9 +11,10 @@
 #include <vector>
 
 #include "cangjie/AST/Node.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/SourceManager.h"
+
 namespace Cangjie {
-class DiagnosticEngine;
-class SourceManager;
 namespace Native::FFI::ArkTS {
 class ASTFactory {
 public:

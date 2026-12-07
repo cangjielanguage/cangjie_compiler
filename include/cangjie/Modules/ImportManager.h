@@ -22,6 +22,7 @@
 #include "cangjie/AST/ASTCasting.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/SourceManager.h"
 #include "cangjie/Modules/CjoManager.h"
 #include "cangjie/Utils/CheckUtils.h"
 
@@ -37,7 +38,6 @@ class TypeManager;
 class ASTLoader;
 class ASTWriter;
 class CjoManager;
-class SourceManager;
 
 struct ExternalLibCfg {
     std::string name;
@@ -222,7 +222,7 @@ public:
      * process std dependency，where 'fullPackageName' comes from .bc inputs
      */
     bool AnalyzeDepStdPkgsOfBC(const std::string& fullPackageName);
-    
+
     bool IsMacroRelatedPackageName(const std::string& fullPackageName) const;
 
     /**

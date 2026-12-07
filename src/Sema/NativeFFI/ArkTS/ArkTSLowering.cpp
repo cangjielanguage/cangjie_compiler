@@ -1,10 +1,11 @@
 // Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
-#include "TypeCheckerImpl.h"
 #include "ArkTSInterop.h"
 #include "Collector.h"
 #include "FunctionSource.h"
+#include "TypeCheckerImpl.h"
+#include "Utils/TypeMapper.h"
 #include "cangjie/AST/Clone.h"
 #include "cangjie/AST/Create.h"
 #include "cangjie/AST/IntLiteral.h"
@@ -12,14 +13,13 @@
 #include "cangjie/Basic/DiagnosticEngine.h"
 #include "cangjie/Basic/SourceManager.h"
 #include "cangjie/Lex/Lexer.h"
-#include "cangjie/Utils/FileUtil.h"
 #include "cangjie/Modules/CjoVersion.h"
 #include "cangjie/Parse/Parser.h"
-#include "Utils/TypeMapper.h"
+#include "cangjie/Utils/FileUtil.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -209,8 +209,7 @@ bool ParseArkTSEnumFloat(LitConstExpr& literal, ArkTSEnumNumberCounter& out)
     // round to 0; reject both instead of splicing an infinity or a silent zero.
     // A subnormal double is also rejected, matching the strtod range check the
     // spelling parser applied (it reported every subnormal as ERANGE).
-    if (!std::isfinite(number) || std::fpclassify(number) == FP_SUBNORMAL ||
-        (number == 0.0 && value.value != 0.0L)) {
+    if (!std::isfinite(number) || std::fpclassify(number) == FP_SUBNORMAL || (number == 0.0 && value.value != 0.0L)) {
         return false;
     }
     out.floating = true;
@@ -255,16 +254,14 @@ bool g_arktsTargetSupported = false;
 // Bind an injected package qualifier (ark_interop, cj_arkts_context_v1) to its
 // PackageDecl, so a same-named user declaration cannot capture it. Returns
 // whether the name was one of the package qualifiers.
-bool BindArkTSGeneratedPackageRef(Node& node, Reference& ref, const std::string& name,
-    ImportManager& importManager)
+bool BindArkTSGeneratedPackageRef(Node& node, Reference& ref, const std::string& name, ImportManager& importManager)
 {
-    if (name != Native::FFI::ArkTS::ARKTS_INTEROP_PACKAGE &&
-        name != Native::FFI::ArkTS::ARKTS_CONTEXT_ABI_PACKAGE) {
+    if (name != Native::FFI::ArkTS::ARKTS_INTEROP_PACKAGE && name != Native::FFI::ArkTS::ARKTS_CONTEXT_ABI_PACKAGE) {
         return false;
     }
     auto fullName = name == Native::FFI::ArkTS::ARKTS_INTEROP_PACKAGE
-                        ? std::string(Native::FFI::ArkTS::ARKTS_INTEROP_FULL_PACKAGE)
-                        : std::string(Native::FFI::ArkTS::ARKTS_CONTEXT_ABI_PACKAGE);
+        ? std::string(Native::FFI::ArkTS::ARKTS_INTEROP_FULL_PACKAGE)
+        : std::string(Native::FFI::ArkTS::ARKTS_CONTEXT_ABI_PACKAGE);
     if (auto target = importManager.GetPackageDecl(fullName)) {
         ref.target = target;
         ref.targets = {target};
@@ -277,8 +274,8 @@ bool BindArkTSGeneratedPackageRef(Node& node, Reference& ref, const std::string&
 
 // Bind a class/enum placeholder leaf of generated code to the declaration the
 // wrapper recorded for it.
-void BindArkTSGeneratedClassRef(Node& node, Reference& ref, const std::string& name,
-    const std::unordered_map<std::string, Ptr<Decl>>* classRefs)
+void BindArkTSGeneratedClassRef(
+    Node& node, Reference& ref, const std::string& name, const std::unordered_map<std::string, Ptr<Decl>>* classRefs)
 {
     if (classRefs == nullptr) {
         return;
@@ -328,8 +325,8 @@ void BindArkTSGeneratedKnownRef(RefExpr& re, const std::string& name, ImportMana
 // Bind the synthesized `__argument_N` names to the function parameters. A
 // parameter precedes the generated body; using the declaration's beginning
 // makes Lookup reject it as declared after this compiler-generated use.
-void BindArkTSGeneratedArgumentRef(RefExpr& re, const FuncDecl& fd, const std::string& name,
-    const std::vector<Ptr<FuncParam>>& params)
+void BindArkTSGeneratedArgumentRef(
+    RefExpr& re, const FuncDecl& fd, const std::string& name, const std::vector<Ptr<FuncParam>>& params)
 {
     for (size_t i = 0; i < params.size(); ++i) {
         if (name != "__argument_" + std::to_string(i)) {
@@ -343,8 +340,8 @@ void BindArkTSGeneratedArgumentRef(RefExpr& re, const FuncDecl& fd, const std::s
 
 // Rebinding of one generated RefType: a support-type qualifier, the shared
 // Option annotation, or a class/enum reference leaf.
-VisitAction RebindArkTSGeneratedRefType(RefType& refType, ImportManager& importManager,
-    const std::unordered_map<std::string, Ptr<Decl>>* classRefs)
+VisitAction RebindArkTSGeneratedRefType(
+    RefType& refType, ImportManager& importManager, const std::unordered_map<std::string, Ptr<Decl>>* classRefs)
 {
     const auto name = refType.ref.identifier.Val();
     if (BindArkTSGeneratedPackageRef(refType, refType.ref, name, importManager)) {
@@ -368,9 +365,8 @@ VisitAction RebindArkTSGeneratedRefType(RefType& refType, ImportManager& importM
 
 // Rebinding of one generated RefExpr: a package qualifier, a reference leaf,
 // a support symbol or one of the function's own parameters.
-VisitAction RebindArkTSGeneratedRefExpr(RefExpr& re, const FuncDecl& fd,
-    const std::vector<Ptr<FuncParam>>& params, ImportManager& importManager,
-    const std::unordered_map<std::string, Ptr<Decl>>* classRefs)
+VisitAction RebindArkTSGeneratedRefExpr(RefExpr& re, const FuncDecl& fd, const std::vector<Ptr<FuncParam>>& params,
+    ImportManager& importManager, const std::unordered_map<std::string, Ptr<Decl>>* classRefs)
 {
     const auto name = re.ref.identifier.Val();
     if (BindArkTSGeneratedPackageRef(re, re.ref, name, importManager)) {
@@ -385,8 +381,7 @@ VisitAction RebindArkTSGeneratedRefExpr(RefExpr& re, const FuncDecl& fd,
 // Rebind one parsed node of a generated body: positions, placeholder literals,
 // reference leaves and return expressions pointing at the spliced body.
 VisitAction RebindArkTSGeneratedNode(Ptr<Node> node, const FuncDecl& fd, FuncBody& fb,
-    const std::unordered_map<std::string, std::string>& literals,
-    const std::vector<Ptr<FuncParam>>& params,
+    const std::unordered_map<std::string, std::string>& literals, const std::vector<Ptr<FuncParam>>& params,
     const std::unordered_map<std::string, Ptr<Decl>>* classRefs, ImportManager& importManager)
 {
     node->begin = fd.begin;
@@ -415,8 +410,8 @@ VisitAction RebindArkTSGeneratedNode(Ptr<Node> node, const FuncDecl& fd, FuncBod
 // Enter the generated body's scope (one level below the function body),
 // collect its statements into the symbol table and expose the new locals to
 // declaration lookup; restores the previous scope before returning.
-void CollectArkTSGeneratedBodyScope(ASTContext& ctx, FuncBody& fb,
-    const std::vector<Ptr<FuncParam>>& params, ScopeManager& scopeManager, bool buildTrie)
+void CollectArkTSGeneratedBodyScope(ASTContext& ctx, FuncBody& fb, const std::vector<Ptr<FuncParam>>& params,
+    ScopeManager& scopeManager, bool buildTrie)
 {
     auto oldScope = ctx.currentScopeName;
     auto oldLevel = ctx.currentScopeLevel;
@@ -438,8 +433,7 @@ void CollectArkTSGeneratedBodyScope(ASTContext& ctx, FuncBody& fb,
     }
     // PreCheck has already built the declaration lookup map. Updating
     // only the symbol table leaves these new locals invisible to Lookup.
-    auto firstGenerated =
-        previousSymbol == ctx.symbolTable.end() ? ctx.symbolTable.begin() : std::next(previousSymbol);
+    auto firstGenerated = previousSymbol == ctx.symbolTable.end() ? ctx.symbolTable.begin() : std::next(previousSymbol);
     for (auto it = firstGenerated; it != ctx.symbolTable.end(); ++it) {
         auto& sym = *it;
         if (auto generatedDecl = DynamicCast<Decl*>(sym->node)) {
@@ -448,40 +442,6 @@ void CollectArkTSGeneratedBodyScope(ASTContext& ctx, FuncBody& fb,
     }
     ctx.currentScopeName = oldScope;
     ctx.currentScopeLevel = oldLevel;
-}
-}
-
-namespace Cangjie::Native::FFI::ArkTS {
-// Internal prepare helpers, defined later in this file.
-void PrepareVariables(AST::Package& pkg, DiagnosticEngine& diag);
-void PrepareEnums(AST::Package& pkg, DiagnosticEngine& diag);
-void PrepareEnum(AST::EnumDecl& decl, DiagnosticEngine& diag);
-}
-
-bool TypeChecker::TypeCheckerImpl::SpliceArkTSGeneratedBody(ASTContext& ctx, AST::FuncDecl& fd,
-    const std::string& code, const std::unordered_map<std::string, std::string>& literals,
-    const std::vector<Ptr<AST::FuncParam>>& params,
-    const std::unordered_map<std::string, Ptr<AST::Decl>>* classRefs)
-{
-    auto& fb = *fd.funcBody;
-    auto file = fd.curFile;
-    if (!file) {
-        return false;
-    }
-    Parser parser(code, diag, ci->GetSourceManager(), fd.begin);
-    parser.SetCurFile(file);
-    auto generated = parser.ParseDecl(ScopeKind::TOPLEVEL);
-    auto generatedFunc = DynamicCast<FuncDecl*>(generated.get());
-    if (!generatedFunc || !generatedFunc->funcBody || !generatedFunc->funcBody->body) {
-        return false;
-    }
-    fb.body = std::move(generatedFunc->funcBody->body);
-    Walker(fb.body.get(), [&fd, &fb, &literals, &params, classRefs, this](Ptr<Node> node) {
-        return RebindArkTSGeneratedNode(node, fd, fb, literals, params, classRefs, importManager);
-    }).Walk();
-    AddCurFile(*fb.body, file);
-    CollectArkTSGeneratedBodyScope(ctx, fb, params, scopeManager, ci->buildTrie);
-    return true;
 }
 
 // Refuse the two removed `foreign let`/`foreign var` spellings at one
@@ -495,8 +455,8 @@ void CheckArkTSGlobalVarDecl(Decl& decl, DiagnosticEngine& diag)
     if (Native::FFI::ArkTS::IsGlobalVar(decl)) {
         auto fd = DynamicCast<FuncDecl*>(&decl);
         if (fd == nullptr || !decl.TestAttr(Attribute::FOREIGN)) {
-            diag.DiagnoseRefactor(DiagKindRefactor::sema_arkts_global_var_not_foreign_func, decl,
-                decl.identifier.Val());
+            diag.DiagnoseRefactor(
+                DiagKindRefactor::sema_arkts_global_var_not_foreign_func, decl, decl.identifier.Val());
         }
         return;
     }
@@ -509,10 +469,9 @@ void CheckArkTSGlobalVarDecl(Decl& decl, DiagnosticEngine& diag)
     }
 }
 
-// Prepare the variable form: `@ArkTS[globalVar: true] foreign func` keeps its
-// declaration and receives the read body after type checking. The removed
-// `foreign let`/`foreign var` spellings are refused here.
-void Native::FFI::ArkTS::PrepareVariables(Package& pkg, DiagnosticEngine& diag)
+// Prepare the variable form: `@ArkTS[globalVar: true] foreign func` keeps its declaration and receives the read body
+// after type checking. The removed `foreign let`/`foreign var` spellings are refused here.
+void PrepareVariables(Package& pkg, DiagnosticEngine& diag)
 {
     if (pkg.TestAttr(Attribute::IMPORTED)) {
         return;
@@ -524,59 +483,175 @@ void Native::FFI::ArkTS::PrepareVariables(Package& pkg, DiagnosticEngine& diag)
     }
 }
 
-namespace Cangjie::Native::FFI::ArkTS {
-// Shape and value contract of a non-foreign @ArkTS enum. The enum is exported
-// to ArkTS but not lowered: only the declaration is checked, and no value
-// table is registered.
-void ValidateExportedEnum(AST::EnumDecl& decl, DiagnosticEngine& diag);
-} // namespace Cangjie::Native::FFI::ArkTS
-
-namespace {
-// Validate the option layer of an enum that has no later option fold of its
-// own. A malformed layer is reported once and the enum is left unvalidated.
-bool ValidateArkTSEnumOptions(EnumDecl& decl, DiagnosticEngine& diag)
+const Annotation* FindArkTSRawValue(const Decl& ctor)
 {
-    std::unordered_map<std::string, std::string> options;
-    Native::FFI::ArkTS::ArkTSOptionStatus status;
-    if (!Native::FFI::ArkTS::ArkTSDeclOptions(decl, options, &status)) {
-        Native::FFI::ArkTS::DiagnoseArkTSOptionProblem(diag, decl, options, status);
-        decl.EnableAttr(Attribute::IS_BROKEN);
-        return false;
-    }
-    return true;
-}
-} // namespace
-
-void Native::FFI::ArkTS::PrepareEnums(AST::Package& pkg, DiagnosticEngine& diag)
-{
-    if (pkg.TestAttr(Attribute::IMPORTED)) {
-        return;
-    }
-    for (auto& file : pkg.files) {
-        for (auto& decl : file->decls) {
-            auto ed = DynamicCast<EnumDecl*>(decl.get());
-            // A declaration refused by the option contract keeps its single
-            // diagnostic and is not lowered or validated again.
-            if (!ed || !ed->HasAnno(AnnotationKind::ARKTS) || ed->outerDecl ||
-                ed->TestAttr(Attribute::IS_BROKEN) || !ValidateArkTSEnumOptions(*ed, diag)) {
-                continue;
-            }
-            if (ed->TestAttr(Attribute::FOREIGN)) {
-                PrepareEnum(*ed, diag);
-            } else {
-                ValidateExportedEnum(*ed, diag);
-            }
+    for (auto& anno : ctor.annotations) {
+        if (anno->kind == AnnotationKind::ARKTS_RAW_VALUE) {
+            return anno.get(); // Duplicates are rejected by the parser.
         }
     }
+    return nullptr;
 }
 
-namespace Cangjie::Native::FFI::ArkTS {
+LitConstExpr* ArkTSRawValueLiteral(const Annotation* value)
+{
+    if (value == nullptr || value->args.size() != 1 || value->args[0]->expr == nullptr) {
+        return nullptr;
+    }
+    return DynamicCast<LitConstExpr*>(value->args[0]->expr.get());
+}
 
-bool BuildArkTSEnumValueChain(EnumDecl& decl, DiagnosticEngine* diag, std::vector<ArkTSEnumMapping>& members);
+void ReportArkTSEnumMismatch(DiagnosticEngine* diag, Node& at, const std::string& expected, const std::string& actual)
+{
+    if (diag != nullptr) {
+        diag->DiagnoseRefactor(DiagKindRefactor::sema_arkts_enum_value_type_mismatch, at, expected, actual);
+    }
+}
 
-// Common declaration shape of an @ArkTS enum: no generics, no super
-// interfaces, no non-exhaustive constructor. A foreign enum also refuses
-// members other than constructors; an exported enum keeps them unexported.
+void ReportArkTSEnumPayloadArity(DiagnosticEngine* diag, Node& at, const std::string& name)
+{
+    if (diag != nullptr) {
+        diag->DiagnoseRefactor(DiagKindRefactor::sema_arkts_enum_payload_arity, at, name);
+    }
+}
+
+// Associated-value position of a payload constructor: arity plus the first parameter's type node (declaring package) or
+// resolved type (imported ctor).
+struct ArkTSPayloadSlot {
+    Ptr<Type> type;
+    Ptr<Ty> ty;
+    size_t arity{0};
+};
+
+ArkTSPayloadSlot CollectArkTSPayloadSlot(const FuncDecl& funcCtor)
+{
+    ArkTSPayloadSlot slot;
+    if (funcCtor.funcBody == nullptr) {
+        return slot;
+    }
+    for (auto& list : funcCtor.funcBody->paramLists) {
+        slot.arity += list->params.size();
+        if (slot.type != nullptr || slot.ty != nullptr || list->params.empty()) {
+            continue;
+        }
+        slot.type = list->params.front()->type;
+        if (slot.type == nullptr) {
+            slot.ty = list->params.front()->DataTy();
+        }
+    }
+    return slot;
+}
+
+// A constructor with an associated value maps a type member of a union-mode enum. It carries its payload type, never a
+// literal @RawValue value.
+bool AddArkTSEnumPayloadMember(FuncDecl& funcCtor, DiagnosticEngine* diag, std::vector<ArkTSEnumMapping>& members)
+{
+    if (FindArkTSRawValue(funcCtor) != nullptr) {
+        return false; // The annotation check reports the misplaced value.
+    }
+    const auto slot = CollectArkTSPayloadSlot(funcCtor);
+    if (slot.arity != 1 || (slot.type == nullptr && slot.ty == nullptr)) {
+        ReportArkTSEnumPayloadArity(diag, funcCtor, funcCtor.identifier.Val());
+        return false;
+    }
+    members.push_back({&funcCtor, Native::FFI::ArkTS::ArkTSEnumValueKind::PAYLOAD, "", slot.type, slot.ty});
+    return true;
+}
+
+bool AddArkTSEnumBoolMember(VarDecl& varCtor, const LitConstExpr& literal, DiagnosticEngine* diag, bool& counterValid,
+    std::vector<ArkTSEnumMapping>& members)
+{
+    // A boolean member maps its literal spelling verbatim (true/false); like a string member it disables the numeric
+    // auto-increment. The design keeps boolean for the §7.2 union-type mapping; an ArkTS enum and a union carrier are
+    // indistinguishable here, so a boolean member is accepted as that case. The spelling is spliced into generated
+    // source, so an imported package whose CJO carries any other text is refused here.
+    counterValid = false;
+    if (literal.stringValue != "true" && literal.stringValue != "false") {
+        ReportArkTSEnumMismatch(diag, varCtor, "Boolean", "true or false");
+        return false;
+    }
+    members.push_back(
+        {&varCtor, Native::FFI::ArkTS::ArkTSEnumValueKind::BOOLEAN, literal.stringValue, nullptr, nullptr});
+    return true;
+}
+
+bool AddArkTSEnumFloatMember(VarDecl& varCtor, LitConstExpr& literal, DiagnosticEngine* diag,
+    ArkTSEnumNumberCounter& counter, bool& counterValid, std::vector<ArkTSEnumMapping>& members)
+{
+    // NumericLiteral in the design includes floating values, so an ArkTS enum member may be `A = 1.5`; the value maps
+    // through Float64 exactly like an integer member.
+    if (!ParseArkTSEnumFloat(literal, counter)) {
+        ReportArkTSEnumMismatch(diag, varCtor, "Float64", "out of range");
+        return false;
+    }
+    counterValid = true;
+    members.push_back(
+        {&varCtor, Native::FFI::ArkTS::ArkTSEnumValueKind::NUMBER, counter.DecimalSpelling(), nullptr, nullptr});
+    return true;
+}
+
+bool AddArkTSEnumIntegerMember(VarDecl& varCtor, LitConstExpr& literal, DiagnosticEngine* diag,
+    ArkTSEnumNumberCounter& counter, bool& counterValid, std::vector<ArkTSEnumMapping>& members)
+{
+    // Normalize the spelling to canonical decimal text (folding 0b/0o/0x prefixes and '_' separators) so the
+    // auto-increment chain and the generated Float64(<value>) both see the same exact number; a value at or above 2^63
+    // is spelled as a float literal so the unsuffixed Int64 range check does not reject it.
+    if (!ParseArkTSEnumInteger(literal, counter)) {
+        ReportArkTSEnumMismatch(diag, varCtor, "Integer", "out of range");
+        return false;
+    }
+    counterValid = true;
+    members.push_back(
+        {&varCtor, Native::FFI::ArkTS::ArkTSEnumValueKind::NUMBER, counter.DecimalSpelling(), nullptr, nullptr});
+    return true;
+}
+
+// An omitted value continues the numeric chain. It is refused after a string or boolean member, where no auto-increment
+// rule applies.
+bool AddArkTSEnumOmittedMember(VarDecl& varCtor, DiagnosticEngine* diag, ArkTSEnumNumberCounter& counter,
+    bool counterValid, std::vector<ArkTSEnumMapping>& members)
+{
+    if (!counterValid) {
+        ReportArkTSEnumMismatch(diag, varCtor, "an explicit '@RawValue'", "a value after a non-numeric member");
+        return false;
+    }
+    if (!counter.Increment()) {
+        ReportArkTSEnumMismatch(diag, varCtor, "Integer", "out of range");
+        return false;
+    }
+    members.push_back(
+        {&varCtor, Native::FFI::ArkTS::ArkTSEnumValueKind::NUMBER, counter.DecimalSpelling(), nullptr, nullptr});
+    return true;
+}
+
+// One non-payload constructor: dispatch on the literal kind of its @RawValue, falling back to the auto-increment rule
+// when no literal is present.
+bool AddArkTSEnumValueMember(VarDecl& varCtor, const Annotation* value, DiagnosticEngine* diag,
+    ArkTSEnumNumberCounter& counter, bool& counterValid, std::vector<ArkTSEnumMapping>& members)
+{
+    auto literal = ArkTSRawValueLiteral(value);
+    if (literal != nullptr) {
+        switch (literal->kind) {
+            case LitConstKind::STRING:
+                counterValid = false;
+                members.push_back(
+                    {&varCtor, Native::FFI::ArkTS::ArkTSEnumValueKind::STRING, literal->stringValue, nullptr, nullptr});
+                return true;
+            case LitConstKind::BOOL:
+                return AddArkTSEnumBoolMember(varCtor, *literal, diag, counterValid, members);
+            case LitConstKind::FLOAT:
+                return AddArkTSEnumFloatMember(varCtor, *literal, diag, counter, counterValid, members);
+            case LitConstKind::INTEGER:
+                return AddArkTSEnumIntegerMember(varCtor, *literal, diag, counter, counterValid, members);
+            default:
+                break;
+        }
+    }
+    return AddArkTSEnumOmittedMember(varCtor, diag, counter, counterValid, members);
+}
+
+// Common declaration shape of an @ArkTS enum: no generics, no super interfaces, no non-exhaustive constructor. A
+// foreign enum also refuses members other than constructors; an exported enum keeps them unexported.
 bool ValidateArkTSEnumShape(EnumDecl& decl, DiagnosticEngine* diag, bool foreign)
 {
     auto report = [&diag](DiagKindRefactor kind, Node& at, auto&&... args) {
@@ -603,193 +678,8 @@ bool ValidateArkTSEnumShape(EnumDecl& decl, DiagnosticEngine* diag, bool foreign
     return true;
 }
 
-// Build the value table of a lowered foreign enum. `diag` is null when the enum
-// is imported: its declaration was validated in the declaring package, and only
-// the serialized value mapping is needed here.
-bool BuildArkTSEnumMembers(EnumDecl& decl, DiagnosticEngine* diag, std::vector<ArkTSEnumMapping>& members)
-{
-    if (!ValidateArkTSEnumShape(decl, diag, true)) {
-        return false;
-    }
-    return BuildArkTSEnumValueChain(decl, diag, members);
-}
-
-namespace {
-const Annotation* FindArkTSRawValue(const Decl& ctor)
-{
-    for (auto& anno : ctor.annotations) {
-        if (anno->kind == AnnotationKind::ARKTS_RAW_VALUE) {
-            return anno.get(); // Duplicates are rejected by the parser.
-        }
-    }
-    return nullptr;
-}
-
-LitConstExpr* ArkTSRawValueLiteral(const Annotation* value)
-{
-    if (value == nullptr || value->args.size() != 1 || value->args[0]->expr == nullptr) {
-        return nullptr;
-    }
-    return DynamicCast<LitConstExpr*>(value->args[0]->expr.get());
-}
-
-void ReportArkTSEnumMismatch(
-    DiagnosticEngine* diag, Node& at, const std::string& expected, const std::string& actual)
-{
-    if (diag != nullptr) {
-        diag->DiagnoseRefactor(DiagKindRefactor::sema_arkts_enum_value_type_mismatch, at, expected, actual);
-    }
-}
-
-void ReportArkTSEnumPayloadArity(DiagnosticEngine* diag, Node& at, const std::string& name)
-{
-    if (diag != nullptr) {
-        diag->DiagnoseRefactor(DiagKindRefactor::sema_arkts_enum_payload_arity, at, name);
-    }
-}
-
-// Associated-value position of a payload constructor: arity plus the first
-// parameter's type node (declaring package) or resolved type (imported ctor).
-struct ArkTSPayloadSlot {
-    Ptr<Type> type;
-    Ptr<Ty> ty;
-    size_t arity{0};
-};
-
-ArkTSPayloadSlot CollectArkTSPayloadSlot(const FuncDecl& funcCtor)
-{
-    ArkTSPayloadSlot slot;
-    if (funcCtor.funcBody == nullptr) {
-        return slot;
-    }
-    for (auto& list : funcCtor.funcBody->paramLists) {
-        slot.arity += list->params.size();
-        if (slot.type != nullptr || slot.ty != nullptr || list->params.empty()) {
-            continue;
-        }
-        slot.type = list->params.front()->type;
-        if (slot.type == nullptr) {
-            slot.ty = list->params.front()->DataTy();
-        }
-    }
-    return slot;
-}
-
-// A constructor with an associated value maps a type member of a union-mode
-// enum. It carries its payload type, never a literal @RawValue value.
-bool AddArkTSEnumPayloadMember(FuncDecl& funcCtor, DiagnosticEngine* diag,
-    std::vector<ArkTSEnumMapping>& members)
-{
-    if (FindArkTSRawValue(funcCtor) != nullptr) {
-        return false; // The annotation check reports the misplaced value.
-    }
-    const auto slot = CollectArkTSPayloadSlot(funcCtor);
-    if (slot.arity != 1 || (slot.type == nullptr && slot.ty == nullptr)) {
-        ReportArkTSEnumPayloadArity(diag, funcCtor, funcCtor.identifier.Val());
-        return false;
-    }
-    members.push_back({&funcCtor, ArkTSEnumValueKind::PAYLOAD, "", slot.type, slot.ty});
-    return true;
-}
-
-bool AddArkTSEnumBoolMember(VarDecl& varCtor, const LitConstExpr& literal, DiagnosticEngine* diag,
-    bool& counterValid, std::vector<ArkTSEnumMapping>& members)
-{
-    // A boolean member maps its literal spelling verbatim (true/false); like a
-    // string member it disables the numeric auto-increment. The design keeps
-    // boolean for the §7.2 union-type mapping; an ArkTS enum and a union
-    // carrier are indistinguishable here, so a boolean member is accepted as
-    // that case. The spelling is spliced into generated source, so an imported
-    // package whose CJO carries any other text is refused here.
-    counterValid = false;
-    if (literal.stringValue != "true" && literal.stringValue != "false") {
-        ReportArkTSEnumMismatch(diag, varCtor, "Boolean", "true or false");
-        return false;
-    }
-    members.push_back({&varCtor, ArkTSEnumValueKind::BOOLEAN, literal.stringValue, nullptr, nullptr});
-    return true;
-}
-
-bool AddArkTSEnumFloatMember(VarDecl& varCtor, LitConstExpr& literal, DiagnosticEngine* diag,
-    ArkTSEnumNumberCounter& counter, bool& counterValid, std::vector<ArkTSEnumMapping>& members)
-{
-    // NumericLiteral in the design includes floating values, so an ArkTS enum
-    // member may be `A = 1.5`; the value maps through Float64 exactly like an
-    // integer member.
-    if (!ParseArkTSEnumFloat(literal, counter)) {
-        ReportArkTSEnumMismatch(diag, varCtor, "Float64", "out of range");
-        return false;
-    }
-    counterValid = true;
-    members.push_back({&varCtor, ArkTSEnumValueKind::NUMBER, counter.DecimalSpelling(), nullptr, nullptr});
-    return true;
-}
-
-bool AddArkTSEnumIntegerMember(VarDecl& varCtor, LitConstExpr& literal, DiagnosticEngine* diag,
-    ArkTSEnumNumberCounter& counter, bool& counterValid, std::vector<ArkTSEnumMapping>& members)
-{
-    // Normalize the spelling to canonical decimal text (folding 0b/0o/0x
-    // prefixes and '_' separators) so the auto-increment chain and the
-    // generated Float64(<value>) both see the same exact number; a value at or
-    // above 2^63 is spelled as a float literal so the unsuffixed Int64 range
-    // check does not reject it.
-    if (!ParseArkTSEnumInteger(literal, counter)) {
-        ReportArkTSEnumMismatch(diag, varCtor, "Integer", "out of range");
-        return false;
-    }
-    counterValid = true;
-    members.push_back({&varCtor, ArkTSEnumValueKind::NUMBER, counter.DecimalSpelling(), nullptr, nullptr});
-    return true;
-}
-
-// An omitted value continues the numeric chain. It is refused after a string
-// or boolean member, where no auto-increment rule applies.
-bool AddArkTSEnumOmittedMember(VarDecl& varCtor, DiagnosticEngine* diag,
-    ArkTSEnumNumberCounter& counter, bool counterValid, std::vector<ArkTSEnumMapping>& members)
-{
-    if (!counterValid) {
-        ReportArkTSEnumMismatch(
-            diag, varCtor, "an explicit '@RawValue'", "a value after a non-numeric member");
-        return false;
-    }
-    if (!counter.Increment()) {
-        ReportArkTSEnumMismatch(diag, varCtor, "Integer", "out of range");
-        return false;
-    }
-    members.push_back({&varCtor, ArkTSEnumValueKind::NUMBER, counter.DecimalSpelling(), nullptr, nullptr});
-    return true;
-}
-
-// One non-payload constructor: dispatch on the literal kind of its @RawValue,
-// falling back to the auto-increment rule when no literal is present.
-bool AddArkTSEnumValueMember(VarDecl& varCtor, const Annotation* value, DiagnosticEngine* diag,
-    ArkTSEnumNumberCounter& counter, bool& counterValid, std::vector<ArkTSEnumMapping>& members)
-{
-    auto literal = ArkTSRawValueLiteral(value);
-    if (literal != nullptr) {
-        switch (literal->kind) {
-            case LitConstKind::STRING:
-                counterValid = false;
-                members.push_back(
-                    {&varCtor, ArkTSEnumValueKind::STRING, literal->stringValue, nullptr, nullptr});
-                return true;
-            case LitConstKind::BOOL:
-                return AddArkTSEnumBoolMember(varCtor, *literal, diag, counterValid, members);
-            case LitConstKind::FLOAT:
-                return AddArkTSEnumFloatMember(varCtor, *literal, diag, counter, counterValid, members);
-            case LitConstKind::INTEGER:
-                return AddArkTSEnumIntegerMember(varCtor, *literal, diag, counter, counterValid, members);
-            default:
-                break;
-        }
-    }
-    return AddArkTSEnumOmittedMember(varCtor, diag, counter, counterValid, members);
-}
-} // namespace
-
-// Build the value chain of an @ArkTS enum. `diag` is null when the enum is
-// imported; the declaring package already validated the values and only needs
-// the serialized mapping.
+// Build the value chain of an @ArkTS enum. `diag` is null when the enum is imported; the declaring package already
+// validated the values and only needs the serialized mapping.
 bool BuildArkTSEnumValueChain(EnumDecl& decl, DiagnosticEngine* diag, std::vector<ArkTSEnumMapping>& members)
 {
     bool valid = true;
@@ -810,31 +700,40 @@ bool BuildArkTSEnumValueChain(EnumDecl& decl, DiagnosticEngine* diag, std::vecto
             valid = false;
             continue;
         }
-        valid = AddArkTSEnumValueMember(*varCtor, FindArkTSRawValue(*varCtor), diag, counter, counterValid,
-                    members) &&
+        valid = AddArkTSEnumValueMember(*varCtor, FindArkTSRawValue(*varCtor), diag, counter, counterValid, members) &&
             valid;
     }
     return valid && !members.empty();
 }
 
+// Build the value table of a lowered foreign enum. `diag` is null when the enum is imported: its declaration was
+// validated in the declaring package, and only the serialized value mapping is needed here.
+bool BuildArkTSEnumMembers(EnumDecl& decl, DiagnosticEngine* diag, std::vector<ArkTSEnumMapping>& members)
+{
+    if (!ValidateArkTSEnumShape(decl, diag, true)) {
+        return false;
+    }
+    return BuildArkTSEnumValueChain(decl, diag, members);
+}
+
+// Shape and value contract of a non-foreign @ArkTS enum. The enum is exported to ArkTS but not lowered: only the
+// declaration is checked, and no value table is registered.
 void ValidateExportedEnum(EnumDecl& decl, DiagnosticEngine& diag)
 {
     if (!ValidateArkTSEnumShape(decl, &diag, false)) {
         return;
     }
-    // An ArkTS enum carries literal values only, so a constructor with an
-    // associated value has no exported representation.
+    // An ArkTS enum carries literal values only, so a constructor with an associated value has no exported
+    // representation.
     for (auto& ctor : decl.constructors) {
         if (!DynamicCast<VarDecl*>(ctor.get())) {
             diag.DiagnoseRefactor(DiagKindRefactor::sema_arkts_enum_payload, *ctor, ctor->identifier.Val());
             return;
         }
     }
-    // An exported enum reaches ArkTS as a const enum, whose members are
-    // numeric or string literals. A boolean value belongs to the section 7.2
-    // union mapping; when that mapping is fully supported it will be exported
-    // as a union type, not as this enum. Refuse it here instead of carrying a
-    // boolean into the const-enum export.
+    // An exported enum reaches ArkTS as a const enum, whose members are numeric or string literals. A boolean value
+    // belongs to the section 7.2 union mapping; when that mapping is fully supported it will be exported as a union
+    // type, not as this enum. Refuse it here instead of carrying a boolean into the const-enum export.
     for (auto& ctor : decl.constructors) {
         auto varCtor = DynamicCast<VarDecl*>(ctor.get());
         if (varCtor == nullptr) {
@@ -853,15 +752,27 @@ void ValidateExportedEnum(EnumDecl& decl, DiagnosticEngine& diag)
             }
         }
     }
-    // The value chain is checked without registering a mapping: the enum is
-    // not lowered, so no foreign-function glue can consult it.
+    // The value chain is checked without registering a mapping: the enum is not lowered, so no foreign-function glue
+    // can consult it.
     std::vector<ArkTSEnumMapping> members;
     (void)BuildArkTSEnumValueChain(decl, &diag, members);
 }
 
-} // namespace Cangjie::Native::FFI::ArkTS
+// Validate the option layer of an enum that has no later option fold of its own. A malformed layer is reported once and
+// the enum is left unvalidated.
+bool ValidateArkTSEnumOptions(EnumDecl& decl, DiagnosticEngine& diag)
+{
+    std::unordered_map<std::string, std::string> options;
+    Native::FFI::ArkTS::ArkTSOptionStatus status;
+    if (!Native::FFI::ArkTS::ArkTSDeclOptions(decl, options, &status)) {
+        Native::FFI::ArkTS::DiagnoseArkTSOptionProblem(diag, decl, options, status);
+        decl.EnableAttr(Attribute::IS_BROKEN);
+        return false;
+    }
+    return true;
+}
 
-void Native::FFI::ArkTS::PrepareEnum(AST::EnumDecl& decl, DiagnosticEngine& diag)
+void PrepareEnum(AST::EnumDecl& decl, DiagnosticEngine& diag)
 {
     // Phase 1 keeps the Cangjie side a plain enum: its constructors stay normal
     // enum values and only the foreign-function glue consults the @RawValue
@@ -883,37 +794,87 @@ void Native::FFI::ArkTS::PrepareEnum(AST::EnumDecl& decl, DiagnosticEngine& diag
     g_arktsState.enums.emplace(&decl, std::move(members));
 }
 
-void Native::FFI::ArkTS::SetExperimentalEnabled(bool enabled)
+void PrepareEnums(AST::Package& pkg, DiagnosticEngine& diag)
+{
+    if (pkg.TestAttr(Attribute::IMPORTED)) {
+        return;
+    }
+    for (auto& file : pkg.files) {
+        for (auto& decl : file->decls) {
+            auto ed = DynamicCast<EnumDecl*>(decl.get());
+            // A declaration refused by the option contract keeps its single
+            // diagnostic and is not lowered or validated again.
+            if (!ed || !ed->HasAnno(AnnotationKind::ARKTS) || ed->outerDecl || ed->TestAttr(Attribute::IS_BROKEN) ||
+                !ValidateArkTSEnumOptions(*ed, diag)) {
+                continue;
+            }
+            if (ed->TestAttr(Attribute::FOREIGN)) {
+                PrepareEnum(*ed, diag);
+            } else {
+                ValidateExportedEnum(*ed, diag);
+            }
+        }
+    }
+}
+} // namespace
+
+bool TypeChecker::TypeCheckerImpl::SpliceArkTSGeneratedBody(ASTContext& ctx, AST::FuncDecl& fd, const std::string& code,
+    const std::unordered_map<std::string, std::string>& literals, const std::vector<Ptr<AST::FuncParam>>& params,
+    const std::unordered_map<std::string, Ptr<AST::Decl>>* classRefs)
+{
+    auto& fb = *fd.funcBody;
+    auto file = fd.curFile;
+    if (!file) {
+        return false;
+    }
+    Parser parser(code, diag, ci->GetSourceManager(), fd.begin);
+    parser.SetCurFile(file);
+    auto generated = parser.ParseDecl(ScopeKind::TOPLEVEL);
+    auto generatedFunc = DynamicCast<FuncDecl*>(generated.get());
+    if (!generatedFunc || !generatedFunc->funcBody || !generatedFunc->funcBody->body) {
+        return false;
+    }
+    fb.body = std::move(generatedFunc->funcBody->body);
+    Walker(fb.body.get(), [&fd, &fb, &literals, &params, classRefs, this](Ptr<Node> node) {
+        return RebindArkTSGeneratedNode(node, fd, fb, literals, params, classRefs, importManager);
+    }).Walk();
+    AddCurFile(*fb.body, file);
+    CollectArkTSGeneratedBodyScope(ctx, fb, params, scopeManager, ci->buildTrie);
+    return true;
+}
+
+namespace Cangjie::Native::FFI::ArkTS {
+void SetExperimentalEnabled(bool enabled)
 {
     g_arktsExperimentalEnabled = enabled;
 }
 
-bool Native::FFI::ArkTS::ExperimentalEnabled()
+bool ExperimentalEnabled()
 {
     return g_arktsExperimentalEnabled;
 }
 
-void Native::FFI::ArkTS::SetTargetSupported(bool supported)
+void SetTargetSupported(bool supported)
 {
     g_arktsTargetSupported = supported;
 }
 
-bool Native::FFI::ArkTS::TargetSupported()
+bool TargetSupported()
 {
     return g_arktsTargetSupported;
 }
 
-bool Native::FFI::ArkTS::CapabilityEnabled()
+bool CapabilityEnabled()
 {
     return ExperimentalEnabled() && TargetSupported();
 }
 
-bool Native::FFI::ArkTS::PassEnabled(const AST::Package& pkg)
+bool PassEnabled(const AST::Package& pkg)
 {
     return CapabilityEnabled() && !pkg.TestAttr(Attribute::IMPORTED);
 }
 
-void Native::FFI::ArkTS::PrepareVariablesAndEnums(AST::Package& pkg, DiagnosticEngine& diag)
+void PrepareVariablesAndEnums(AST::Package& pkg, DiagnosticEngine& diag)
 {
     if (!PassEnabled(pkg)) {
         return;
@@ -921,6 +882,120 @@ void Native::FFI::ArkTS::PrepareVariablesAndEnums(AST::Package& pkg, DiagnosticE
     PrepareVariables(pkg, diag);
     PrepareEnums(pkg, diag);
 }
+
+void ResetState()
+{
+    g_arktsState.Clear();
+}
+
+namespace {
+// Find the prepared value table of a lowered enum, rebuilding it from the
+// serialized mapping for an imported enum whose cjo carries @RawValue.
+const std::vector<ArkTSEnumMapping>* FindArkTSEnumTable(EnumDecl& decl, ImportManager* imports)
+{
+    auto found = g_arktsState.enums.find(&decl);
+    if (found != g_arktsState.enums.end()) {
+        return &found->second;
+    }
+    if (!decl.TestAttr(Attribute::IMPORTED) || imports == nullptr) {
+        return nullptr;
+    }
+    // The minor that appended AnnoKind.RawValue; an older cjo has no value
+    // mapping for an imported enum, so the leaf stays non-generatable.
+    constexpr uint8_t rawValueCjoMinor = 3;
+    std::string packageName;
+    if (decl.curFile != nullptr && decl.curFile->curPackage != nullptr) {
+        packageName = decl.curFile->curPackage->fullPackageName;
+    }
+    auto cjoManager = imports->GetCjoManager();
+    auto version =
+        cjoManager == nullptr ? std::pair<uint8_t, uint8_t>{0, 0} : cjoManager->GetPackageCjoVersion(packageName);
+    if (version.first != CJO_MAJOR_VERSION || version.second < rawValueCjoMinor) {
+        return nullptr;
+    }
+    std::vector<ArkTSEnumMapping> built;
+    if (!BuildArkTSEnumMembers(decl, nullptr, built)) {
+        return nullptr;
+    }
+    return &g_arktsState.enums.emplace(&decl, std::move(built)).first->second;
+}
+
+// Map one prepared member to its generated form. Returns false when the
+// constructor name cannot be spelled in generated source.
+bool MapArkTSEnumMember(const ArkTSEnumMapping& member, const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
+    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy, ArkTSEnumMember& mapped)
+{
+    // The generated wrapper spells the constructor as `case <slot>.<name>`, so
+    // the identifier has to be a legal Cangjie identifier. A keyword that came
+    // from a raw identifier gets its backticks back; anything that is not even
+    // a raw identifier (a forged or corrupted CJO) drops the whole table
+    // instead of reaching the source.
+    std::string memberName = member.ctor->identifier.Val();
+    if (!FileUtil::IsIdentifier(memberName, true)) {
+        std::string rawName = "`" + memberName + "`";
+        if (!FileUtil::IsIdentifier(rawName, true)) {
+            return false;
+        }
+        memberName = rawName;
+    }
+    mapped.name = memberName;
+    mapped.kind = member.kind;
+    mapped.value = member.value;
+    if (member.kind == ArkTSEnumValueKind::PAYLOAD) {
+        if (member.payloadType != nullptr) {
+            mapped.payload.push_back(classify(member.payloadType));
+        } else if (member.payloadTy != nullptr) {
+            mapped.payload.push_back(classifyTy(member.payloadTy));
+        }
+    }
+    return true;
+}
+
+void PopulateArkTSEnumMembers(ArkTSTypeDesc& desc, const std::vector<ArkTSEnumMapping>& table,
+    const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify, const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy)
+{
+    desc.enumMembers.reserve(table.size());
+    for (const auto& member : table) {
+        ArkTSEnumMember mapped;
+        if (!MapArkTSEnumMember(member, classify, classifyTy, mapped)) {
+            desc.enumMembers.clear();
+            return;
+        }
+        desc.enumMembers.push_back(std::move(mapped));
+    }
+}
+
+// Attach the value table to one ENUM leaf. A recursive payload stops at an
+// already-attaching enum instead of rebuilding the same table forever.
+void AttachArkTSEnumLeaf(ArkTSTypeDesc& desc, const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
+    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy, ImportManager* imports)
+{
+    auto decl = DynamicCast<EnumDecl*>(desc.reference.get());
+    if (decl == nullptr) {
+        return;
+    }
+    if (!g_arktsState.attaching.insert(decl).second) {
+        return;
+    }
+    if (const auto* table = FindArkTSEnumTable(*decl, imports)) {
+        PopulateArkTSEnumMembers(desc, *table, classify, classifyTy);
+    }
+    g_arktsState.attaching.erase(decl);
+}
+} // namespace
+
+void AttachEnumMembers(ArkTSTypeDesc& desc, const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
+    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy, ImportManager* imports)
+{
+    if (desc.kind == ArkTSTypeDesc::Kind::ENUM) {
+        AttachArkTSEnumLeaf(desc, classify, classifyTy, imports);
+        return;
+    }
+    for (auto& element : desc.elements) {
+        AttachEnumMembers(element, classify, classifyTy, imports);
+    }
+}
+} // namespace Cangjie::Native::FFI::ArkTS
 
 namespace {
 // Checker-owned entry points and state that a free helper cannot reach
@@ -987,8 +1062,8 @@ bool FoldArkTSGlobalVarOptions(FuncDecl& fd, const ASTContext& ctx, DiagnosticEn
         return false;
     }
     if (options.count("module") != 0 && Native::FFI::ArkTS::ArkTSModulePathLike(moduleValue)) {
-        diag.DiagnoseRefactor(DiagKindRefactor::sema_arkts_foreign_module_path_invalid, fd, moduleValue,
-            fd.identifier.Val());
+        diag.DiagnoseRefactor(
+            DiagKindRefactor::sema_arkts_foreign_module_path_invalid, fd, moduleValue, fd.identifier.Val());
         fd.EnableAttr(Attribute::IS_BROKEN);
         return false;
     }
@@ -999,13 +1074,11 @@ std::unordered_map<std::string, std::string> MakeArkTSGlobalVarLiterals(const Fu
     const std::unordered_map<std::string, std::string>& options, const std::string& moduleValue,
     const std::vector<std::string>& segments)
 {
-    std::unordered_map<std::string, std::string> literals{
-        {Native::FFI::ArkTS::ARKTS_PLACEHOLDER_MODULE, moduleValue},
+    std::unordered_map<std::string, std::string> literals{{Native::FFI::ArkTS::ARKTS_PLACEHOLDER_MODULE, moduleValue},
         {Native::FFI::ArkTS::ARKTS_PLACEHOLDER_NAME,
             options.count("foreignName") ? options.at("foreignName") : fd.identifier.Val()}};
     for (size_t i = 0; i < segments.size(); ++i) {
-        literals[std::string(Native::FFI::ArkTS::ARKTS_PLACEHOLDER_NAMESPACE) + std::to_string(i) + "__"] =
-            segments[i];
+        literals[std::string(Native::FFI::ArkTS::ARKTS_PLACEHOLDER_NAMESPACE) + std::to_string(i) + "__"] = segments[i];
     }
     return literals;
 }
@@ -1030,7 +1103,7 @@ std::string AliasArkTSConversionException(const std::string& code)
     for (size_t i = 0; i < code.size();) {
         const char c = code[i];
         if (inString) {
-            result += c;
+            result.push_back(c);
             if (escaped) {
                 escaped = false;
             } else if (c == '\\') {
@@ -1043,7 +1116,7 @@ std::string AliasArkTSConversionException(const std::string& code)
         }
         if (c == '"') {
             inString = true;
-            result += c;
+            result.push_back(c);
             ++i;
             continue;
         }
@@ -1052,11 +1125,11 @@ std::string AliasArkTSConversionException(const std::string& code)
         const size_t after = i + bareConversion.size();
         const bool rightBoundary = after >= code.size() || !isIdentifierChar(code[after]);
         if (matches && leftBoundary && rightBoundary) {
-            result += aliasedConversion;
+            result.append(aliasedConversion);
             i = after;
             continue;
         }
-        result += c;
+        result.push_back(c);
         ++i;
     }
     return result;
@@ -1161,12 +1234,10 @@ void TypeChecker::TypeCheckerImpl::LowerArkTSVariables(ASTContext& ctx)
         return;
     }
     ArkTSGlobalVarLowering lower{ctx, diag, importManager, arktsSupportRefs,
-        [this, &ctx](Ptr<Type> type, bool allowNestedOptional) {
-            return ArkTSClassifyPosition(ctx, type, allowNestedOptional);
-        },
+        [this, &ctx](
+            Ptr<Type> type, bool allowNestedOptional) { return ArkTSClassifyPosition(ctx, type, allowNestedOptional); },
         [this, &ctx](FuncDecl& fd, const std::string& code,
-            const std::unordered_map<std::string, std::string>& literals,
-            const std::vector<Ptr<FuncParam>>& params,
+            const std::unordered_map<std::string, std::string>& literals, const std::vector<Ptr<FuncParam>>& params,
             const std::unordered_map<std::string, Ptr<Decl>>* classRefs) {
             return SpliceArkTSGeneratedBody(ctx, fd, code, literals, params, classRefs);
         }};
@@ -1214,14 +1285,11 @@ void TypeChecker::TypeCheckerImpl::CheckArkTSExportedVariables(ASTContext& ctx)
                 !vd->TestAttr(Attribute::PUBLIC) || vd->type || !Ty::IsTyCorrect(vd->GetTy().get())) {
                 continue;
             }
-            auto desc =
-                Native::FFI::ArkTS::ArkTSClassifyType(vd->GetTy().get(), ci->importManager, true);
+            auto desc = Native::FFI::ArkTS::ArkTSClassifyType(vd->GetTy().get(), ci->importManager, true);
             // Attach the prepared member value table to every enum leaf, so a
             // variable inferred as a prepared foreign enum is judged by the
             // same rule as a written one.
-            auto classifyType = [this, &ctx](Ptr<Type> payloadType) {
-                return ArkTSClassifyPosition(ctx, payloadType);
-            };
+            auto classifyType = [this, &ctx](Ptr<Type> payloadType) { return ArkTSClassifyPosition(ctx, payloadType); };
             auto classifyTy = [this](Ptr<Ty> payloadTy) {
                 return Native::FFI::ArkTS::ArkTSClassifyType(payloadTy, ci->importManager);
             };
@@ -1229,128 +1297,9 @@ void TypeChecker::TypeCheckerImpl::CheckArkTSExportedVariables(ASTContext& ctx)
             if (Native::FFI::ArkTS::ArkTSTypeDescGeneratable(desc, true)) {
                 continue;
             }
-            diag.DiagnoseRefactor(DiagKindRefactor::sema_arkts_exported_var_unsupported_type, *vd,
-                Ty::ToString(vd->GetTy().get()));
+            diag.DiagnoseRefactor(
+                DiagKindRefactor::sema_arkts_exported_var_unsupported_type, *vd, Ty::ToString(vd->GetTy().get()));
             vd->EnableAttr(Attribute::IS_BROKEN);
         }
-    }
-}
-
-void Native::FFI::ArkTS::ResetState()
-{
-    g_arktsState.Clear();
-}
-
-namespace Cangjie::Native::FFI::ArkTS {
-namespace {
-// Find the prepared value table of a lowered enum, rebuilding it from the
-// serialized mapping for an imported enum whose cjo carries @RawValue.
-const std::vector<ArkTSEnumMapping>* FindArkTSEnumTable(EnumDecl& decl, ImportManager* imports)
-{
-    auto found = g_arktsState.enums.find(&decl);
-    if (found != g_arktsState.enums.end()) {
-        return &found->second;
-    }
-    if (!decl.TestAttr(Attribute::IMPORTED) || imports == nullptr) {
-        return nullptr;
-    }
-    // The minor that appended AnnoKind.RawValue; an older cjo has no value
-    // mapping for an imported enum, so the leaf stays non-generatable.
-    constexpr uint8_t rawValueCjoMinor = 3;
-    std::string packageName;
-    if (decl.curFile != nullptr && decl.curFile->curPackage != nullptr) {
-        packageName = decl.curFile->curPackage->fullPackageName;
-    }
-    auto cjoManager = imports->GetCjoManager();
-    auto version = cjoManager == nullptr ? std::pair<uint8_t, uint8_t>{0, 0}
-                                         : cjoManager->GetPackageCjoVersion(packageName);
-    if (version.first != CJO_MAJOR_VERSION || version.second < rawValueCjoMinor) {
-        return nullptr;
-    }
-    std::vector<ArkTSEnumMapping> built;
-    if (!BuildArkTSEnumMembers(decl, nullptr, built)) {
-        return nullptr;
-    }
-    return &g_arktsState.enums.emplace(&decl, std::move(built)).first->second;
-}
-
-// Map one prepared member to its generated form. Returns false when the
-// constructor name cannot be spelled in generated source.
-bool MapArkTSEnumMember(const ArkTSEnumMapping& member,
-    const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
-    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy, ArkTSEnumMember& mapped)
-{
-    // The generated wrapper spells the constructor as `case <slot>.<name>`, so
-    // the identifier has to be a legal Cangjie identifier. A keyword that came
-    // from a raw identifier gets its backticks back; anything that is not even
-    // a raw identifier (a forged or corrupted CJO) drops the whole table
-    // instead of reaching the source.
-    std::string memberName = member.ctor->identifier.Val();
-    if (!FileUtil::IsIdentifier(memberName, true)) {
-        std::string rawName = "`" + memberName + "`";
-        if (!FileUtil::IsIdentifier(rawName, true)) {
-            return false;
-        }
-        memberName = rawName;
-    }
-    mapped.name = memberName;
-    mapped.kind = member.kind;
-    mapped.value = member.value;
-    if (member.kind == ArkTSEnumValueKind::PAYLOAD) {
-        if (member.payloadType != nullptr) {
-            mapped.payload.push_back(classify(member.payloadType));
-        } else if (member.payloadTy != nullptr) {
-            mapped.payload.push_back(classifyTy(member.payloadTy));
-        }
-    }
-    return true;
-}
-
-void PopulateArkTSEnumMembers(ArkTSTypeDesc& desc, const std::vector<ArkTSEnumMapping>& table,
-    const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
-    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy)
-{
-    desc.enumMembers.reserve(table.size());
-    for (const auto& member : table) {
-        ArkTSEnumMember mapped;
-        if (!MapArkTSEnumMember(member, classify, classifyTy, mapped)) {
-            desc.enumMembers.clear();
-            return;
-        }
-        desc.enumMembers.push_back(std::move(mapped));
-    }
-}
-
-// Attach the value table to one ENUM leaf. A recursive payload stops at an
-// already-attaching enum instead of rebuilding the same table forever.
-void AttachArkTSEnumLeaf(ArkTSTypeDesc& desc,
-    const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
-    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy, ImportManager* imports)
-{
-    auto decl = DynamicCast<EnumDecl*>(desc.reference.get());
-    if (decl == nullptr) {
-        return;
-    }
-    if (!g_arktsState.attaching.insert(decl).second) {
-        return;
-    }
-    if (const auto* table = FindArkTSEnumTable(*decl, imports)) {
-        PopulateArkTSEnumMembers(desc, *table, classify, classifyTy);
-    }
-    g_arktsState.attaching.erase(decl);
-}
-} // namespace
-} // namespace Cangjie::Native::FFI::ArkTS
-
-void Native::FFI::ArkTS::AttachEnumMembers(ArkTSTypeDesc& desc,
-    const std::function<ArkTSTypeDesc(Ptr<Type>)>& classify,
-    const std::function<ArkTSTypeDesc(Ptr<Ty>)>& classifyTy, ImportManager* imports)
-{
-    if (desc.kind == ArkTSTypeDesc::Kind::ENUM) {
-        AttachArkTSEnumLeaf(desc, classify, classifyTy, imports);
-        return;
-    }
-    for (auto& element : desc.elements) {
-        AttachEnumMembers(element, classify, classifyTy, imports);
     }
 }
