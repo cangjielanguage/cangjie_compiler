@@ -1918,18 +1918,17 @@ Ptr<ReturnExpr> GetDanglingReturn(const FuncParam& fp)
     }).Walk();
     return ret;
 }
-}; // namespace
 
-// A default-value desugar function of an @ArkTS foreign wrapper owns its
-// return expression and must not be rebound to the wrapper's return type.
-// ARKTS_FUNCTION_WRAPPER is the attribute PrepareTypeCheck sets on the wrapper
-// declaration whose body LowerArkTSForeignFunctions generates.
+// A default-value desugar function of an @ArkTS foreign wrapper owns its return expression and must not be rebound to
+// the wrapper's return type. ARKTS_FUNCTION_WRAPPER is the attribute PrepareTypeCheck sets on the wrapper declaration
+// whose body LowerArkTSForeignFunctions generates.
 bool IsArkTSWrapperDesugarReturn(const ReturnExpr& re)
 {
     return re.refFuncBody && re.refFuncBody->funcDecl && re.refFuncBody->funcDecl->TestAttr(Attribute::HAS_INITIAL) &&
         re.refFuncBody->funcDecl->ownerFunc &&
         re.refFuncBody->funcDecl->ownerFunc->TestAttr(Attribute::ARKTS_FUNCTION_WRAPPER);
 }
+} // namespace
 
 void TypeChecker::TypeCheckerImpl::CheckReturnAndJump(const ASTContext& ctx)
 {

@@ -23,11 +23,8 @@
 #include <vector>
 
 #include "cangjie/AST/Node.h"
+#include "cangjie/Modules/ImportManager.h"
 
-// Private Sema implementation surface, also used by compiler unit tests.
-namespace Cangjie {
-class ImportManager;
-}
 namespace Cangjie::Native::FFI::ArkTS {
 // Recursive description of one ArkTS-compatible type position: either
 // unsupported, a checked scalar leaf, or a composite node whose parts are
