@@ -136,6 +136,12 @@ TEST(ResponseFilePolicyTest, RoundTripThroughWindowsStyleParser)
     const std::vector<std::string> parsed = WindowsStyleRspParse(content);
     const std::vector<std::string> expected(args.begin() + 1, args.end());
     EXPECT_EQ(parsed, expected);
+
+    // The serializer's output is always "quoted arg + newline", so the
+    // tokenizer's unquoted-non-newline path needs a hand-built input:
+    // bare chars accumulate and flush at the next newline, like ld.lld's
+    // rsp reader.
+    EXPECT_EQ(WindowsStyleRspParse("x\ny\n"), std::vector<std::string>({"x", "y"}));
 }
 
 TEST(ResponseFilePolicyTest, SerializeRspForHostMatchesHostStyle)

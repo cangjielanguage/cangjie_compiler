@@ -12,7 +12,23 @@
 
 #include <cstdio>
 
+#if !defined(_WIN32)
+#include <cstdlib>
+#endif
+
 using namespace Cangjie;
+
+#if !defined(_WIN32)
+struct ScopedDirRemover {
+    std::string dir;
+    ~ScopedDirRemover()
+    {
+        if (!dir.empty()) {
+            FileUtil::RemoveDirectoryRecursively(dir);
+        }
+    }
+};
+#endif
 
 class TempFileManagerTest : public ::testing::Test {
 protected:
@@ -71,3 +87,35 @@ TEST_F(TempFileManagerTest, CreateRspFileReturnsEmptyWhenWriteFails)
     EXPECT_EQ(failedPath, "");
     ::remove(tempDir.c_str()); // remove the placeholder file
 }
+
+#if !defined(_WIN32)
+TEST_F(TempFileManagerTest, CreateRspFileWithSaveTempsKeepsFile)
+{
+    // --save-temps: the response file is written into the user directory and
+    // must NOT be registered for end-of-run deletion.
+    char dirTemplate[] = "/tmp/rsp_savetemps_XXXXXX";
+    char *created = mkdtemp(dirTemplate);
+    ASSERT_NE(created, nullptr);
+    ScopedDirRemover guard{created};
+    const std::string saveTempsDir(created);
+
+    GlobalOptions options;
+    options.saveTemps = true;
+    options.tempFolderPath = saveTempsDir;
+    ASSERT_TRUE(TempFileManager::Instance().Init(options, false));
+    const std::string rspPath = TempFileManager::Instance().CreateRspFile("-o\nkept.o\n");
+    ASSERT_FALSE(rspPath.empty());
+    EXPECT_EQ(FileUtil::GetDirPath(rspPath), saveTempsDir);
+
+    std::string failedReason;
+    const auto written = FileUtil::ReadFileContent(rspPath, failedReason);
+    ASSERT_TRUE(written.has_value()) << failedReason;
+    EXPECT_EQ(*written, "-o\nkept.o\n");
+
+    // The save-temps directory is not registered for deletion: the response
+    // file survives the end-of-run cleanup.
+    TempFileManager::Instance().DeleteTempFiles();
+    EXPECT_TRUE(FileUtil::FileExist(rspPath));
+    EXPECT_TRUE(FileUtil::RemoveDirectoryRecursively(saveTempsDir));
+}
+#endif
