@@ -51,13 +51,15 @@
 /src/Modules/ @Augus_Jan
 /src/Option/ @neilliuistaken
 /src/Parse/ @guan_jh
-/src/Parse/NativeFFI @belyaev-mikhail
+/src/Parse/NativeFFI/ @belyaev-mikhail
+/src/Parse/NativeFFI/ArkTS/ @phyloong
 /src/Parse/ParseQuote.cpp @mini-tang
 /src/Parse/ParseMacro.cpp @mini-tang
 /src/Sema/ @huohuixin
-/src/Sema/GenericInstantiation @Augus_Jan
+/src/Sema/GenericInstantiation/ @Augus_Jan
 /src/Sema/Plugin/ @Augus_Jan
 /src/Sema/NativeFFI/ @belyaev-mikhail
+/src/Sema/NativeFFI/ArkTS/ @phyloong
 /src/Sema/Test/ @belyaev-mikhail
 /src/Sema/CJMP/ @belyaev-mikhail
 /src/Sema/Desugar/DesugarMacro.cpp @mini-tang
@@ -79,11 +81,13 @@
 /unittests/Modules/ @Augus_Jan
 /unittests/Option/ @neilliuistaken
 /unittests/Parse/ @guan_jh
+/unittests/Parse/ArkTS*.cpp @phyloong
 /unittests/Sema/ @huohuixin
+/unittests/Sema/ArkTS*.cpp @phyloong
 /unittests/TestCompilerInstance/ @kkkkkkkbbbbbbb
 /unittests/Utils/ @wyq1213
 
-/utils/ @neilliuistaken 
+/utils/ @neilliuistaken
 build.py @neilliuistaken
 CMakeLists.txt @neilliuistaken
 LICENSE @xuanjz
