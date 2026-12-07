@@ -728,9 +728,11 @@ OwnedPtr<MemberAccess> ASTCloner::CloneMemberAccess(const MemberAccess& ma, cons
     expr->callOrPattern = ma.callOrPattern;
     expr->foundUpperBoundMap = ma.foundUpperBoundMap;
     expr->isExposedAccess = ma.isExposedAccess;
+    expr->leftAnglePos = ma.leftAnglePos;
     for (auto& it : ma.typeArguments) {
         expr->typeArguments.push_back(CloneType(it.get(), visitor));
     }
+    expr->rightAnglePos = ma.rightAnglePos;
     return expr;
 }
 
