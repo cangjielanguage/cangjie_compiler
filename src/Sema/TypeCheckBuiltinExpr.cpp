@@ -357,7 +357,7 @@ bool TypeChecker::TypeCheckerImpl::ChkArrayLit(ASTContext& ctx, ModalTy target, 
         }
     }
     if (matched) {
-        al.SetTy(targetTy);
+        return CheckLiteralMode(ctx, al, targetTy.With(target.Mode()));
     }
     return matched;
 }
@@ -388,7 +388,7 @@ ModalTy TypeChecker::TypeCheckerImpl::SynArrayLit(ASTContext& ctx, ArrayLit& al)
 
     auto joinRes = JoinAndMeet(typeManager, arrayElemTys, {}, &importManager, al.curFile).JoinAsVisibleTy();
     if (auto ty = std::get_if<ModalTy>(&joinRes)) {
-        al.SetTy({typeManager.GetStructTy(*arrayStruct, {ty->Ty()}), ty->Mode()});
+        InferLiteralMode(ctx, al, {typeManager.GetStructTy(*arrayStruct, {ty->Ty()}), ty->Mode()});
     } else {
         al.SetTy({TypeManager::GetInvalidTy()});
         auto errMsg = JoinAndMeet::CombineErrMsg(std::get<std::stack<std::string>>(joinRes));

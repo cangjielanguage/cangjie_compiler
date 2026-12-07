@@ -123,6 +123,7 @@ llvm::Value* DoSimpleCast(IRBuilder2& irBuilder, const CGValue& srcValue, const 
 
 llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destType)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     auto &srcRawVal = *srcValue.GetRawValue();
     auto &srcRawValType = *srcRawVal.getType();
     const CGType* destDerefType = CGType::GetOrCreate(cgMod, DeRef(destType.GetOriginal()));
@@ -135,7 +136,7 @@ llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destT
         auto srcDerefType = DeRef(srcValue.GetCGType()->GetOriginal());
         // 1. Allocate a stack memory for storing srcValue.
         auto temp = CallIntrinsicAllocaGeneric(
-            {CreateTypeInfo(*srcDerefType), GetLayoutSize_32(*srcDerefType)}, srcDerefType->IsLocalRegion());
+            {CreateTypeInfo(*srcDerefType), GetLayoutSize_32(*srcDerefType)}, srcDerefType->IsLocalRegion(chirBuilder));
         // 2. store srcValue to temp
         auto payloadPtr = GetPayloadFromObject(temp);
         const CGType* srcDerefCGType = CGType::GetOrCreate(cgMod, srcDerefType);
@@ -222,6 +223,7 @@ std::vector<llvm::Value*> IRBuilder2::FixFuncArgs(const CGFunctionType& calleeTy
 std::vector<llvm::Value*> IRBuilder2::TransformFuncArgs(const CGFunctionType& calleeType,
     const std::vector<CGValue*>& args, const CHIRCallExpr* applyWrapper, llvm::Value* thisTypeInfo)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     std::vector<llvm::Value*> argsVal;
 
     if (calleeType.HasSRet()) {
@@ -270,7 +272,7 @@ std::vector<llvm::Value*> IRBuilder2::TransformFuncArgs(const CGFunctionType& ca
         auto autoEnvVal = **(cgMod | autoEnvOfInitFunc);
         auto typeInfoPtrType = CGType::GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext());
         auto typeInfo = CreateBitCast(
-            GetTypeInfoFromObject(autoEnvVal, DeRef(*autoEnvOfInitFunc->GetType())->IsLocalRegion()),
+            GetTypeInfoFromObject(autoEnvVal, DeRef(*autoEnvOfInitFunc->GetType())->IsLocalRegion(chirBuilder)),
             typeInfoPtrType);
         (void)argsVal.emplace_back(typeInfo);
     }
@@ -280,6 +282,7 @@ std::vector<llvm::Value*> IRBuilder2::TransformFuncArgs(const CGFunctionType& ca
 namespace {
 llvm::Value* CreateSRetGeneric(IRBuilder2& irBuilder, const CGType& returnCGType, const CHIR::Type& retValType)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     llvm::Value* allocaForRetVal = irBuilder.CreateEntryAlloca(returnCGType);
     irBuilder.CreateStore(llvm::ConstantPointerNull::get(irBuilder.getInt8PtrTy(1U)), allocaForRetVal);
     auto [prepareForNonRefBB, endBB] = Vec2Tuple<2>(irBuilder.CreateAndInsertBasicBlocks({"prepNRSRet", "end"}));
@@ -287,7 +290,7 @@ llvm::Value* CreateSRetGeneric(IRBuilder2& irBuilder, const CGType& returnCGType
     irBuilder.CreateCondBr(irBuilder.CreateTypeInfoIsReferenceCall(retValType), endBB, prepareForNonRefBB);
     irBuilder.SetInsertPoint(prepareForNonRefBB);
     irBuilder.CreateStore(irBuilder.CallIntrinsicAllocaGeneric(
-        {ti, irBuilder.GetLayoutSize_32(retValType)}, retValType.IsLocalRegion()), allocaForRetVal);
+        {ti, irBuilder.GetLayoutSize_32(retValType)}, retValType.IsLocalRegion(chirBuilder)), allocaForRetVal);
     irBuilder.CreateBr(endBB);
     irBuilder.SetInsertPoint(endBB);
     return allocaForRetVal;
@@ -296,6 +299,7 @@ llvm::Value* CreateSRetGeneric(IRBuilder2& irBuilder, const CGType& returnCGType
 
 llvm::Value* IRBuilder2::CreateSRetForUnknownSize(const CHIR::Type& returnCHIRType, const CHIR::Type& retValType)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     const auto& returnCGType = *CGType::GetOrCreate(cgMod, &returnCHIRType);
 
     bool isBoxed = returnCHIRType.IsGeneric() && retValType.IsRef() && DeRef(retValType)->IsBox();
@@ -318,12 +322,12 @@ llvm::Value* IRBuilder2::CreateSRetForUnknownSize(const CHIR::Type& returnCHIRTy
         auto retValCGType = CGType::GetOrCreate(cgMod, &retValType);
         if (!retValCGType->IsReference()) {
             std::vector<llvm::Value*> parameters{CreateTypeInfo(retValType), GetLayoutSize_32(retValType)};
-            CreateStore(CallIntrinsicAllocaGeneric(parameters, retValType.IsLocalRegion()), allocaForRetVal);
+            CreateStore(CallIntrinsicAllocaGeneric(parameters, retValType.IsLocalRegion(chirBuilder)), allocaForRetVal);
         }
     } else if (returnCHIRType.IsStruct() || returnCHIRType.IsTuple() ||
         (returnCHIRType.IsEnum() && StaticCast<CGEnumType>(returnCGType).IsOptionLike())) {
         std::vector<llvm::Value*> parameters{CreateTypeInfo(retValType), GetLayoutSize_32(retValType)};
-        allocaForRetVal = CallIntrinsicAllocaGeneric(parameters, retValType.IsLocalRegion());
+        allocaForRetVal = CallIntrinsicAllocaGeneric(parameters, retValType.IsLocalRegion(chirBuilder));
     } else {
         CJC_ASSERT_WITH_MSG(false, "Unreachable");
     }
@@ -332,6 +336,7 @@ llvm::Value* IRBuilder2::CreateSRetForUnknownSize(const CHIR::Type& returnCHIRTy
 
 llvm::Value* IRBuilder2::CreateOuterTypeInfo(const CHIRCallExpr& callExprWrapper, llvm::Value* thisTypeInfo)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     auto outerCHIRType = callExprWrapper.GetOuterType(GetCGContext().GetCHIRBuilder());
     llvm::PointerType* typeInfoPtrType = CGType::GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext());
 
@@ -369,7 +374,7 @@ llvm::Value* IRBuilder2::CreateOuterTypeInfo(const CHIRCallExpr& callExprWrapper
     auto& invokeWrapper = StaticCast<const CHIRInvokeWrapper&>(callExprWrapper);
     if (DeRef(*invokeWrapper.GetObject()->GetType())->IsAutoEnv()) {
         auto thisParam = callExprWrapper.GetThisParam();
-        auto isLocalRegion = DeRef(*thisParam->GetType())->IsLocalRegion();
+        auto isLocalRegion = DeRef(*thisParam->GetType())->IsLocalRegion(chirBuilder);
         return GetTypeInfoFromObject(**(cgMod | thisParam), isLocalRegion);
     } else if (GetCGContext().GetCGPkgContext().NeedOuterTypeInfo(*outerCHIRClassType)) {
         auto backupBB = GetInsertBlock();
@@ -378,7 +383,7 @@ llvm::Value* IRBuilder2::CreateOuterTypeInfo(const CHIRCallExpr& callExprWrapper
             SetInsertPoint(prepForVirtualCallBB->getTerminator());
         }
         auto thisParam = callExprWrapper.GetThisParam();
-        auto isLocalRegion = DeRef(*thisParam->GetType())->IsLocalRegion();
+        auto isLocalRegion = DeRef(*thisParam->GetType())->IsLocalRegion(chirBuilder);
         auto typeInfo = GetTypeInfoFromObject(**(cgMod | thisParam), isLocalRegion);
         auto outerType = CallIntrinsicMethodOuterType(
             {typeInfo, CreateTypeInfo(outerCHIRType), getInt64(invokeWrapper.GetVirtualMethodOffset())});
@@ -395,6 +400,7 @@ llvm::Value* IRBuilder2::CreateOuterTypeInfo(const CHIRCallExpr& callExprWrapper
 llvm::Value* IRBuilder2::GetReturnValue(const CGFunctionType& calleeType, llvm::CallBase* callBaseInst,
     const std::vector<llvm::Value*>& argsVal)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     // Determine which value we should return:
     // - if this is an SRet call, the first one argument is the result.
     // - otherwise, the value of callBaseInst is the result.
@@ -427,8 +433,9 @@ llvm::Value* IRBuilder2::GetReturnValue(const CGFunctionType& calleeType, llvm::
             if (!rstCGType->GetSize() && !rstType->IsGeneric()) {
                 // Opt: if we can return `ret` without the copy?
                 auto ti = CreateTypeInfo(*rstType);
-                auto tmp = CallIntrinsicAllocaGeneric({ti, GetLayoutSize_32(*rstType)}, rstType->IsLocalRegion());
-                CallIntrinsicAssignGeneric({tmp, ret, ti}, rstType->IsLocalRegion());
+                auto tmp = CallIntrinsicAllocaGeneric(
+                    {ti, GetLayoutSize_32(*rstType)}, rstType->IsLocalRegion(chirBuilder));
+                CallIntrinsicAssignGeneric({tmp, ret, ti}, rstType->IsLocalRegion(chirBuilder));
                 ret = tmp;
             } else if (rstCGType->GetSize() && !rstCGType->IsReference()) {
                 auto elementType = rstCGType->GetLLVMType();
@@ -752,11 +759,13 @@ bool NeedsRuntimeRefnessDispatch(const StoreLowering& store)
 llvm::Value* AcquireBufferForNonRefValue(IRBuilder2& irBuilder, const StoreLowering& store,
     const CHIR::Type& destChirType, llvm::Value* destTypeInfo, llvm::Value* destAddr)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     if (store.cgDestAddr.IsSRetArg()) {
         return irBuilder.CreateLoad(store.cgDestAddr);
     }
     auto destTypeSize = irBuilder.GetLayoutSize_32(destChirType);
-    auto buffer = irBuilder.CallIntrinsicAllocaGeneric({destTypeInfo, destTypeSize}, destChirType.IsLocalRegion());
+    auto buffer = irBuilder.CallIntrinsicAllocaGeneric(
+        {destTypeInfo, destTypeSize}, destChirType.IsLocalRegion(chirBuilder));
     (void)irBuilder.CreateStore(buffer, destAddr);
     return buffer;
 }
@@ -765,6 +774,7 @@ llvm::Value* AcquireBufferForNonRefValue(IRBuilder2& irBuilder, const StoreLower
 // destination's type info. Leaves the insert point on the merge block.
 llvm::Instruction* EmitStoreDispatchedOnRefness(IRBuilder2& irBuilder, const StoreLowering& store)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     const CHIR::Type& destChirType = store.StoredChirTypeOr(*store.destDerefType);
     auto destTypeInfo = irBuilder.CreateTypeInfo(destChirType);
     auto [handleRefBB, handleNonRefBB, exitBB] = Vec2Tuple<3>(irBuilder.CreateAndInsertBasicBlocks(
@@ -779,7 +789,7 @@ llvm::Instruction* EmitStoreDispatchedOnRefness(IRBuilder2& irBuilder, const Sto
 
     irBuilder.SetInsertPoint(handleNonRefBB);
     auto buffer = AcquireBufferForNonRefValue(irBuilder, store, destChirType, destTypeInfo, destAddr);
-    irBuilder.CallIntrinsicAssignGeneric({buffer, store.val, destTypeInfo}, destChirType.IsLocalRegion());
+    irBuilder.CallIntrinsicAssignGeneric({buffer, store.val, destTypeInfo}, destChirType.IsLocalRegion(chirBuilder));
     irBuilder.CreateBr(exitBB);
 
     irBuilder.SetInsertPoint(exitBB);
@@ -802,6 +812,7 @@ bool IsRefValueStoredIntoOpaqueDest(const StoreLowering& store)
 
 llvm::Instruction* EmitRefValueStoreIntoOpaqueDest(IRBuilder2& irBuilder, const StoreLowering& store)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     const CGType* valType = store.valType;
     if (valType->GetPointerElementType()->GetSize()) {
         auto payloadPtr = irBuilder.GetPayloadFromObject(store.destAddr);
@@ -816,7 +827,8 @@ llvm::Instruction* EmitRefValueStoreIntoOpaqueDest(IRBuilder2& irBuilder, const 
     auto storedTypeInfo = irBuilder.CreateTypeInfo(store.StoredChirTypeOr(*valType));
     return irBuilder.CallIntrinsicAssignGeneric(
         {store.destAddr, store.val, storedTypeInfo},
-        store.boxType != nullptr ? store.boxType->IsLocalRegion() : store.destDerefType->GetOriginal().IsLocalRegion());
+        store.boxType != nullptr ? store.boxType->IsLocalRegion(chirBuilder)
+                                 : store.destDerefType->GetOriginal().IsLocalRegion(chirBuilder));
 }
 
 // Emits both a reference barrier and a generic value copy for a field whose layout is only
@@ -1013,6 +1025,7 @@ bool IsLoadExprForAllocatedGenericRef(const CHIR::Expression& chirExpr)
 
 llvm::Value* IRBuilder2::CreateLoad(llvm::Type* elementType, llvm::Value* addr, const llvm::Twine& name)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     // For CJNative backend, the structure type is coerced passed by reference,
     // no real load operation happens. To simplify this process, we prefer to do
     // a lazy loading instead of an instant loading. So return the value directly.
@@ -1088,7 +1101,8 @@ llvm::Value* IRBuilder2::CreateLoad(llvm::Type* elementType, llvm::Value* addr, 
             // gcread.generic while T is value type:
             SetInsertPoint(handleNonRefBB);
             auto tiSize = GetLayoutSize_32(*t);
-            auto valueVal = CallIntrinsicAllocaGeneric({ti, tiSize}, elemCHIRType->IsLocalRegion());
+            auto valueVal = CallIntrinsicAllocaGeneric({ti, tiSize},
+                elemCHIRType->IsLocalRegion(chirBuilder));
             if (auto base = GetCGContext().GetBasePtrOf(addr)) {
                 CallGCReadGeneric({valueVal, base, addr, tiSize});
             } else if (addr->getType() == getInt8PtrTy()) {
@@ -1097,7 +1111,8 @@ llvm::Value* IRBuilder2::CreateLoad(llvm::Type* elementType, llvm::Value* addr, 
                 auto i8PtrTy = getInt8PtrTy(1U);
                 CJC_ASSERT(addr->getType() == i8PtrTy->getPointerTo());
                 CallIntrinsicAssignGeneric(
-                    {valueVal, LLVMIRBuilder2::CreateLoad(i8PtrTy, addr), ti}, elemCHIRType->IsLocalRegion());
+                    {valueVal, LLVMIRBuilder2::CreateLoad(i8PtrTy, addr), ti},
+                    elemCHIRType->IsLocalRegion(chirBuilder));
             }
             CreateBr(exitBB);
             SetInsertPoint(exitBB);
@@ -1108,7 +1123,8 @@ llvm::Value* IRBuilder2::CreateLoad(llvm::Type* elementType, llvm::Value* addr, 
         } else if (!CGType::GetOrCreate(cgMod, elemCHIRType)->GetSize()) {
             auto tiOfElement = CreateTypeInfo(elemCHIRType);
             auto tiSize = GetSizeFromTypeInfo(tiOfElement);
-            auto valueVal = CallIntrinsicAllocaGeneric({tiOfElement, tiSize}, elemCHIRType->IsLocalRegion());
+            auto valueVal = CallIntrinsicAllocaGeneric({tiOfElement, tiSize},
+                elemCHIRType->IsLocalRegion(chirBuilder));
             if (auto base = GetCGContext().GetBasePtrOf(addr)) {
                 CallGCReadGeneric({valueVal, base, addr, tiSize});
             } else if (addr->getType() == getInt8PtrTy()) {
@@ -1117,7 +1133,8 @@ llvm::Value* IRBuilder2::CreateLoad(llvm::Type* elementType, llvm::Value* addr, 
                 auto i8PtrTy = getInt8PtrTy(1U);
                 CJC_ASSERT(addr->getType() == i8PtrTy->getPointerTo());
                 CallIntrinsicAssignGeneric(
-                    {valueVal, LLVMIRBuilder2::CreateLoad(i8PtrTy, addr), tiOfElement}, elemCHIRType->IsLocalRegion());
+                    {valueVal, LLVMIRBuilder2::CreateLoad(i8PtrTy, addr), tiOfElement},
+                    elemCHIRType->IsLocalRegion(chirBuilder));
             }
             return valueVal;
         }
@@ -1174,6 +1191,7 @@ llvm::CallInst* IRBuilder2::CreateCJMemSetStructWith0(llvm::AllocaInst* addr)
 
 llvm::Value* IRBuilder2::CreateNullValue(const CHIR::Type& ty)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     CGType* cgType = CGType::GetOrCreate(cgMod, &ty);
     // There are some conventions for creating null value of a type:
     // -----------------------------------------------------------------------------------------
@@ -1192,7 +1210,7 @@ llvm::Value* IRBuilder2::CreateNullValue(const CHIR::Type& ty)
     if (!cgType->GetSize()) {
         auto typeInfoOfSrc = CreateTypeInfo(ty);
         std::vector<llvm::Value*> parameters{typeInfoOfSrc, GetLayoutSize_32(ty)};
-        return CallIntrinsicAllocaGeneric(parameters, ty.IsLocalRegion());
+        return CallIntrinsicAllocaGeneric(parameters, ty.IsLocalRegion(chirBuilder));
     } else if (type == CGType::GetUnitCGType(cgMod)->GetLLVMType()) {
         return cgMod.GenerateUnitTypeValue();
     } else if (type->isStructTy()) {
@@ -1398,6 +1416,7 @@ llvm::Value* IRBuilder2::CallArrayIntrinsicAllocWithConstantContent(llvm::Value*
 
 llvm::Value* IRBuilder2::AllocateArray(const CHIR::RawArrayType& rawArrayType, llvm::Value* length)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     auto& llvmCtx = GetLLVMContext();
     auto rawArrayTI = CreateBitCast(CreateTypeInfo(rawArrayType), llvm::Type::getInt8PtrTy(llvmCtx, 0));
     auto int64Type = llvm::Type::getInt64Ty(llvmCtx);
@@ -1406,7 +1425,7 @@ llvm::Value* IRBuilder2::AllocateArray(const CHIR::RawArrayType& rawArrayType, l
     }
     auto elementSize = GetSize_64(*rawArrayType.GetElementType());
     bool isArrayElementGeneric = CGType::GetOrCreate(cgMod, rawArrayType.GetElementType())->IsDynamicGI();
-    auto isLocal = rawArrayType.IsLocalRegion();
+    auto isLocal = rawArrayType.IsLocalRegion(chirBuilder);
     auto allocFunc =
         isArrayElementGeneric ? GetArrayGenericElemMalloc(isLocal) : GetArrayNonGenericElemMalloc(isLocal);
     std::vector<llvm::Value*> args = {rawArrayTI, length};
@@ -1438,6 +1457,7 @@ llvm::Function* IRBuilder2::GetArrayGenericElemMalloc(bool isLocal) const
 
 llvm::Value* IRBuilder2::CallArrayIntrinsicInitWithContent(const CHIR::RawArrayLiteralInit& arrayLiteralInit)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     auto arrTy = arrayLiteralInit.GetRawArray()->GetType()->GetTypeArgs()[0];
     CJC_ASSERT(arrTy->GetTypeKind() == CHIR::Type::TYPE_RAWARRAY);
     auto value = cgMod.GetMappedValue(arrayLiteralInit.GetRawArray());
@@ -1457,7 +1477,7 @@ llvm::Value* IRBuilder2::CallArrayIntrinsicInitWithContent(const CHIR::RawArrayL
     auto elemType = CGType::GetOrCreate(cgMod, rawArrTy->GetElementType());
     // Element stores into a local-region array must keep the local-aware barrier for the
     // reference slots of aggregate elements, same rule as the ref-element branch below.
-    auto elemWriteKind = rawArrTy->IsLocalRegion() ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
+    auto elemWriteKind = rawArrTy->IsLocalRegion(chirBuilder) ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
     for (size_t i = 0; i < elements.size(); ++i) {
         auto element = cgMod.GetMappedValue(elements[i]);
         CJC_ASSERT(element);
@@ -1677,6 +1697,7 @@ void InitByteArrayData(
 void InitArrayDataUG(IRBuilder2& irBuilder, llvm::Value* arrPtr, llvm::Value* arrayLen, llvm::Value* value,
     llvm::Type* arrayType, const CHIR::RawArrayType& arrTy)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     // Prepare basic blocks.
     auto [startBB, bodyBB, endBB] = Vec2Tuple<3>(irBuilder.CreateAndInsertBasicBlocks(
         {GenNameForBB("arr.init.start"), GenNameForBB("arr.init.body"), GenNameForBB("arr.init.end")}));
@@ -1706,7 +1727,7 @@ void InitArrayDataUG(IRBuilder2& irBuilder, llvm::Value* arrPtr, llvm::Value* ar
         fieldAddr = irBuilder.CreateBitCast(fieldAddr, fieldCGType->GetLLVMType()->getPointerTo(1U));
     }
     irBuilder.GetCGContext().SetBasePtr(fieldAddr, arrPtr);
-    auto writeKind = arrTy.IsLocalRegion() ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
+    auto writeKind = arrTy.IsLocalRegion(chirBuilder) ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
     irBuilder.CreateStore(CGValue(value, fieldCGType), CGValue(fieldAddr, fieldAddrCGType), nullptr, writeKind);
     // Generate increment and compare size.
     auto incremented = irBuilder.CreateAdd(index, irBuilder.getInt64(1));
@@ -1780,6 +1801,7 @@ void InitArrayData(
 void IRBuilder2::CallArrayInit(
     llvm::Value* arrPtr, llvm::Value* arrayLen, llvm::Value* elemValue, const CHIR::RawArrayType& arrTy)
 {
+    auto& chirBuilder = GetCGContext().GetCHIRBuilder();
     // The memory of the array has been cleared when the memory of the array is
     // allocated at runtime. Therefore, when all elements of the array are null
     // values, unnecessary zero initialization instructions do not need to be
@@ -1824,7 +1846,7 @@ void IRBuilder2::CallArrayInit(
         return;
     }
     InitArrayData(*this, arrPtr, arrayLen, elemValue, arrayType,
-        arrTy.IsLocalRegion() ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE);
+        arrTy.IsLocalRegion(chirBuilder) ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE);
     (void)CreateBr(optBB);
 
     // generate optBB
@@ -1921,10 +1943,11 @@ namespace {
 llvm::Value* GetOptionLikeNonRefAssociatedValue(IRBuilder2& irBuilder, const CHIR::Type& enumType,
     const CHIR::Type& associatedValueType, llvm::Value* enumValueWithTI)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     auto associatedValueTypeTI = irBuilder.CreateTypeInfo(associatedValueType);
     auto sizeOfAssociatedValueType = irBuilder.GetLayoutSize_32(associatedValueType);
     auto nonRefResult = irBuilder.CallIntrinsicAllocaGeneric(
-        {associatedValueTypeTI, sizeOfAssociatedValueType}, associatedValueType.IsLocalRegion());
+        {associatedValueTypeTI, sizeOfAssociatedValueType}, associatedValueType.IsLocalRegion(chirBuilder));
 
     auto ti = irBuilder.CreateTypeInfo(enumType);
     // `1` means the second field, `8` means skipping TypeInfo* additionally.

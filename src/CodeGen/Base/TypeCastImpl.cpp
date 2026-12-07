@@ -484,6 +484,7 @@ namespace CodeGen {
 llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrcValue,
     const CHIR::Type& srcTy, const CHIR::Type& targetTy)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     auto& cgMod = irBuilder.GetCGModule();
     auto srcValue = *cgSrcValue;
     auto targetCGType = CGType::GetOrCreate(cgMod, &targetTy);
@@ -516,7 +517,7 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
             // 1. Allocate memory for boxing srcValue.
             auto typeInfoOfSrc = irBuilder.CreateTypeInfo(srcTy);
             llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric(
-                {typeInfoOfSrc, irBuilder.GetLayoutSize_32(srcTy)}, targetTy.IsLocalRegion());
+                {typeInfoOfSrc, irBuilder.GetLayoutSize_32(srcTy)}, targetTy.IsLocalRegion(chirBuilder));
             // 2. store srcValue to temp
             auto payloadPtr = irBuilder.GetPayloadFromObject(temp);
             auto addr = irBuilder.CreateBitCast(payloadPtr, srcCGType->GetLLVMType()->getPointerTo(1));
@@ -555,7 +556,7 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
     } else if (IsStructRef(srcTy) && IsDynamicClassRef(targetTy)) { // struct& -> class<T1>&
         auto ti = irBuilder.CreateTypeInfo(srcTy);
         auto size = irBuilder.GetLayoutSize_32(srcTy);
-        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion());
+        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion(chirBuilder));
         irBuilder.CallGCWriteGenericPayload({temp, srcValue, size});
         return temp;
     } else if (IsDynamicClassRef(srcTy) && IsStructRef(targetTy)) { // class<T1>& -> struct&
@@ -569,7 +570,7 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
         IsDynamicStruct(targetTy)) { // struct<Int64> -> struct<T1>
         auto ti = irBuilder.CreateTypeInfo(srcTy);
         auto size = irBuilder.GetLayoutSize_32(srcTy);
-        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion());
+        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion(chirBuilder));
         irBuilder.CallGCWriteGenericPayload({temp, srcValue, size});
         return temp;
     } else if (IsDynamicStruct(srcTy) &&
@@ -588,7 +589,7 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
         IsDynamicStruct(targetTy)) { // struct<Int64> -> struct<T1>
         auto ti = irBuilder.CreateTypeInfo(srcTy);
         auto size = irBuilder.GetLayoutSize_32(srcTy);
-        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion());
+        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion(chirBuilder));
         irBuilder.CallGCWriteGenericPayload({temp, srcValue, size});
         return temp;
     } else if (IsDynamicClass(srcTy) && IsStaticClass(targetTy)) { // class<T1> -> class<Int64>: do nothing

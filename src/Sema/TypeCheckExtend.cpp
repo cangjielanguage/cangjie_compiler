@@ -172,9 +172,7 @@ void TypeChecker::TypeCheckerImpl::CheckExtendInterfaces(
                 diag.DiagnoseRefactor(
                     DiagKindRefactor::sema_interface_is_not_extendable, *interface, interfaceTy->decl->identifier);
             } else if (name == COPY_NAME) {
-                if (auto sd = DynamicCast<StructDecl>(Ty::GetDeclPtrOfTy(ty))) {
-                    sd->SetIsCopyType();
-                } else {
+                if (!Is<StructTy>(ty.Ty())) {
                     diag.DiagnoseRefactor(DiagKindRefactor::sema_illegal_copy_type_usage, *interface);
                 }
             }

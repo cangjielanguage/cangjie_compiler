@@ -16,6 +16,8 @@ using namespace TypeCheckUtil;
 
 bool TypeChecker::TypeCheckerImpl::CheckRangeElements(ASTContext& ctx, ModalTy elemTy, const RangeExpr& re)
 {
+    // Range only has @~local constructor.
+    elemTy = elemTy.With({});
     bool isWellTyped = !re.startExpr || Check(ctx, elemTy, re.startExpr.get());
     isWellTyped = (!re.stopExpr || Check(ctx, elemTy, re.stopExpr.get())) && isWellTyped;
     // When target type of rangeExpr is not given, the elemTy is type of start or stop.

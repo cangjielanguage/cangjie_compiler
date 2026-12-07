@@ -1135,7 +1135,7 @@ LocalVar* ClosureConversion::CreateBoxClassObj(const LocalVar& env, const ClassD
     // SetMemRegion, which opens no region for a modal but `Copyable` capture (`Int64 @local?`).
     auto& loc = env.GetExpr()->GetDebugLocation();
     auto capturedTy = env.GetType()->StripAllRefs();
-    auto boxModal = capturedTy->IsLocalRegion() ? capturedTy->GetModalInfo() : ModalInfo{};
+    auto boxModal = capturedTy->IsLocalRegion(builder) ? capturedTy->GetModalInfo() : ModalInfo{};
     auto classTy = builder.WithModal(classDef.GetType(), boxModal);
     auto retTy = builder.GetType<RefType>(classTy);
     auto obj = builder.CreateExpression<Allocate>(loc, retTy, classTy, env.GetExpr()->GetParentBlock());

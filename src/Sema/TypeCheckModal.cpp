@@ -4,6 +4,7 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include "Diags.h"
 #include "JoinAndMeet.h"
 #include "ScopeManager.h"
 #include "TypeCheckUtil.h"
@@ -340,6 +341,10 @@ struct ModalTypeChecker {
             }
             return false;
         }
+        if (auto be = DynamicCast<BinaryExpr>(&expr); be && be->op == TokenKind::COALESCING) {
+            return (be->leftExpr && IsExternalLocal(ctx, *be->leftExpr)) ||
+                (be->rightExpr && IsExternalLocal(ctx, *be->rightExpr));
+        }
         // this includes prop calls, which are desugared
         if (Is<CallExpr>(&expr)) {
             return false;
@@ -396,7 +401,7 @@ struct ModalTypeChecker {
         return false;
     }
 
-    /// True if a result branch of the if/match/try may hold a non copy external @local! value.
+    /// True if a result source of a multi-result expression may hold a non copy external @local! value.
     /// Inside an exclave all local! values are internal, so there is no external branch.
     bool HasExternalLocalBranch(const ASTContext& ctx, const Expr& expr)
     {
@@ -451,6 +456,9 @@ struct ModalTypeChecker {
                     return true;
                 }
             }
+        }
+        if (auto be = DynamicCast<BinaryExpr>(&expr); be && be->op == TokenKind::COALESCING) {
+            return mayBeExternal(be->leftExpr) || mayBeExternal(be->rightExpr);
         }
         return false;
     }
@@ -528,7 +536,7 @@ private:
             if (func->funcBody && !func->funcBody->paramLists.empty()) {
                 for (auto& fp : func->funcBody->paramLists[0]->params) {
                     if (fp && fp->assignment) {
-                        CheckDefaultValueRefersToNonCopyLocalParam(ctx, *func, *fp->assignment);
+                        CheckDefaultValueRefersToNonCopyLocalParam(ctx, *fp->assignment);
                     }
                 }
             }
@@ -741,11 +749,9 @@ private:
         WalkSubtree(ctx, te.finallyLambda.get());
     }
 
-    // returned value must be either
-    // inside exclave, or
-    // is @~local, or
-    // is external @local! or @local?, or
-    // is @local! or @local? copy type, and the return type of the function is not an interface type
+    // returned value must be strict subtype of return type, and either be inside exclave, or 1) have @~local
+    // 2) is external @local!/@local? 3) have copy type.
+    // To deal with auto Some box, the returned expr is elevated to Some box before such type check.
     void CheckReturnModalType(const ASTContext& ctx, Node& func)
     {
         auto body = TypeCheckUtil::GetFuncBody(func);
@@ -754,37 +760,18 @@ private:
         }
         auto r = CollectReturnedExpr(*body);
         auto retTy = StaticCast<FuncTy>(func.DataTy())->retTy;
-        auto boxedTy = retTy.Ty();
-        while (boxedTy->IsCoreOptionType()) {
-            boxedTy = boxedTy->TyArg(0);
-        }
         for (auto& e : r) {
-            // Modal return restrictions never apply inside an exclave.
             if (IsInExclaveExpr(ctx, *e)) {
                 continue;
             }
             auto eTy = e->GetTy();
-            if (!eTy.IsCorrect() || eTy->IsNothing()) {
+            // when boxed to Some, the expr is no longer copy type
+            auto noSomeBox = type.IsSubtype(e->GetTy(), retTy, true, false);
+            if (!eTy.IsCorrect() || eTy->IsNothing() || type.IsCopyType(eTy.Ty()) ||
+                eTy.IsDataType() || (eTy.IsLocalType() && IsExternalLocal(ctx, *e) && noSomeBox)) {
                 continue;
             }
-            // Boxing to a local interface allocates in the current region, including Option autowrapping.
-            // Such a return must be in an exclave so that the box is allocated in the caller's region.
-            if (type.IsCopyType(eTy.Ty()) && retTy.IsLocalType() && Is<InterfaceTy>(boxedTy)) {
-                DiagBadInternalLocalReturn(*e);
-                continue;
-            }
-            // per spec we should check e->ty is non local copy type, but we check retTy because there can be Some box,
-            // and it is boxed after Sema.
-            if ((eTy.IsDataType() && retTy.Mode().local == Mode::HALF) || retTy.IsDataType()) {
-                continue;
-            }
-            // The return slot is external, so the value must be external as well. A non copy value
-            // of @local? may hold an internal value, so it only fits a @local? return slot.
-            if ((eTy.Mode().local == Mode::HALF && retTy.Mode().local != Mode::HALF &&
-                !type.IsCopyType(eTy.Ty())) ||
-                (!IsExternalLocal(ctx, *e) && !(type.IsCopyType(retTy.Ty()) && !Is<InterfaceTy>(retTy.Ty())))) {
-                DiagBadInternalLocalReturn(*e);
-            }
+            DiagInternalLocalReturn(*e, retTy.Mode());
         }
     }
 
@@ -826,17 +813,17 @@ private:
 
     /// Default-value exprs cannot capture a `@local!` variable of non copy type: other params,
     /// in-scope locals, or implicit-`this` members when `this` is `@local!` non copy type.
-    void CheckDefaultValueRefersToNonCopyLocalParam(
-        const ASTContext& ctx, const FuncDecl& ownerFunc, Node& assignment)
+    void CheckDefaultValueRefersToNonCopyLocalParam(const ASTContext& ctx, Node& assignment)
     {
-        if (!ownerFunc.funcBody || ownerFunc.funcBody->paramLists.empty()) {
-            return;
-        }
-        auto& ownerParams = ownerFunc.funcBody->paramLists[0]->params;
-        Walker walker(&assignment, [this, &ctx, &ownerFunc, &ownerParams](Ptr<Node> node) -> VisitAction {
+        std::unordered_set<Ptr<FuncParam>> localParams;
+        std::function<VisitAction(Ptr<Node>)> visit = [this, &ctx, &localParams, &visit](Ptr<Node> node) {
             if (auto expr = DynamicCast<Expr>(node); expr && expr->desugarExpr) {
-                CheckDefaultValueRefersToNonCopyLocalParam(ctx, ownerFunc, *expr->desugarExpr);
+                Walker(expr->desugarExpr.get(), visit).Walk();
                 return VisitAction::SKIP_CHILDREN;
+            }
+            // Parameters declared within the default value are not captures.
+            if (auto param = DynamicCast<FuncParam>(node)) {
+                localParams.insert(param);
             }
             auto ref = DynamicCast<RefExpr>(node);
             if (!ref) {
@@ -851,9 +838,7 @@ private:
             // FuncParam ref: flag if it is `@local!` non copy type.
             if (auto param = DynamicCast<FuncParam>(ref->GetTarget())) {
                 auto paramTy = param->GetTy();
-                auto isOwnerParam = std::any_of(ownerParams.begin(), ownerParams.end(),
-                    [param](const auto& p) { return p.get() == param; });
-                if (isOwnerParam && IsNonCopyLocalTy(paramTy) && paramTy.Mode().local == Mode::FULL) {
+                if (localParams.count(param) == 0 && IsNonCopyLocalTy(paramTy) && paramTy.Mode().local == Mode::FULL) {
                     DiagBadCaptureInDefaultParam(*ref, std::string{param->identifier.Val()});
                 }
                 return VisitAction::WALK_CHILDREN;
@@ -876,8 +861,8 @@ private:
                 return VisitAction::WALK_CHILDREN;
             }
             return VisitAction::WALK_CHILDREN;
-        });
-        walker.Walk();
+        };
+        Walker(&assignment, visit).Walk();
     }
 
     /// True if the enclosing function (looked up from `ref`) is a non-static member function whose
@@ -1167,14 +1152,20 @@ private:
         return false;
     }
 
-    // Check bad member assignment
+    bool CanAssignFullLocal(DataTy target, DataTy source, bool targetExternal, bool sourceExternal) const
+    {
+        // A value that needs interface boxing creates a new object in the current region.
+        return targetExternal == sourceExternal &&
+            (!targetExternal || !target->IsInterface() || source->IsClassLike());
+    }
+
     void CheckAssignExprRef(
         const ASTContext& ctx, const AssignExpr& assign, const Expr* left, Mode lLocal, Mode rLocal)
     {
         // When llocal is @~local, rlocal must be @~local
         if (lLocal == Mode::NOT) {
             if (rLocal != Mode::NOT) {
-                DiagBadAssignment(assign, {}, assign.rightExpr->GetTy());
+                DiagBadAssignment(assign, {left->DataTy(), lLocal}, assign.rightExpr->GetTy());
             }
             return;
         }
@@ -1185,7 +1176,12 @@ private:
             if (!target || !target->IsMemberDecl()) {
                 // Whole var assignment: a captured non copy @local? variable only accepts ~local values.
                 if (rLocal != Mode::NOT && IsCapture(ctx, *left) && !type.IsCopyType(left->DataTy())) {
-                    DiagBadAssignment(assign, {rLocal}, left->GetTy());
+                    auto& right = *assign.rightExpr;
+                    if (rLocal == Mode::FULL) {
+                        DiagBadAssignment(assign, left->GetTy(), right.GetTy(), true, IsExternalLocal(ctx, right));
+                    } else {
+                        DiagBadAssignment(assign, left->GetTy(), right.GetTy());
+                    }
                 }
                 return;
             }
@@ -1199,17 +1195,19 @@ private:
             if (lLocal != Mode::FULL && rLocal == Mode::NOT) {
                 return;
             }
-            DiagBadAssignment(assign, {lLocal}, assign.rightExpr->GetTy());
+            DiagBadAssignment(assign, {left->DataTy(), lLocal}, assign.rightExpr->GetTy());
             return;
         }
         // @local!: external and internal values cannot be assigned to each other.
         auto& right = *assign.rightExpr;
         auto lext = IsExternalLocal(ctx, *left);
         auto rext = IsExternalLocal(ctx, right);
-        if (rLocal == Mode::FULL && lext != rext) {
-            DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
-        } else if (rLocal != Mode::FULL) {
-            DiagBadAssignment(assign, {lLocal}, right.GetTy());
+        if (rLocal == Mode::FULL) {
+            if (!CanAssignFullLocal(left->DataTy(), right.DataTy(), lext, rext)) {
+                DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
+            }
+        } else {
+            DiagBadAssignment(assign, {left->DataTy(), lLocal}, right.GetTy());
         }
     }
 
@@ -1220,7 +1218,7 @@ private:
         // When llocal is @~local, rlocal must be @~local
         if (lLocal == Mode::NOT) {
             if (rLocal != Mode::NOT) {
-                DiagBadAssignment(assign, {}, assign.rightExpr->GetTy());
+                DiagBadAssignment(assign, {left->DataTy(), lLocal}, assign.rightExpr->GetTy());
             }
             return;
         }
@@ -1232,20 +1230,21 @@ private:
             DiagBadAssigmentToLocalHalf(assign);
             return;
         }
-        // @local!: external and internal values cannot be assigned to each other.
+        // A Copyable value can be copied and boxed in the current local region.
         auto& right = *assign.rightExpr;
         auto lext = IsExternalLocal(ctx, *left);
+        if (!lext && type.IsCopyType(right.DataTy())) {
+            return;
+        }
+        // @local!: external and internal values cannot otherwise be assigned to each other.
         auto rext = IsExternalLocal(ctx, right);
-        if (rLocal == Mode::FULL && lext != rext) {
+        if (rLocal == Mode::FULL && !CanAssignFullLocal(left->DataTy(), right.DataTy(), lext, rext)) {
             DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
         } else if (rLocal != Mode::FULL) {
-            DiagBadAssignment(assign, {lLocal}, right.GetTy());
+            DiagBadAssignment(assign, {left->DataTy(), lLocal}, right.GetTy());
         }
     }
 
-    /// VArray `arr[n] = e`: if T is copy, @local! / @local? assign both allowed; if T is non-copy,
-    /// @local? always illegal, @local! only if arr and e are on the same side (e <: T checked by
-    /// ordinary assignment typing).
     void CheckAssignExprSub(
         const ASTContext& ctx, const AssignExpr& assign, const Expr* left, Mode lLocal, Mode rLocal)
     {
@@ -1262,7 +1261,7 @@ private:
         }
         if (lLocal == Mode::NOT) {
             if (rLocal != Mode::NOT) {
-                DiagBadAssignment(assign, {}, assign.rightExpr->GetTy());
+                DiagBadAssignment(assign, {left->DataTy(), lLocal}, assign.rightExpr->GetTy());
             }
             return;
         }
@@ -1270,68 +1269,70 @@ private:
         auto& right = *assign.rightExpr;
         auto lext = IsExternalLocal(ctx, *left);
         auto rext = IsExternalLocal(ctx, right);
-        if (rLocal == Mode::FULL && lext != rext) {
+        if (rLocal == Mode::FULL && !CanAssignFullLocal(left->DataTy(), right.DataTy(), lext, rext)) {
             DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
         } else if (rLocal != Mode::FULL) {
-            DiagBadAssignment(assign, {lLocal}, right.GetTy());
+            DiagBadAssignment(assign, {left->DataTy(), lLocal}, right.GetTy());
         }
     }
 
-    /// A @local! array/tuple literal is allocated in the current region, so its elements must be internal.
-    void CheckLiteralElements(const ASTContext& ctx, const Node& position, const Expr& expr, ModalTy targetTy)
+public:
+    /// Check whether a local! array or tuple literal contains an external element that cannot be copied.
+    bool HasExternalLiteralElement(const ASTContext& ctx, const Expr& expr, ModalTy targetTy)
     {
         if (auto paren = DynamicCast<ParenExpr>(&expr)) {
-            if (paren->expr) {
-                CheckLiteralElements(ctx, position, *paren->expr, targetTy);
-            }
-            return;
+            return paren->expr && HasExternalLiteralElement(ctx, *paren->expr, targetTy);
         }
         if (expr.TyMode().local != Mode::FULL) {
-            return;
+            return false;
         }
         // The literal may be wrapped into an Option of the target type.
         auto target = targetTy.Ty();
         while (target && target->IsCoreOptionType()) {
             target = target->TyArg(0);
         }
-        auto checkElements = [this, &expr, &ctx, &position](
-            const std::vector<OwnedPtr<Expr>>& elements, Ptr<Ty> elementTy) {
-            for (auto& element : elements) {
-                if (!element->GetTy().IsCorrect() || (elementTy && type.IsCopyType(elementTy))) {
-                    continue;
-                }
-                if (IsExternalLocal(ctx, *element)) {
-                    DiagBadAssignment(position, expr.GetTy(), expr.GetTy(), false, true);
-                    return;
-                }
-            }
-        };
-        if (auto al = DynamicCast<ArrayLit>(&expr)) {
-            Ptr<Ty> elementTy = nullptr;
-            if (auto arrayTy = DynamicCast<StructTy>(target); arrayTy && arrayTy->IsStructArray() &&
-                !arrayTy->typeArgs.empty()) {
-                elementTy = arrayTy->TyArg(0);
-            } else if (auto varrayTy = DynamicCast<VArrayTy>(target); varrayTy && !varrayTy->typeArgs.empty()) {
-                elementTy = varrayTy->TyArg(0);
-            }
-            checkElements(al->children, elementTy);
-        } else if (auto tl = DynamicCast<TupleLit>(&expr)) {
-            // The target is not a tuple when the literal is boxed to Any.
-            auto tupleTy = DynamicCast<TupleTy>(target);
-            if (tupleTy && tupleTy->typeArgs.size() != tl->children.size()) {
-                return;
-            }
-            for (size_t i = 0; i < tl->children.size(); ++i) {
-                if (!tl->children[i]->GetTy().IsCorrect() ||
-                    (tupleTy && type.IsCopyType(tupleTy->typeArgs[i].Ty()))) {
-                    continue;
-                }
-                if (IsExternalLocal(ctx, *tl->children[i])) {
-                    DiagBadAssignment(position, expr.GetTy(), expr.GetTy(), false, true);
-                    return;
-                }
+        if (auto array = DynamicCast<ArrayLit>(&expr)) {
+            return HasExternalArrayElement(ctx, *array, target);
+        }
+        if (auto tuple = DynamicCast<TupleLit>(&expr)) {
+            return HasExternalTupleElement(ctx, *tuple, target);
+        }
+        return false;
+    }
+
+private:
+    bool HasExternalArrayElement(const ASTContext& ctx, const ArrayLit& array, DataTy target)
+    {
+        DataTy elementTy = nullptr;
+        if (auto arrayTy = DynamicCast<StructTy>(target); arrayTy && arrayTy->IsStructArray() &&
+            !arrayTy->typeArgs.empty()) {
+            elementTy = arrayTy->TyArg(0);
+        } else if (auto varrayTy = DynamicCast<VArrayTy>(target); varrayTy && !varrayTy->typeArgs.empty()) {
+            elementTy = varrayTy->TyArg(0);
+        }
+        if (elementTy && type.IsCopyType(elementTy)) {
+            return false;
+        }
+        return std::any_of(array.children.begin(), array.children.end(), [this, &ctx](const auto& element) {
+            return element->GetTy().IsCorrect() && IsExternalLocal(ctx, *element);
+        });
+    }
+
+    bool HasExternalTupleElement(const ASTContext& ctx, const TupleLit& tuple, DataTy target)
+    {
+        // A literal boxed to Any has no target component types.
+        auto tupleTy = DynamicCast<TupleTy>(target);
+        if (tupleTy && tupleTy->typeArgs.size() != tuple.children.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < tuple.children.size(); ++i) {
+            const auto& element = *tuple.children[i];
+            if (element.GetTy().IsCorrect() && !(tupleTy && type.IsCopyType(tupleTy->TyArg(i))) &&
+                IsExternalLocal(ctx, element)) {
+                return true;
             }
         }
+        return false;
     }
 
     void CheckAssignExpr(const ASTContext& ctx, const AssignExpr& assign)
@@ -1353,8 +1354,8 @@ private:
         if (lLocal == Mode::NOT && type.IsCopyType(right->DataTy())) {
             rLocal = Mode::NOT;
         }
-        if (lLocal == Mode::FULL) {
-            CheckLiteralElements(ctx, assign, *right, left->GetTy());
+        if (lLocal == Mode::FULL && HasExternalLiteralElement(ctx, *right, left->GetTy())) {
+            DiagBadAssignment(assign, right->GetTy(), right->GetTy(), false, true);
         }
         if (Is<RefExpr>(left)) {
             CheckAssignExprRef(ctx, assign, left, lLocal, rLocal);
@@ -1383,17 +1384,17 @@ private:
         return defSite->node != useSite->node;
     }
 
-    DiagnosticBuilder DiagBadAssignment(const Node& position, const ModalInfo& lModal, ModalTy rTy)
+    DiagnosticBuilder DiagBadAssignment(const Node& position, ModalTy lTy, ModalTy rTy)
     {
-        std::string arg1 = lModal.local != Mode::NOT ? " " + lModal.LocalString() : "";
-        std::string arg2 = rTy.String();
+        std::string arg1 = " " + rTy.Mode().LocalString();
+        std::string arg2 = lTy.String();
         return d.DiagnoseRefactor(DiagKindRefactor::sema_bad_local_assignment, position, arg1, arg2);
     }
 
     DiagnosticBuilder DiagBadAssignment(
         const Node& position, ModalTy lTy, ModalTy rTy, bool lExternal, bool rExternal)
     {
-        // Template is "cannot assign%s to expression of '%s' type":
+        // Template is "cannot assign%s expression to expression of '%s' type":
         // arg1 describes the RHS value (leading space); arg2 is the LHS target type (no leading space).
         std::string arg1 = (rExternal ? " external " : " internal ") + rTy.Mode().LocalString();
         std::string arg2 = (lExternal ? "external " : "internal ") + lTy.String();
@@ -1539,12 +1540,14 @@ private:
         if (!init.GetTy().IsCorrect() || init.GetTy().IsDataType()) {
             return;
         }
-        CheckLiteralElements(ctx, var, init, var.GetTy());
+        if (HasExternalLiteralElement(ctx, init, var.GetTy())) {
+            DiagBadAssignment(var, init.GetTy(), init.GetTy(), false, true);
+        }
         // A local var is always internal, so the value must be internal as well.
-        if (IsExternalLocal(ctx, init)) {
-            DiagBadAssignment(var, var.GetTy(), init.GetTy(), false, true);
-        } else if (init.TyMode().local != Mode::FULL) {
-            DiagBadAssignment(var, var.GetTy(), init.GetTy(), false, false);
+        auto sourceExternal = IsExternalLocal(ctx, init);
+        if (init.TyMode().local != Mode::FULL ||
+            !CanAssignFullLocal(var.DataTy(), init.DataTy(), false, sourceExternal)) {
+            DiagBadAssignment(var, var.GetTy(), init.GetTy(), false, sourceExternal);
         }
     }
 
@@ -1702,16 +1705,18 @@ private:
                 paramMode = call.TyMode();
             }
             if (paramMode.local == Mode::FULL && arg.expr && arg.expr->GetTy().IsCorrect() &&
-                arg.expr->TyMode().local == Mode::FULL && !type.IsCopyType(paramTys[i].Ty()) &&
-                IsExternalLocal(ctx, *arg.expr)) {
+                !type.IsCopyType(paramTys[i].Ty()) &&
+                ((arg.expr->TyMode().local == Mode::FULL && IsExternalLocal(ctx, *arg.expr)))) {
                 DiagBadLocalArg(*arg.expr);
             }
         }
     }
 
-    void DiagBadInternalLocalReturn(const Expr& expr)
+    void DiagInternalLocalReturn(const Expr& expr, ModalInfo targetMode)
     {
-        d.DiagnoseRefactor(DiagKindRefactor::sema_internal_local_return, expr, expr.TyMode().LocalString());
+        auto kind = targetMode.local == Mode::FULL ? DiagKindRefactor::sema_internal_local_return :
+            DiagKindRefactor::sema_internal_local_half_return;
+        d.DiagnoseRefactor(kind, expr);
     }
 
     /// Non-copy external @local! arguments and receivers cannot be passed to @local! parameters.
@@ -1724,17 +1729,10 @@ private:
         if (!call.GetTy().IsCorrect()) {
             return;
         }
-        // Only a this @local?/local! ctor makes its body an exclave, where external local! args become internal.
-        if (call.callKind == CallKind::CALL_OBJECT_CREATION || call.callKind == CallKind::CALL_STRUCT_CREATION) {
-            auto ctor = call.resolvedFunction;
-            if (ctor && TypeManager::HasThisParam(*ctor) &&
-                TypeManager::GetThisParamMode(*ctor).local != Mode::NOT) {
-                return;
-            }
-        }
         CheckCallArgs(ctx, call);
         auto fd = call.resolvedFunction;
-        if (!fd || fd->TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
+        // Constructors initialize a new receiver, so only their explicit arguments need checking.
+        if (!fd || fd->TestAnyAttr(Attribute::CONSTRUCTOR, Attribute::ENUM_CONSTRUCTOR)) {
             return;
         }
         auto& base = TypeCheckUtil::UnwrapParenExpr(*call.baseFunc);
@@ -1833,6 +1831,42 @@ bool TypeChecker::TypeCheckerImpl::HasExternalLocalBranch(const ASTContext& ctx,
     return modalTypeChecker->HasExternalLocalBranch(ctx, expr);
 }
 
+// The result of a branching expression normally takes the expected target type. But if all its value branches are copy
+// values while the target is not, tagging the result with the target would label it as an internal @local! value, so
+// the branches' joined type (still a copy type) is used instead.
+ModalTy TypeChecker::TypeCheckerImpl::JoinCopyBranches(
+    AST::ModalTy target, const std::set<AST::ModalTy>& branchTys, Ptr<AST::File> curFile)
+{
+    if (!ci->invocation.globalOptions.enableLocalMode || branchTys.empty() || typeManager.IsCopyType(target.Ty()) ||
+        !std::all_of(branchTys.begin(), branchTys.end(),
+            [this](const ModalTy& t) { return typeManager.IsCopyType(t.Ty()); })) {
+        return target;
+    }
+    auto joinRes = JoinAndMeet(typeManager, branchTys, {}, &importManager, curFile).JoinAsVisibleTy();
+    auto [optErrs, joinedTy] = JoinAndMeet::SetJoinedType(target, joinRes);
+    return optErrs ? target : joinedTy;
+}
+
+void TypeChecker::TypeCheckerImpl::InferLiteralMode(const ASTContext& ctx, Expr& expr, ModalTy ty)
+{
+    expr.SetTy(ty);
+    if (ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
+        modalTypeChecker->HasExternalLiteralElement(ctx, expr, ty)) {
+        expr.SetTy(ty.With({Mode::HALF}));
+    }
+}
+
+bool TypeChecker::TypeCheckerImpl::CheckLiteralMode(const ASTContext& ctx, Expr& expr, ModalTy ty)
+{
+    InferLiteralMode(ctx, expr, ty);
+    if (expr.TyMode() == ty.Mode()) {
+        return true;
+    }
+    Sema::DiagMismatchedTypes(diag, expr, ty);
+    expr.SetTy({TypeManager::GetInvalidTy()});
+    return false;
+}
+
 void TypeChecker::TypeCheckerImpl::CheckModalType(const ASTContext& ctx, Package& pkg)
 {
     // All local mode checks are meaningless when the feature is disabled, skip for performance.
@@ -1853,12 +1887,31 @@ void TypeChecker::TypeCheckerImpl::DiagExpectedDataType(const AST::Node& node)
     diag.DiagnoseRefactor(DiagKindRefactor::sema_expected_data_type, node, node.GetTy().String());
 }
 
+bool TypeChecker::TypeCheckerImpl::IsSpawnTaskBody(const ASTContext& ctx, const FuncBody& fb) const
+{
+    if (fb.funcDecl) {
+        return false;
+    }
+    auto enclosing = ScopeManager::GetCurSymbolByKind(SymbolKind::FUNC_LIKE, ctx, fb.scopeName);
+    if (!enclosing || !Is<LambdaExpr>(enclosing->node)) {
+        return false;
+    }
+    // The task lambda is a scope gate, while the spawn itself is in the parent scope.
+    auto scope = ScopeManagerApi::GetScopeNameWithoutTail(enclosing->scopeName);
+    auto symbols = ctx.invertedIndex.scopeNameIndexes.find(scope);
+    return symbols != ctx.invertedIndex.scopeNameIndexes.end() &&
+        std::any_of(symbols->second.begin(), symbols->second.end(), [enclosing](const auto symbol) {
+            auto spawn = DynamicCast<SpawnExpr>(symbol->node);
+            return spawn && spawn->task.get() == enclosing->node;
+        });
+}
+
 ModalTy TypeChecker::TypeCheckerImpl::SynExclaveExpr(ASTContext& ctx, ExclaveExpr& expr)
 {
     // Target from enclosing function return type
     auto fb = TypeCheckUtil::GetCurFuncBody(ctx, expr.scopeName);
     auto funcBodyTy = fb ? DynamicCast<FuncTy>(fb->DataTy()) : nullptr;
-    if (!fb || !funcBodyTy) {
+    if (!fb || !funcBodyTy || IsSpawnTaskBody(ctx, *fb)) {
         SynBlock({ctx, SynPos::EXPR_ARG}, *expr.body);
         expr.SetTy(ModalTy{TypeManager::GetNothingTy()});
         return expr.GetTy();

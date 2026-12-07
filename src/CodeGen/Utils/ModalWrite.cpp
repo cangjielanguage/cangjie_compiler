@@ -117,11 +117,11 @@ bool ResolveFinalMember(
 }
 
 /// Classifies a write whose base object is a RawArray.
-ModalWriteKind ClassifyRawArrayElementWrite(const RawArrayType& objectType)
+ModalWriteKind ClassifyRawArrayElementWrite(const RawArrayType& objectType, CHIRBuilder& chirBuilder)
 {
     // A heap array's element slots are ordinary heap->heap edges: the ordinary barrier
     // already keeps the referents alive and updates them on move.
-    if (!objectType.IsLocalRegion()) {
+    if (!objectType.IsLocalRegion(chirBuilder)) {
         return ModalWriteKind::NONE;
     }
 
@@ -132,7 +132,7 @@ ModalWriteKind ClassifyRawArrayElementWrite(const RawArrayType& objectType)
     }
     // A Copyable element contains no references, so it cannot create a cross-boundary
     // *ref* edge (e.g. RawArray<UInt8> backing a String, or an all-value tuple).
-    if (elementDataType->IsCopyable()) {
+    if (elementDataType->IsCopyable(chirBuilder)) {
         return ModalWriteKind::NONE;
     }
     // Otherwise the element slot may end up holding a heap object while the array itself
@@ -163,7 +163,7 @@ ModalWriteKind ClassifyInstanceMemberWrite(
     // A `Copyable` field contains no references, so it cannot create a cross-boundary *ref*
     // edge. An opaque non-ref write into a local owner still needs MaybeLocalWriteGeneric:
     // WriteGeneric rejects local objects.
-    if (memberDataType->IsCopyable()) {
+    if (memberDataType->IsCopyable(builder)) {
         return member.ownerModal.Local() == CHIR::Mode::NONE ? ModalWriteKind::NONE
             : ModalWriteKind::MAYBE_LOCAL;
     }
@@ -219,7 +219,7 @@ ModalWriteKind CodeGen::ClassifyModalWrite(CHIRBuilder& builder, const Expressio
         return ModalWriteKind::NONE;
     }
     if (objectType->IsRawArray()) {
-        return ClassifyRawArrayElementWrite(*StaticCast<const RawArrayType*>(objectType));
+        return ClassifyRawArrayElementWrite(*StaticCast<const RawArrayType*>(objectType), builder);
     }
     if (objectType->IsNominal()) {
         return ClassifyInstanceMemberWrite(builder, *static_cast<const CustomType*>(objectType), *path);

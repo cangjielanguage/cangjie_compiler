@@ -1446,7 +1446,8 @@ private:
     void AddRetTypeNode(AST::FuncBody& fb) const;
     bool CheckBodyRetType(ASTContext& ctx, AST::FuncBody& fb);
     void CheckFuncParamList(ASTContext& ctx, AST::FuncParamList& fpl);
-    AST::ModalTy CalcFuncRetTyFromBody(const AST::FuncBody& fb);
+    AST::ModalTy CalcFuncRetTyFromBody(const ASTContext& ctx, const AST::FuncBody& fb);
+    bool IsSpawnTaskBody(const ASTContext& ctx, const AST::FuncBody& fb) const;
     void ReplaceFuncRetTyWithThis(AST::FuncBody& fb, AST::ModalTy ty);
     void CheckCtorFuncBody(ASTContext& ctx, AST::FuncBody& fb);
     bool CheckReturnThisInFuncBody(const AST::FuncBody& fb) const;
@@ -1984,6 +1985,11 @@ private:
     bool IsExternalLocal(const ASTContext& ctx, const AST::Expr& expr);
     /// True if a result branch of the if/match/try may hold an external @local! value.
     bool HasExternalLocalBranch(const ASTContext& ctx, const AST::Expr& expr);
+    /// Type of a branching result: the branches' joined type if every value branch is a copy value while the target
+    /// is not, otherwise the target.
+    AST::ModalTy JoinCopyBranches(AST::ModalTy target, const std::set<AST::ModalTy>& branchTys, Ptr<AST::File> curFile);
+    void InferLiteralMode(const ASTContext& ctx, AST::Expr& expr, AST::ModalTy ty);
+    bool CheckLiteralMode(const ASTContext& ctx, AST::Expr& expr, AST::ModalTy ty);
     struct ModalTypeChecker* NewModalTypeChecker();
     void DeleteModalTypeChecker();
     void DiagExpectedDataType(const AST::Node& node);

@@ -145,12 +145,12 @@ void Translator::CreateAndAppendWrappedStoreElementByName(
     CreateAndAppendExpression<StoreElementByName>(loc, builder.GetUnitTy(), castedRhs, &lhs, path, currentBlock);
 }
 
-void Translator::CreateAndAppendWrappedStore(Value& rhs, Value& lhs, const DebugLocation& loc)
+Store* Translator::CreateAndAppendWrappedStore(Value& rhs, Value& lhs, const DebugLocation& loc)
 {
-    CreateAndAppendWrappedStore(rhs, lhs, *currentBlock, loc);
+    return CreateAndAppendWrappedStore(rhs, lhs, *currentBlock, loc);
 }
 
-void Translator::CreateAndAppendWrappedStore(Value& rhs, Value& lhs, Block& parent, const DebugLocation& loc)
+Store* Translator::CreateAndAppendWrappedStore(Value& rhs, Value& lhs, Block& parent, const DebugLocation& loc)
 {
     auto resultType = StaticCast<RefType*>(lhs.GetType())->GetBaseType();
     auto castedRhs = TypeCastOrBoxIfNeeded(rhs, *resultType, loc);
@@ -161,6 +161,7 @@ void Translator::CreateAndAppendWrappedStore(Value& rhs, Value& lhs, Block& pare
         local && local->GetExpr()->Get<SkipCheck>() == SkipKind::SKIP_DCE_WARNING) {
         store->Set<SkipCheck>(SkipKind::SKIP_DCE_WARNING);
     }
+    return store;
 }
 
 Value* Translator::TranslateCompoundAssign(const AssignExpr& assign)

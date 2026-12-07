@@ -333,6 +333,13 @@ bool TypeChecker::TypeCheckerImpl::IsCapturingLocalFullInFunRef(
     if (!nre.isAlone || nre.callOrPattern || !TypeManager::HasThisParam(fd)) {
         return false;
     }
+    if (auto ma = DynamicCast<MemberAccess>(&nre); ma && typeManager.IsCopyType(ma->baseExpr->DataTy())) {
+        return false;
+    }
+    if (auto re = DynamicCast<RefExpr>(&nre); re && !re->isThis && !re->isSuper &&
+        typeManager.IsCopyType(GetThisParamTyInScope(ctx, re->scopeName).Ty())) {
+        return false;
+    }
     return GetFunRefCaptureModal(ctx, nre).local == Mode::FULL;
 }
 
@@ -384,12 +391,15 @@ bool TypeChecker::TypeCheckerImpl::CheckThisTypeForFunRef(
         if (Is<BuiltInDecl>(fd.outerDecl) || Is<InheritableDecl>(fd.outerDecl)) {
             // implicit this. access
             auto thisMode = GetThisParamTyInScope(ctx, re->scopeName);
-            if (!thisMode.Mode().IsSubModal(fdThisTy.Mode())) {
+            if (!typeManager.IsCopyType(thisMode.Ty()) && !thisMode.Mode().IsSubModal(fdThisTy.Mode())) {
                 return false;
             }
         }
     }
     if (auto ma = DynamicCast<MemberAccess>(&refNode)) {
+        if (typeManager.IsCopyType(ma->baseExpr->DataTy())) {
+            return true;
+        }
         if (!ma->baseExpr->TyMode().IsSubModal(fdThisTy.Mode())) {
             return false;
         }
@@ -532,6 +542,10 @@ bool TypeChecker::TypeCheckerImpl::ChkRefExpr(ASTContext& ctx, ModalTy target, N
             ReplaceTarget(&refNode, nullptr);
         }
     } else {
+        if (auto ma = DynamicCast<MemberAccess>(&refNode); ma && TypeManager::HasThisParam(*matchedFd) &&
+            typeManager.IsCopyType(ma->baseExpr->DataTy())) {
+            ma->baseExpr->SetTy(ma->baseExpr->GetTy().With({}));
+        }
         if (IsGenericUpperBoundCall(refNode, *matchedFd)) {
             auto& ref = static_cast<NameReferenceExpr&>(refNode);
             ref.matchedParentTy = typeManager.GetInstantiatedTy(matchedFd->outerDecl->GetTy(), resultMapping);
@@ -1116,6 +1130,9 @@ void TypeChecker::TypeCheckerImpl::InferInstanceAccess(const ASTContext& ctx, Me
         ReplaceTarget(&ma, target);
     }
     if (target->IsFunc() && ma.isAlone && !ma.callOrPattern && !ctx.HasTargetTy(&ma)) {
+        if (typeManager.IsCopyType(baseExpr->DataTy())) {
+            baseExpr->SetTy(baseExpr->GetTy().With({}));
+        }
         std::vector<Ptr<Decl>> valid;
         for (auto t : ma.targets) {
             if (!IsCapturingLocalFullInFunRef(ctx, ma, *StaticCast<FuncDecl>(t))) {

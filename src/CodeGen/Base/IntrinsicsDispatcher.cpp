@@ -312,6 +312,7 @@ llvm::Value* GenerateExceptionCatchIntrinsics(IRBuilder2& irBuilder, const CHIR:
 
 llvm::Value* GenerateArrayIndex(IRBuilder2& irBuilder, const CHIR::IntrinsicBase& intrinsic, bool isChecked)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     auto& cgMod = irBuilder.GetCGModule();
     auto arrayValue = cgMod | intrinsic.GetOperand(0); // array
     auto indexValue = cgMod | intrinsic.GetOperand(1); // index
@@ -321,7 +322,7 @@ llvm::Value* GenerateArrayIndex(IRBuilder2& irBuilder, const CHIR::IntrinsicBase
         if (intrinsic.GetArgs().size() >= 3) { // An argument length of at least 3 is required
             // set the value at an index in an array using arr[index] = value
             auto value = cgMod | intrinsic.GetOperand(2);
-            auto writeKind = arrTy->IsLocalRegion() ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
+            auto writeKind = arrTy->IsLocalRegion(chirBuilder) ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
             irBuilder.CallArrayIntrinsicSet(*arrTy, **arrayValue, **indexValue, *value, isChecked, writeKind);
             return nullptr;
         } else {
@@ -658,6 +659,7 @@ llvm::Value* CPointerGetAddress(IRBuilder2& irBuilder, const CHIR::IntrinsicBase
 
 llvm::Value* CPointerRead(IRBuilder2& irBuilder, const CHIR::IntrinsicBase& intrinsic)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     // The size of args must be 2.
     CJC_ASSERT(intrinsic.GetArgs().size() == 2);
     auto& cgMod = irBuilder.GetCGModule();
@@ -670,7 +672,7 @@ llvm::Value* CPointerRead(IRBuilder2& irBuilder, const CHIR::IntrinsicBase& intr
     if (retTy->IsGeneric()) {
         auto tiOfResult = irBuilder.CreateTypeInfo(retTy);
         auto retTySize = irBuilder.GetLayoutSize_32(*retTy);
-        ret = irBuilder.CallIntrinsicAllocaGeneric({tiOfResult, retTySize}, retTy->IsLocalRegion());
+        ret = irBuilder.CallIntrinsicAllocaGeneric({tiOfResult, retTySize}, retTy->IsLocalRegion(chirBuilder));
         auto destPayloadPtr = irBuilder.GetPayloadFromObject(ret);
         auto fixedTypeSize = irBuilder.CreateZExtOrTrunc(retTySize, llvm::Type::getInt64Ty(cgMod.GetLLVMContext()));
         auto offset = irBuilder.CreateMul(fixedTypeSize, pointerIndex);

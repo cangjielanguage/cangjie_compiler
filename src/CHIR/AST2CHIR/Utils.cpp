@@ -83,7 +83,7 @@ Value* TypeCastCopyableTypeIfNeeded(
     Value& value, ModalInfo modal, CHIRBuilder& builder, Block& parentBlock, const DebugLocation& loc)
 {
     auto valueType = value.GetType();
-    if (!valueType->IsCopyable()) {
+    if (!valueType->IsCopyable(builder)) {
         return &value;
     }
     auto targetType = builder.WithModal(valueType, modal);

@@ -267,8 +267,8 @@ bool TypeChecker::TypeCheckerImpl::ChkIfExprTwoBranches(ASTContext& ctx, ModalTy
         ie.SetTy({TypeManager::GetNothingTy()});
         return true;
     }
+    auto ty = JoinCopyBranches(target, {ie.thenBody->GetTy(), ie.elseBody->GetTy()}, ie.curFile);
     // A result branch that may be an external @local! makes the whole if an @local? value.
-    ModalTy ty = target;
     if (ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
         !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, ie)) {
         ty = ty.With(ModalInfo{Mode::HALF});

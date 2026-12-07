@@ -22,10 +22,11 @@ using namespace CodeGen;
 
 llvm::Value* CodeGen::GenerateAllocate(IRBuilder2& irBuilder, const CHIR::AllocateBase& alloca)
 {
+    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
     auto allocaType = alloca.GetType();
     if (allocaType->IsClass()) {
         auto classType = StaticCast<CHIR::ClassType*>(allocaType);
-        auto ret = irBuilder.CallClassIntrinsicAlloc(*classType, classType->IsLocalRegion());
+        auto ret = irBuilder.CallClassIntrinsicAlloc(*classType, classType->IsLocalRegion(chirBuilder));
         if (classType->IsAutoEnv()) {
             CJC_ASSERT(!classType->IsAutoEnvBase());
             auto payload = irBuilder.GetPayloadFromObject(ret);

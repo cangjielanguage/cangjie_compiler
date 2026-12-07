@@ -75,12 +75,10 @@ Ptr<Value> Translator::Visit(const AST::ReturnExpr& expr)
     auto retVal = TranslateExprArg(*expr.expr);
     int64_t level = CalculateDelayExitLevelForReturn();
     Ptr<Value> ret = GetOuterBlockGroupReturnValLocation();
+    Store* store = nullptr;
     if (ret != nullptr) {
-        if (expr.TestAttr(AST::Attribute::COMPILER_ADD)) {
-            CreateAndAppendWrappedStore(*retVal, *ret);
-        } else {
-            CreateAndAppendWrappedStore(*retVal, *ret, loc);
-        }
+        auto storeLoc = expr.TestAttr(AST::Attribute::COMPILER_ADD) ? INVALID_LOCATION : loc;
+        store = CreateAndAppendWrappedStore(*retVal, *ret, storeLoc);
     }
     if (level > 0 && delayExitSignal) {
         UpdateDelayExitSignal(level);
@@ -104,7 +102,14 @@ Ptr<Value> Translator::Visit(const AST::ReturnExpr& expr)
         auto prevBlock = currentBlock;
         // Create return in separate block, and control flow will be redirected to this block at the end of finally.
         currentBlock = CreateBlock();
-        CreateAndAppendTerminator<Exit>(loc, currentBlock);
+        auto exit = CreateAndAppendTerminator<Exit>(loc, currentBlock);
+        if (auto location = DynamicCast<LocalVar>(ret); store && location && location->IsRetValue()) {
+            // Evaluate the return expression before finally and convert its value on the path that returns it.
+            auto boxing = FindMovableReturnConversionChain(*store);
+            for (auto it = boxing.rbegin(); it != boxing.rend(); ++it) {
+                (*it)->MoveBefore(exit);
+            }
+        }
         // the pair of blocks is {the block before control flow, control flow's target block}.
         controlBlocks[index].emplace_back(prevBlock, currentBlock);
     }
