@@ -478,6 +478,12 @@ template <typename T> TVectorOffset<FormattedIndex> ASTWriter::ASTWriterImpl::Ge
             (onlyVisibleSig && !d->IsExportedDecl())) {
             return false;
         }
+        // A member that already owns a declaration slot must be reachable through its
+        // container's body: the reader builds members only from 'body', so dropping it
+        // would leave a resolvable index that loads to nullptr.
+        if (preSavedDecls.count(d) != 0 || savedDeclMap.count(d) != 0) {
+            return true;
+        }
         if (decl.astKind == AST::ASTKind::EXTEND_DECL && serializingCommon) {
             return true;
         }
@@ -752,6 +758,10 @@ void ASTWriter::ASTWriterImpl::ExportAST(const PackageDecl& package)
     for (auto decl : topLevelDeclsOrdered) {
         (void)GetDeclIndex(decl);
     }
+    // A type or annotation written above may have reserved a declaration slot without
+    // reaching the DFS list. Emit those before the implicit imports are frozen, so a
+    // drained declaration can still register its imported packages.
+    FlushPreSavedDecls();
     MarkImplicitExportOfImportSpec(*package.srcPackage);
 }
 
@@ -773,6 +783,9 @@ void ASTWriter::AST2FB(std::vector<uint8_t>& data, const PackageDecl& package) c
 
 void ASTWriter::ASTWriterImpl::AST2FB(std::vector<uint8_t>& data, const PackageDecl& package)
 {
+    // 'additionalSerializations' runs between 'ExportAST' and this call and may reserve
+    // declarations; flush them before any index vector is frozen.
+    FlushPreSavedDecls();
     auto cjcVersion = builder.CreateString(CANGJIE_VERSION);
     auto packageName = builder.CreateString(package.srcPackage->fullPackageName);
     auto dependencyInfo = builder.CreateString(packageDepInfo);
@@ -784,6 +797,7 @@ void ASTWriter::ASTWriterImpl::AST2FB(std::vector<uint8_t>& data, const PackageD
     if (serializingCommon) {
         vfileInfo = builder.CreateVector<TFileInfoOffset>(allFileInfo);
     }
+    CheckAllDeclsSerialized();
     auto vdecls = builder.CreateVector<TDeclOffset>(allDecls);
     auto vexprs = builder.CreateVector<TExprOffset>(allExprs);
     auto vtypes = builder.CreateVector<TTypeOffset>(allTypes);
@@ -831,6 +845,29 @@ FormattedIndex ASTWriter::ASTWriterImpl::GetDeclIndex(Ptr<const Decl> decl)
         bool isGlobal = decl->TestAttr(Attribute::GLOBAL) && !decl->TestAttr(Attribute::HAS_INITIAL);
         bool isTopLevel = isGlobal || topLevelDecls.count(decl) == 1;
         return SaveDecl(*decl, isTopLevel);
+    }
+}
+
+void ASTWriter::ASTWriterImpl::FlushPreSavedDecls()
+{
+    while (!preSavedDeclOrder.empty()) {
+        auto decl = preSavedDeclOrder.front();
+        preSavedDeclOrder.pop_front();
+        // A reservation already emitted (by the DFS, by 'topLevelDecls', or by an
+        // earlier iteration of this loop) is no longer in 'preSavedDecls'.
+        if (preSavedDecls.count(decl) == 0) {
+            continue;
+        }
+        (void)GetDeclIndex(decl);
+    }
+}
+
+void ASTWriter::ASTWriterImpl::CheckAllDeclsSerialized() const
+{
+    for (size_t i = 0; i < allDecls.size(); ++i) {
+        if (allDecls[i].IsNull()) {
+            InternalError("unfilled declaration slot ", i + 1, " in the .cjo declaration table");
+        }
     }
 }
 

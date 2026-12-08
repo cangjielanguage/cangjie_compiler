@@ -15,6 +15,7 @@
 
 #include "flatbuffers/CjoFormat_generated.h"
 
+#include <deque>
 #include <optional>
 
 #include "cangjie/AST/ASTCasting.h"
@@ -118,6 +119,10 @@ private:
 
     std::unordered_set<Ptr<const AST::Decl>> topLevelDecls;
     std::unordered_set<Ptr<const AST::Decl>> preSavedDecls;
+    // Reservation order of the declarations in 'preSavedDecls'. The set itself preserves
+    // no order, and a drain that followed the set order would assign ASLR-dependent
+    // declaration indices and make the .cjo bytes non-reproducible.
+    std::deque<Ptr<const AST::Decl>> preSavedDeclOrder;
 
     std::unordered_set<std::string> importedDeclPkgNames;
 
@@ -131,6 +136,7 @@ private:
         (void)allDecls.emplace_back(TDeclOffset());
         (void)savedDeclMap.emplace(&decl, declIndex);
         (void)preSavedDecls.emplace(&decl);
+        preSavedDeclOrder.emplace_back(&decl);
         return declIndex;
     }
 
@@ -191,6 +197,12 @@ private:
     };
 
     bool PlannedToBeSerialized(Ptr<const AST::Decl> decl);
+    // Emit every declaration whose slot was reserved by 'PreSaveDecl' and not yet
+    // filled. Runs to a fixpoint: saving a declaration can reserve more.
+    void FlushPreSavedDecls();
+    // Guard against writing a declaration table with an unfilled slot. Runs in all
+    // builds: a corrupt .cjo must not escape a release compiler.
+    void CheckAllDeclsSerialized() const;
     std::vector<TFullIdOffset> CollectInitializationDependencies(const AST::Decl& decl,
         std::set<const AST::Decl*>& visited);
     TFuncBodyOffset SaveFuncBody(const AST::FuncBody& funcBody);

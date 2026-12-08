@@ -117,6 +117,35 @@ inline bool IsInternalSrcExportedFunction(const FuncDecl& fd)
 }
 
 /**
+ * Whether the .cjo writer exports @p decl even though the modifier analysis kept
+ * it internal. For the common part of a CJMP package the writer exports every
+ * global non-nominal declaration, because each one is a node of the
+ * initialization dependency graph rebuilt from the common part. Mirrors
+ * CanSkip4CJMP in ASTWriter.cpp.
+ */
+inline bool IsForceExportedInCommonPart(const Decl& decl, bool serializingCommon)
+{
+    return serializingCommon && !decl.IsNominalDecl() && !decl.IsBuiltIn() && decl.TestAttr(Attribute::GLOBAL);
+}
+
+/**
+ * Whether the .cjo writer serializes the definition of @p decl in the common
+ * part of a CJMP package. Mirrors IsGenericInCommonSerialization in
+ * ASTWriter.cpp: every member of a generic declaration is serialized, except
+ * the synthetic `static.init` function, which the specific part never loads.
+ */
+inline bool IsGenericInCommonSerialization(const Decl& decl, bool serializingCommon)
+{
+    if (!serializingCommon || !decl.outerDecl || !decl.outerDecl->TestAttr(Attribute::GENERIC)) {
+        return false;
+    }
+    if (auto fd = DynamicCast<const FuncDecl*>(&decl); fd) {
+        return !(fd->TestAttr(Attribute::STATIC, Attribute::CONSTRUCTOR) && fd->identifier == STATIC_INIT_FUNC);
+    }
+    return true;
+}
+
+/**
  * Auxiliary functions to iterate all functions in a nominal declaration.
  */
 void IterateAllFunctionInStruct(InheritableDecl& inheritableDecl, const std::function<void(FuncDecl&)> action)
@@ -225,7 +254,7 @@ void AnalyzeLinkageBasedOnModifier(Package& pkg, const GlobalOptions& opt)
 
 class ExternalLinkageAnalyzer {
 public:
-    explicit ExternalLinkageAnalyzer(const Package& pkg) : pkg(pkg)
+    ExternalLinkageAnalyzer(const Package& pkg, bool serializingCommon) : pkg(pkg), serializingCommon(serializingCommon)
     {
     }
     void Run()
@@ -241,6 +270,7 @@ public:
 
 private:
     void PerformPublicType(const OwnedPtr<Decl>& decl);
+    void ExportSignatureTypesOfCommonPartDecl(Decl& decl);
     void HandleMemberDeclInTopLevelDecl(Decl& decl);
     void AnalyzeExternalLinkageBySrcExportedDecl();
     void AnalyzeExternalLinkageByExportedTy();
@@ -293,6 +323,9 @@ private:
         }
     }
     const Package& pkg;
+    // True for the common part of a CJMP package (compiled with '--output-type=chir'),
+    // i.e. exactly when the .cjo writer has 'serializingCommon' set.
+    const bool serializingCommon;
     std::unordered_set<Ptr<Decl>> srcExportedDecls; // Include FuncDecl and VarDecl.
     std::unordered_set<ModalTy> exportedTys;
     std::unordered_set<Ptr<Expr>> srcExportedExprs;
@@ -313,8 +346,28 @@ inline bool IsMemberInMemLayout(const Decl& member)
         member.TestAttr(Attribute::ENUM_CONSTRUCTOR);
 }
 
+void ExternalLinkageAnalyzer::ExportSignatureTypesOfCommonPartDecl(Decl& decl)
+{
+    // The writer serializes the semantic type of the declaration even though the
+    // declaration itself is not visible outside the package.
+    AddExportedTy(decl.GetTy());
+    // A type alias is serialized through its type node; walking the alias
+    // promotes its target the same way an ordinary reference would.
+    if (auto tad = DynamicCast<TypeAliasDecl*>(&decl); tad) {
+        AddSrcExportedDecl(tad);
+    }
+}
+
 void ExternalLinkageAnalyzer::PerformPublicType(const OwnedPtr<Decl>& decl)
 {
+    // A declaration the writer force-exports for the common part is not
+    // source-exported, so the modifier analysis left it internal. Its signature
+    // is still serialized, and every nominal type reached from it must therefore
+    // be exported as well; otherwise the writer reserves a declaration slot for
+    // that type and never fills it, producing an invalid .cjo.
+    if (IsForceExportedInCommonPart(*decl, serializingCommon)) {
+        ExportSignatureTypesOfCommonPartDecl(*decl);
+    }
     if (decl->linkage == Linkage::INTERNAL ||
         (decl->astKind == ASTKind::FUNC_DECL && IsExternalForeign(*decl))) {
         return;
@@ -347,6 +400,26 @@ void ExternalLinkageAnalyzer::PerformPublicType(const OwnedPtr<Decl>& decl)
 
 void ExternalLinkageAnalyzer::HandleMemberDeclInTopLevelDecl(Decl& decl)
 {
+    // The writer serializes every member of a generic declaration in the common
+    // part, including its body and its primary constructor. Walk that body here
+    // as if the member were source-exported, so the types it uses are exported
+    // as well. Routing through the Set*TargetLinkage helpers also marks the
+    // member and its owning declaration external, which keeps the .cjo and the
+    // common .chir in agreement about linkage and mangling.
+    if (IsGenericInCommonSerialization(decl, serializingCommon)) {
+        if (auto fd = DynamicCast<FuncDecl*>(&decl)) {
+            SetFuncTargetLinkage(*fd);
+            return;
+        }
+        if (auto pd = DynamicCast<PropDecl*>(&decl)) {
+            SetPropTargetLinkage(*pd);
+            return;
+        }
+        if (auto vd = DynamicCast<VarDecl*>(&decl)) {
+            SetVarTargetLinkage(*vd);
+            return;
+        }
+    }
     if (decl.astKind == ASTKind::PRIMARY_CTOR_DECL) {
         return;
     }
@@ -487,6 +560,13 @@ void ExternalLinkageAnalyzer::AnalyzeExternalLinkageByExportedTy()
         }
         decl->linkage = Linkage::EXTERNAL;
         if (auto id = DynamicCast<InheritableDecl>(decl)) {
+            if (serializingCommon) {
+                // A class table written for the common part references its inherited
+                // types; they must be exported too, or their slots stay empty.
+                for (auto& inherited : std::as_const(id->inheritedTypes)) {
+                    AddExportedTy(inherited->GetTy());
+                }
+            }
             HandleMemberDeclsByTy(*id);
         }
         if (auto ed = DynamicCast<EnumDecl>(decl)) {
@@ -537,7 +617,7 @@ void ExternalLinkageAnalyzer::SetFuncTargetLinkage(FuncDecl& fd, [[maybe_unused]
         return;
     }
     MarkFunctionLinkage(fd, Linkage::EXTERNAL);
-    if (CanBeSrcExported(fd)) {
+    if (CanBeSrcExported(fd) || IsGenericInCommonSerialization(fd, serializingCommon)) {
         AddSrcExportedDecl(&fd);
     }
     AddExportedTy(fd.GetTy());
@@ -582,7 +662,7 @@ void ExternalLinkageAnalyzer::SetVarTargetLinkage(VarDecl& vd, bool byTy, bool i
     }
     vd.linkage = Linkage::EXTERNAL;
     if (vd.isConst || vd.HasAnno(AnnotationKind::FROZEN) || IsInstMemberVarInGenericDecl(vd) ||
-        IsMemberVarShouldBeSrcExported(vd)) {
+        IsMemberVarShouldBeSrcExported(vd) || IsGenericInCommonSerialization(vd, serializingCommon)) {
         AddSrcExportedDecl(&vd);
     }
     AddExportedTy(vd.GetTy());
@@ -632,8 +712,12 @@ void ExternalLinkageAnalyzer::SetVarTargetLinkage(VarDecl& vd, bool byTy, bool i
  */
 void TypeChecker::TypeCheckerImpl::AnalyzeFunctionLinkage(Package& pkg) const
 {
-    AnalyzeLinkageBasedOnModifier(pkg, ci->invocation.globalOptions);
-    ExternalLinkageAnalyzer(pkg).Run();
+    const auto& opt = ci->invocation.globalOptions;
+    AnalyzeLinkageBasedOnModifier(pkg, opt);
+    // 'serializingCommon' mirrors the writer's flag: the common part of a CJMP
+    // package is exactly the source set compiled with '--output-type=chir'.
+    const bool serializingCommon = opt.outputMode == GlobalOptions::OutputMode::CHIR;
+    ExternalLinkageAnalyzer(pkg, serializingCommon).Run();
     IterateToplevelDecls(pkg, [](auto& decl) {
         if (auto id = DynamicCast<InheritableDecl>(decl.get()); id && id->linkage == Linkage::INTERNAL) {
             IterateAllFunctionInStruct(*id, MarkFunctionAsInternalLinkage);

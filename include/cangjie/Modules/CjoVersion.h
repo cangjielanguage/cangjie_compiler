@@ -153,9 +153,13 @@ constexpr uint8_t CJO_MAJOR_VERSION = 0;
 // existing AnnoKind value is unchanged, so the minor stays 0.3 while it is
 // unreleased.
 constexpr uint8_t CJO_MINOR_VERSION = 3;
-constexpr uint8_t CJO_PATCH_VERSION = 1;
-// Last modified: Attribute::EXPERIMENT_ONLY added; downstream loaders drop the marked
-// declarations unless '--experimental' is enabled.
+constexpr uint8_t CJO_PATCH_VERSION = 2;
+// Last modified: the CJMP common part now flushes pre-saved declarations instead
+// of leaving empty declaration-table slots, and keeps pre-saved members in their
+// container's body. This is a serialization-algorithm change, so the patch is
+// bumped; it is not a compatibility gate. Previous patch: Attribute::EXPERIMENT_ONLY
+// added; downstream loaders drop the marked declarations unless '--experimental'
+// is enabled.
 } // namespace Cangjie
 
 #endif // CANGJIE_MODULES_CJO_VERSION_H
