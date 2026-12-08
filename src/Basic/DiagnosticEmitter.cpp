@@ -971,6 +971,14 @@ bool DiagnosticEmitterImpl::Emit(bool enableOnlyHint)
         EmitNote();
     }
     if (diag.mainHint.range.begin == DEFAULT_POSITION) {
+        // Notes and helps are normally emitted together with the source code below, but position-less
+        // diagnostics return before reaching it; their notes (e.g. the note naming which imported package
+        // requires a missing one) must still be shown. Skip the note emission for text-only warnings,
+        // which have already emitted their notes above.
+        if (!IsTextOnlyWarning(diag.warnGroup)) {
+            EmitNote();
+        }
+        EmitHelp(diag.helps);
         return !rangeCheckError;
     }
     std::vector<CollectedInfo> errorInfo;

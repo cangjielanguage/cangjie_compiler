@@ -570,6 +570,12 @@ std::vector<OwnedPtr<ImportSpec>> ASTLoader::ASTLoaderImpl::LoadImportSpecs(cons
         LoadNodePos(*rawImportSpec, *importSpec);
         // By default, 'withImplicitExport()' will return true.
         importSpec->withImplicitExport = rawImportSpec->withImplicitExport();
+        // When loading the ImportSpec, the default location is added to avoid reading the implicit additions of imports
+        // in the old version cjo file (without IMPLICIT_ADD) that do not have location information.
+        if (importSpec->TestAnyAttr(Attribute::IMPLICIT_ADD, Attribute::COMPILER_ADD) || importSpec->begin.IsZero()) {
+            importSpec->begin = DEFAULT_POSITION;
+            importSpec->end = DEFAULT_POSITION + 1;
+        }
         importSpecsVec.emplace_back(std::move(importSpec));
     }
     return importSpecsVec;

@@ -481,7 +481,8 @@ private:
     std::string GeneratePkgDepInfo(const AST::Package& pkg, bool exportCJO = true) const;
 
     bool CheckCjoPathLegality(const OwnedPtr<AST::ImportSpec>& import, const std::string& cjoPath,
-        const std::string& fullPackageName, bool isRecursive, bool isMainPartPkgForTestPkg);
+        const std::string& fullPackageName, bool isRecursive, bool isMainPartPkgForTestPkg,
+        const std::string& dependentPkgName);
 
     void UpdateMacroPackageUsage(const AST::Package& pkg);
     void CheckImports(const AST::Package& pkg);
