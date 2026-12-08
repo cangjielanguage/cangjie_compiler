@@ -108,6 +108,11 @@ void CHIR2BCHIR::TranslateTerminatorExpression(Context& ctx, const Expression& e
             TranslateTryTerminatorJumps(ctx, tryUnary);
             break;
         }
+        case ExprKind::TRY_NUMERIC_CAST: {
+            TranslateTypecast(ctx, expr);
+            TranslateTryTerminatorJumps(ctx, expr);
+            break;
+        }
         case ExprKind::TRY_ADD:
         case ExprKind::TRY_SUB:
         case ExprKind::TRY_MUL:

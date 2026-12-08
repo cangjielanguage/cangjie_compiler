@@ -1315,7 +1315,10 @@ protected:
 };
 
 /**
- * @brief Common base for numeric cast expressions with overflow strategy.
+ * @brief Common base for casts between numeric-like values, with overflow strategy.
+ * Bool has numeric value 0 or 1. Conversion to Bool tests for nonzero (NaN is true).
+ * Conversion to Rune truncates floating-point values toward zero and always checks Unicode scalar validity.
+ * A Nothing source is also allowed before NothingTypeExprElimination; such a cast is unreachable and is eliminated.
  */
 class NumericCastBase : public TypeCast {
 public:
@@ -1336,6 +1339,8 @@ private:
 
 /**
  * @brief Cast a src type to target type for class/func/tuple etc.
+ * Numeric value conversions must use NumericCast. Enum selector casts are representation casts.
+ * This cast must preserve non-copyable type modals.
  *
  * Cangjie Code:
  *      var x: Base = subObj  // class hierarchy cast
@@ -1353,6 +1358,7 @@ private:
 
 /**
  * @brief Numeric cast with overflow strategy.
+ * Supports all conversions between integer, floating-point, Rune and Bool values in CHIR.
  *
  * Cangjie Code:
  *      var x: Int32 = 1

@@ -251,7 +251,8 @@ private:
         const std::vector<Type*>& originalParamTypes, const Expression& expr, const Function& topLevelFunc);
     void CheckInvokeStatic(const InvokeStatic& expr, const Function& topLevelFunc);
     void CheckInstanceOf(const InstanceOf& expr, const Function& topLevelFunc);
-    void CheckTypeCast(const TypeCast& expr, const Function& topLevelFunc);
+    void CheckNumericCast(const NumericCastBase& expr, const Function& topLevelFunc);
+    void CheckClassStaticCast(const ClassStaticCast& expr, const Function& topLevelFunc);
     void CheckGetException(const GetException& expr, const Function& topLevelFunc);
     void CheckSpawn(const Spawn& expr, const Function& topLevelFunc);
     void CheckRawArrayAllocate(const RawArrayAllocate& expr, const Function& topLevelFunc);

@@ -6,6 +6,7 @@
 
 #include "cangjie/CHIR/Checker/CHIRChecker.h"
 #include "cangjie/CHIR/Utils/ToStringUtils.h"
+#include "cangjie/CHIR/Utils/Utils.h"
 #include "cangjie/Mangle/CHIRManglingUtils.h"
 #include <sstream>
 #include <unordered_map>
@@ -13,6 +14,94 @@
 using namespace Cangjie::CHIR;
 
 namespace {
+bool IsStaticallyUnreachable(const Block& target)
+{
+    std::vector<const Block*> pending{target.GetParentBlockGroup()->GetEntryBlock()};
+    std::unordered_set<const Block*> visited;
+    while (!pending.empty()) {
+        auto block = pending.back();
+        pending.pop_back();
+        if (!visited.emplace(block).second) {
+            continue;
+        }
+        if (block == &target) {
+            return false;
+        }
+        auto terminator = block->GetTerminator();
+        if (terminator == nullptr) {
+            continue;
+        }
+        if (auto branch = Cangjie::DynamicCast<const Branch*>(terminator);
+            branch && branch->GetNumOfNonSuccessorOperands() == 1 && branch->GetNumOfSuccessor() == 2) {
+            auto condition = Cangjie::DynamicCast<const LocalVar*>(branch->GetCondition());
+            auto constant = condition ? Cangjie::DynamicCast<const Constant*>(condition->GetExpr()) : nullptr;
+            if (constant && constant->IsBoolLit()) {
+                pending.emplace_back(constant->GetBoolLitVal() ? branch->GetTrueBlock() : branch->GetFalseBlock());
+                continue;
+            }
+        }
+        for (auto successor : terminator->GetSuccessors()) {
+            pending.emplace_back(successor);
+        }
+    }
+    return true;
+}
+
+bool IsAllowedClassStaticCastTypePair(const Type& source, const Type& target, CHIRBuilder& builder)
+{
+    if (source.IsInvalid() || target.IsInvalid() || source.IsVoid() || target.IsVoid()) {
+        return false;
+    }
+    // Bottom values and non-numeric identity/modal casts need no value conversion.
+    if (source.IsNothing() ||
+        (!source.IsNumericLike() && source.GetDataType(builder) == target.GetDataType(builder))) {
+        return true;
+    }
+    auto src = source.StripAllRefs();
+    auto dst = target.StripAllRefs();
+    // Generic values, including their address representation, are resolved during instantiation.
+    if (source.IsGeneric() || target.IsGeneric() || (src->IsGeneric() && dst->IsGeneric())) {
+        return true;
+    }
+    // Classes, interfaces, boxed values, raw arrays and closure environments use reference representations.
+    if (src->IsReferenceType() && dst->IsReferenceType()) {
+        return true;
+    }
+    if (source.IsFunc() && target.IsFunc()) {
+        return Cangjie::StaticCast<const FuncType&>(source).GetParamTypes().size() ==
+            Cangjie::StaticCast<const FuncType&>(target).GetParamTypes().size();
+    }
+    if (source.IsTuple() && target.IsTuple()) {
+        return source.GetTypeArgs().size() == target.GetTypeArgs().size();
+    }
+    // Preserve the nominal type when adapting struct/enum instantiations or their modals.
+    if (src->IsSameTypeKind(*dst) && src->IsCustomType() && source.IsRef() == target.IsRef() &&
+        Cangjie::StaticCast<CustomType*>(src)->GetCustomTypeDef() ==
+            Cangjie::StaticCast<CustomType*>(dst)->GetCustomTypeDef()) {
+        return true;
+    }
+    if ((source.IsEnum() && (target.IsTuple() || IsEnumSelectorType(target))) ||
+        (target.IsEnum() && (source.IsTuple() || IsEnumSelectorType(source)))) {
+        return true;
+    }
+    // A dynamic generic struct and its class representation can share the same payload.
+    if ((source.IsGenericRelated() || target.IsGenericRelated()) &&
+        ((src->IsStruct() && dst->IsClass()) || (src->IsClass() && dst->IsStruct()))) {
+        return true;
+    }
+    if (source.IsVArray() && target.IsVArray()) {
+        auto& srcArray = Cangjie::StaticCast<const VArrayType&>(source);
+        auto& dstArray = Cangjie::StaticCast<const VArrayType&>(target);
+        return srcArray.GetSize() == dstArray.GetSize() &&
+            (srcArray.GetElementType()->GetDataType(builder) == dstArray.GetElementType()->GetDataType(builder) ||
+                source.IsGenericRelated() || target.IsGenericRelated());
+    }
+    // C interop adapts pointer representations, including by-value VArray parameters.
+    return (source.IsCPointer() && (target.IsCPointer() || target.IsCString() || target.IsCFunc() ||
+                                      (target.IsRef() && dst->IsVArray()))) ||
+        (source.IsCString() && target.IsCPointer());
+}
+
 std::string IndexToString(const size_t index)
 {
     auto unitDigit = index % 10;
@@ -3158,9 +3247,12 @@ void CHIRChecker::CheckSpawnBase(const SpawnBase& expr, const Function& topLevel
     }
 }
 
-void CHIRChecker::CheckTryNumericCast(
-    [[maybe_unused]] const TryNumericCast& expr, [[maybe_unused]] const Function& topLevelFunc)
+void CHIRChecker::CheckTryNumericCast(const TryNumericCast& expr, const Function& topLevelFunc)
 {
+    if (!CheckHaveResult(expr, topLevelFunc) || !SuccessorNumIsEqual(2, expr, topLevelFunc)) {
+        return;
+    }
+    CheckNumericCast(expr, topLevelFunc);
 }
 
 void CHIRChecker::CheckTryIntrinsic(const TryIntrinsic& expr, const Function& topLevelFunc)
@@ -3538,9 +3630,9 @@ void CHIRChecker::CheckOtherExpression(const Expression& expr, const Function& t
         {ExprKind::INSTANCEOF, [this, &expr, &topLevelFunc]() {
             CheckInstanceOf(StaticCast<const InstanceOf&>(expr), topLevelFunc); }},
         {ExprKind::CLASS_STATIC_CAST, [this, &expr, &topLevelFunc]() {
-            CheckTypeCast(StaticCast<const TypeCast&>(expr), topLevelFunc); }},
+            CheckClassStaticCast(StaticCast<const ClassStaticCast&>(expr), topLevelFunc); }},
         {ExprKind::NUMERIC_CAST, [this, &expr, &topLevelFunc]() {
-            CheckTypeCast(StaticCast<const TypeCast&>(expr), topLevelFunc); }},
+            CheckNumericCast(StaticCast<const NumericCast&>(expr), topLevelFunc); }},
         {ExprKind::GET_EXCEPTION, [this, &expr, &topLevelFunc]() {
             CheckGetException(StaticCast<const GetException&>(expr), topLevelFunc); }},
         {ExprKind::SPAWN, [this, &expr, &topLevelFunc]() {
@@ -3899,13 +3991,46 @@ void CHIRChecker::CheckInstanceOf(const InstanceOf& expr, const Function& topLev
         ErrorInFunc(topLevelFunc, errMsg);
     }
 }
-void CHIRChecker::CheckTypeCast(const TypeCast& expr, const Function& topLevelFunc)
+void CHIRChecker::CheckNumericCast(const NumericCastBase& expr, const Function& topLevelFunc)
 {
-    if (!Is<ClassStaticCast>(expr)) {
+    if (!OperandNumIsEqual(1, expr, topLevelFunc)) {
         return;
     }
-    auto* srcTy = expr.GetSourceType()->StripAllRefs();
-    auto* dstTy = expr.GetTargetType()->StripAllRefs();
+    OverflowStrategyMustBeValid(expr.GetOverflowStrategy(), expr, topLevelFunc);
+    auto srcTy = expr.GetSourceType();
+    auto dstTy = expr.GetTargetType();
+    // Nothing operands are allowed until NothingTypeExprElimination removes the unreachable cast.
+    if ((!srcTy->IsNumericLike() && !srcTy->IsNothing()) || !dstTy->IsNumericLike()) {
+        ErrorInExpr(topLevelFunc, expr, "NumericCast requires numeric-like source and target types "
+            "(integer, floating-point, Rune or Bool), allowing a Nothing source before elimination, source is " +
+            srcTy->ToString() +
+            ", target is " + dstTy->ToString() + ".");
+    }
+}
+
+void CHIRChecker::CheckClassStaticCast(const ClassStaticCast& expr, const Function& topLevelFunc)
+{
+    if (!OperandNumIsEqual(1, expr, topLevelFunc)) {
+        return;
+    }
+    auto srcType = expr.GetSourceType();
+    auto dstType = expr.GetTargetType();
+    auto isNumericConversion = srcType->IsNumericLike() && dstType->IsNumericLike();
+    auto isAllowed = IsAllowedClassStaticCastTypePair(*srcType, *dstType, builder);
+    // Instantiation can leave checked type refinements in statically untaken match branches.
+    if (!isAllowed && !isNumericConversion && expr.Get<NeedCheckCast>() &&
+        !srcType->IsInvalid() && !dstType->IsInvalid() && !srcType->IsVoid() && !dstType->IsVoid()) {
+        isAllowed = IsStaticallyUnreachable(*expr.GetParentBlock());
+    }
+    if (!isAllowed) {
+        auto reason = isNumericConversion ? "numeric conversions must use NumericCast instead of ClassStaticCast"
+            : "ClassStaticCast source and target types are not an allowed conversion";
+        ErrorInExpr(topLevelFunc, expr, std::string(reason) + ", source is " + srcType->ToString() +
+            ", target is " + dstType->ToString() + ".");
+        return;
+    }
+    auto srcTy = srcType->StripAllRefs();
+    auto dstTy = dstType->StripAllRefs();
     if (srcTy->IsCopyable(builder) || srcTy->GetModalInfo().IsEqualOrSubModal(dstTy->GetModalInfo())) {
         return;
     }

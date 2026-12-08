@@ -505,7 +505,7 @@ std::pair<Value*, std::vector<Expression*>> TypeCastIfNeeded(
             tmpValue = load->GetResult();
         }
         Expression* ret = nullptr;
-        if (val.GetType()->IsNumeric() && expectedTy.IsNumeric()) {
+        if (tmpValue->GetType()->IsNumericLike() && expectedTy.IsNumericLike()) {
             ret = builder.CreateExpression<NumericCast>(
                 loc, &expectedTy, tmpValue, OverflowStrategy::NA, &parentBlock);
         } else {
