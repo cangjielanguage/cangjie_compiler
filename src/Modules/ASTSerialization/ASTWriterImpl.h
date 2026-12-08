@@ -198,11 +198,16 @@ private:
 
     bool PlannedToBeSerialized(Ptr<const AST::Decl> decl);
     // Emit every declaration whose slot was reserved by 'PreSaveDecl' and not yet
-    // filled. Runs to a fixpoint: saving a declaration can reserve more.
-    void FlushPreSavedDecls();
-    // Guard against writing a declaration table with an unfilled slot. Runs in all
+    // filled. Runs to a fixpoint: saving a declaration can reserve more. Returns the
+    // number of declarations actually saved.
+    size_t FlushPreSavedDecls();
+    // Check the declarations already saved for a duplicate exportId. The pre-flush check
+    // in 'ExportAST' only sees the declarations known then; a flush can add more.
+    void CheckSavedDeclsForConflictExportId() const;
+    // Guard against writing a declaration table with an unfilled slot. Reports the first
+    // unfilled slot and returns false; the caller must then abandon the buffer. Runs in all
     // builds: a corrupt .cjo must not escape a release compiler.
-    void CheckAllDeclsSerialized() const;
+    bool CheckAllDeclsSerialized() const;
     std::vector<TFullIdOffset> CollectInitializationDependencies(const AST::Decl& decl,
         std::set<const AST::Decl*>& visited);
     TFuncBodyOffset SaveFuncBody(const AST::FuncBody& funcBody);

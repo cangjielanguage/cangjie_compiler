@@ -154,12 +154,12 @@ constexpr uint8_t CJO_MAJOR_VERSION = 0;
 // unreleased.
 constexpr uint8_t CJO_MINOR_VERSION = 3;
 constexpr uint8_t CJO_PATCH_VERSION = 2;
-// Last modified: the CJMP common part now flushes pre-saved declarations instead
-// of leaving empty declaration-table slots, and keeps pre-saved members in their
-// container's body. This is a serialization-algorithm change, so the patch is
-// bumped; it is not a compatibility gate. Previous patch: Attribute::EXPERIMENT_ONLY
-// added; downstream loaders drop the marked declarations unless '--experimental'
-// is enabled.
+// Last modified: 0.3.2: the CJMP common part now flushes pre-saved declarations
+// instead of leaving empty declaration-table slots, and keeps pre-saved members in
+// their container's body. This is a serialization-algorithm change, so the patch is
+// bumped; it is not a compatibility gate.
+// 0.3.1: Attribute::EXPERIMENT_ONLY added; downstream loaders drop the marked
+// declarations unless '--experimental' is enabled.
 } // namespace Cangjie
 
 #endif // CANGJIE_MODULES_CJO_VERSION_H

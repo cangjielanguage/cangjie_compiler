@@ -272,6 +272,9 @@ private:
     void PerformPublicType(const OwnedPtr<Decl>& decl);
     void ExportSignatureTypesOfCommonPartDecl(Decl& decl);
     void HandleMemberDeclInTopLevelDecl(Decl& decl);
+    // Handle a member whose definition the writer serializes for the common part of a
+    // generic declaration. Returns true when the member was handled.
+    bool HandleMemberInGenericCommonDecl(Decl& decl);
     void AnalyzeExternalLinkageBySrcExportedDecl();
     void AnalyzeExternalLinkageByExportedTy();
     void AnalyzeExternalLinkageBySrcExportedExpr();
@@ -351,6 +354,13 @@ void ExternalLinkageAnalyzer::ExportSignatureTypesOfCommonPartDecl(Decl& decl)
     // The writer serializes the semantic type of the declaration even though the
     // declaration itself is not visible outside the package.
     AddExportedTy(decl.GetTy());
+    // Only the signature type is walked. A generic constraint is part of it: the
+    // generic-type branch of 'AnalyzeExternalLinkageByExportedTy' follows upper bounds,
+    // so a private type used as a constraint is exported too. A default-argument
+    // expression is not part of the signature, so a nominal type used only there is
+    // deliberately not exported here; if the writer serializes the desugar declaration,
+    // the declaration drain fills the slot for that type, and otherwise nothing
+    // references it.
     // A type alias is serialized through its type node; walking the alias
     // promotes its target the same way an ordinary reference would.
     if (auto tad = DynamicCast<TypeAliasDecl*>(&decl); tad) {
@@ -400,25 +410,13 @@ void ExternalLinkageAnalyzer::PerformPublicType(const OwnedPtr<Decl>& decl)
 
 void ExternalLinkageAnalyzer::HandleMemberDeclInTopLevelDecl(Decl& decl)
 {
-    // The writer serializes every member of a generic declaration in the common
-    // part, including its body and its primary constructor. Walk that body here
-    // as if the member were source-exported, so the types it uses are exported
-    // as well. Routing through the Set*TargetLinkage helpers also marks the
-    // member and its owning declaration external, which keeps the .cjo and the
-    // common .chir in agreement about linkage and mangling.
-    if (IsGenericInCommonSerialization(decl, serializingCommon)) {
-        if (auto fd = DynamicCast<FuncDecl*>(&decl)) {
-            SetFuncTargetLinkage(*fd);
-            return;
-        }
-        if (auto pd = DynamicCast<PropDecl*>(&decl)) {
-            SetPropTargetLinkage(*pd);
-            return;
-        }
-        if (auto vd = DynamicCast<VarDecl*>(&decl)) {
-            SetVarTargetLinkage(*vd);
-            return;
-        }
+    // The writer serializes the bodies of the members of a generic declaration in the
+    // common part. Walk those bodies here as if the members were source-exported, so the
+    // types they use are exported as well. Routing through the Set*TargetLinkage helpers
+    // also marks the member and its owning declaration external, which keeps the .cjo and
+    // the common .chir in agreement about linkage and mangling.
+    if (HandleMemberInGenericCommonDecl(decl)) {
+        return;
     }
     if (decl.astKind == ASTKind::PRIMARY_CTOR_DECL) {
         return;
@@ -461,6 +459,23 @@ void ExternalLinkageAnalyzer::HandleMemberDeclInTopLevelDecl(Decl& decl)
             AddSrcExportedDecl(setter.get());
         }
     }
+}
+
+bool ExternalLinkageAnalyzer::HandleMemberInGenericCommonDecl(Decl& decl)
+{
+    if (!IsGenericInCommonSerialization(decl, serializingCommon)) {
+        return false;
+    }
+    if (auto fd = DynamicCast<FuncDecl*>(&decl)) {
+        SetFuncTargetLinkage(*fd);
+        return true;
+    }
+    // A property never reaches this point: the caller expands it into accessors.
+    if (auto vd = DynamicCast<VarDecl*>(&decl)) {
+        SetVarTargetLinkage(*vd);
+        return true;
+    }
+    return false;
 }
 
 void ExternalLinkageAnalyzer::AnalyzeExternalLinkageBySrcExportedDecl()
@@ -716,6 +731,11 @@ void TypeChecker::TypeCheckerImpl::AnalyzeFunctionLinkage(Package& pkg) const
     AnalyzeLinkageBasedOnModifier(pkg, opt);
     // 'serializingCommon' mirrors the writer's flag: the common part of a CJMP
     // package is exactly the source set compiled with '--output-type=chir'.
+    // The predicate is deliberately narrower than the writer's: in a platform
+    // compile the writer also sets 'serializingCommon' from 'package->hasCommon'
+    // ('PreSaveFullExportDecls'). Those platform-part declaration slots are filled
+    // by the writer invariant instead, and promoting them here would change
+    // platform-part linkage.
     const bool serializingCommon = opt.outputMode == GlobalOptions::OutputMode::CHIR;
     ExternalLinkageAnalyzer(pkg, serializingCommon).Run();
     IterateToplevelDecls(pkg, [](auto& decl) {
