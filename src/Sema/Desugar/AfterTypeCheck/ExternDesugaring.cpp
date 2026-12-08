@@ -180,6 +180,11 @@ bool ExternDesugaring::TryConvert(Expr& expr, Ty& target)
     if (!valueTy || !NeedExternConversion(typeManager, *valueTy, target)) {
         return false;
     }
+    // The innermost desugared expression of the operand holds the value shared by expr and its clones, so a dynamic
+    // operation is desugared before it becomes the operand.
+    if (IsDynamicExternOperation(expr)) {
+        DesugarOperation(expr);
+    }
     auto func = LookupRuntimeFunc(STD_LIB_TO_EXTERN, target, {valueTy}, expr);
     CJC_NULLPTR_CHECK(func.decl);
     std::vector<OwnedPtr<Expr>> args;
