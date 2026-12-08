@@ -438,6 +438,7 @@ ERROR(sema_bad_local_half_ma, "cannot assign to member of @local? value of non c
     " and finalizer")
 ERROR(sema_invalid_exclave, "cannot use exclave expression in %s")
 ERROR(sema_expected_data_type, "expected data type here, got modal type '%s'")
+ERROR(sema_invalid_global_func_mode, "a top-level function can only have '@~local' mode, found '%s'")
 ERROR(sema_member_var_initalizer_in_mixed_init, "member variable '%s' of non copy type '%s' cannot have initializer in "
     "%s with initializers that have different this locality")
 ERROR(sema_init_modal_must_be_in_exclave, "whole body of %s constructor must be in exclave")

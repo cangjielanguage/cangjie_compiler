@@ -817,6 +817,10 @@ void DoNewMangling(
                 // The annotation node should be desugared during the Sema, this node is only used in ExportAST.
                 return VisitAction::SKIP_CHILDREN;
             },
+            [](const FuncArg& arg) {
+                // Omitted arguments are placeholders; their values come from the parameter's default-value function.
+                return arg.TestAttr(Attribute::HAS_INITIAL) ? VisitAction::SKIP_CHILDREN : VisitAction::WALK_CHILDREN;
+            },
             []([[maybe_unused]] const Node& node) { return VisitAction::WALK_CHILDREN; },
             []() { return VisitAction::WALK_CHILDREN; });
         prefix.emplace_back(node);

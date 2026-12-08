@@ -119,7 +119,7 @@ void ParserImpl::CheckExpectedTopLevelDeclWhenNoPackage(
 bool ParserImpl::IsExpectedTokenAfterFeaturesOrPackage(bool allowPackageKeyword)
 {
     if (Seeing(TokenKind::SEMI) || SeeingImport() || SeeingDecl() || SeeingMacroCallDecl() || SeeingInitializer() ||
-        SeeingFinalizer() || SeeingBuiltinAnnotation() || Seeing(TokenKind::END)) {
+        SeeingFinalizer() || SeeingBuiltinAnnotation() || SeeingModalFuncDecl() || Seeing(TokenKind::END)) {
         return true;
     }
     if (allowPackageKeyword && (SeeingPackage() || SeeingMacroPackage())) {

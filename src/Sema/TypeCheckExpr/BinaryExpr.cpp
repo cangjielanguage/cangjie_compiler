@@ -6,17 +6,23 @@
 
 #include "TypeCheckerImpl.h"
 
+#include <cstdint>
 #include <numeric>
 
 #include "BuiltInOperatorUtil.h"
+#include "Collector.h"
 #include "Desugar/DesugarInTypeCheck.h"
 #include "DiagSuppressor.h"
 #include "Diags.h"
+#include "ScopeManager.h"
 #include "TypeCheckUtil.h"
 
 #include "cangjie/AST/Create.h"
 #include "cangjie/AST/Match.h"
 #include "cangjie/AST/RecoverDesugar.h"
+#include "cangjie/AST/ScopeManagerApi.h"
+#include "cangjie/AST/Utils.h"
+#include "cangjie/Utils/Utils.h"
 
 using namespace Cangjie;
 using namespace AST;
@@ -123,6 +129,59 @@ inline bool HasSideEffect(const Expr& expr)
     return Utils::NotIn(expr.astKind, {ASTKind::TUPLE_LIT, ASTKind::REF_EXPR});
 }
 
+// Create a synthesized type annotation node that carries an already checked type.
+OwnedPtr<Type> MakeSynTypeNode(ModalTy ty)
+{
+    auto type = MakeOwned<RefType>();
+    type->SetTy(ty);
+    type->EnableAttr(Attribute::COMPILER_ADD, Attribute::IS_CHECK_VISITED);
+    return type;
+}
+
+// Encode a positive integer with letters only. Scope names and gates use '0' and '_' as
+// separators, so the generated suffix must avoid both.
+std::string EncodeLetterSeq(uint32_t idx)
+{
+    static const std::string DIGITS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    std::string result;
+    while (idx > 0) {
+        result.push_back(DIGITS[(idx - 1) % DIGITS.size()]);
+        idx = (idx - 1) / static_cast<uint32_t>(DIGITS.size());
+    }
+    std::reverse(result.begin(), result.end());
+    return result;
+}
+
+// Use a generated function when composition needs modal types or a conversion between the
+// intermediate result and the next parameter, such as implicit Option boxing.
+// A composition 'f ~> g' is desugared to a call with exactly two operands.
+constexpr size_t COMPOSITION_OPERAND_NUM = 2;
+
+bool NeedsCompositionFunction(const CallExpr& call)
+{
+    if (call.args.size() != COMPOSITION_OPERAND_NUM || !call.args[0]->expr || !call.args[1]->expr) {
+        return false;
+    }
+    const auto& fExpr = *call.args[0]->expr;
+    const auto& gExpr = *call.args[1]->expr;
+    if ((Ty::IsTyCorrect(fExpr.GetTy()) && fExpr.GetTy().Mode().local != Mode::NOT) ||
+        (Ty::IsTyCorrect(gExpr.GetTy()) && gExpr.GetTy().Mode().local != Mode::NOT)) {
+        return true;
+    }
+    auto fTy = fExpr.GetTy();
+    auto gTy = gExpr.GetTy();
+    if (!Ty::IsTyCorrect(fTy) || !Ty::IsTyCorrect(gTy) || !fTy->IsFunc() || !gTy->IsFunc()) {
+        return false;
+    }
+    const auto& fFuncTy = *StaticCast<FuncTy>(fTy.Ty());
+    const auto& gFuncTy = *StaticCast<FuncTy>(gTy.Ty());
+    if (fFuncTy.paramTys.size() != 1 || gFuncTy.paramTys.size() != 1) {
+        return false;
+    }
+    return fFuncTy.retTy != gFuncTy.paramTys[0] || fFuncTy.paramTys[0].IsLocalType() ||
+        fFuncTy.retTy.IsLocalType() || gFuncTy.paramTys[0].IsLocalType() || gFuncTy.retTy.IsLocalType();
+}
+
 // Get the element accesses of a tuple.
 // For tuple literal, copy the elements.
 // For other tuple type expression, create subscript expressions to access the elements.
@@ -175,6 +234,246 @@ std::pair<std::string, std::string> GetDesugaredBinaryExprArgTys(const BinaryExp
     CJC_NULLPTR_CHECK(callexpr->args[0]->expr);
     CJC_ASSERT(callexpr->args[0]->expr->GetTy().IsCorrect());
     return std::make_pair(ceBaseFunc->baseExpr->GetTy().String(), callexpr->args[0]->expr->GetTy().String());
+}
+
+// `f ~> g` is lowered by Sema to the same shape as std.core.composition:
+//
+//     {
+//         let $f = <left>
+//         let $g = <right>
+//         [exclave] func $c(x: A): D { $g($f(x)) }
+//         $c
+//     }
+//
+// `$c` is `exclave` if and only if at least one of the following holds:
+//   * D is local and not Copyable  (D is @local! or @local?; the composed value returns a
+//     non-copy local result, so the function must be checked as exclave);
+//   * A is @local! and not Copyable (the composed value takes a fully-local non-copy argument).
+// A non-copy @local? parameter alone does NOT require `exclave`: the callee may read a maybe-local
+// reference without taking exclusive ownership of it. See SetCompositionFuncModeAndExclave below.
+//
+// The operands are bound to locals to keep the single-evaluation semantics. A named function
+// declaration is used instead of a lambda because only declarations can be `exclave`. The modal of
+// the resulting function value is the join of the operands' modals.
+struct ModalCompositionSig {
+    ModalTy argTy;
+    ModalTy midTy;
+    ModalTy midParamTy;
+    ModalTy retTy;
+    ModalInfo resultModal;
+};
+
+bool IsNonCopyLocal(TypeManager& typeManager, const ModalTy& ty)
+{
+    return Ty::IsTyCorrect(ty) && !typeManager.IsCopyType(ty.Ty()) && ty.IsLocalType();
+}
+
+bool ResolveModalCompositionSig(TypeManager& typeManager, ModalTy fTy, ModalTy gTy, ModalCompositionSig& sig)
+{
+    if (!Ty::IsTyCorrect(fTy) || !Ty::IsTyCorrect(gTy) || !fTy->IsFunc() || !gTy->IsFunc()) {
+        return false;
+    }
+    auto fFuncTy = StaticCast<FuncTy>(fTy.Ty());
+    auto gFuncTy = StaticCast<FuncTy>(gTy.Ty());
+    if (fFuncTy->paramTys.size() != 1 || gFuncTy->paramTys.size() != 1) {
+        return false;
+    }
+    sig.argTy = fFuncTy->paramTys[0];
+    sig.midTy = fFuncTy->retTy;
+    sig.midParamTy = gFuncTy->paramTys[0];
+    sig.retTy = gFuncTy->retTy;
+    sig.resultModal = fTy.Mode() | gTy.Mode();
+    // Parameter contravariance: the result of f must be accepted by the parameter of g. Modal
+    // subtyping covers every legal combination of @local!, @local? and ~local here.
+    return typeManager.IsSubtype(sig.midTy, sig.midParamTy);
+}
+
+// Mirror FuncLikeSignatureAllowsExclave: a non-copy local return type or a non-copy @local!
+// parameter enables (and requires) 'exclave'. A non-copy @local? parameter alone does not.
+void SetCompositionFuncModeAndExclave(
+    TypeManager& typeManager, BinaryExpr& be, const ModalCompositionSig& sig, FuncDecl& funcDecl)
+{
+    if (IsNonCopyLocal(typeManager, sig.retTy) ||
+        (IsNonCopyLocal(typeManager, sig.argTy) && sig.argTy.Mode().local == Mode::FULL)) {
+        funcDecl.modifiers.emplace(TokenKind::EXCLAVE, be.begin);
+    }
+    if (sig.resultModal.local != Mode::NOT) {
+        funcDecl.modal.SetLocal(ASTMode::HALF, be.begin);
+    }
+}
+
+struct CompositionScopes {
+    uint32_t baseLevel{0};
+    std::string funcGate;
+    std::string bodyScope;
+    std::string fbGate;
+    std::string innerScope;
+};
+
+uint32_t CountCompositionScopeLevel(const std::string& scopeName)
+{
+    return static_cast<uint32_t>(std::count(scopeName.begin(), scopeName.end(), ScopeManagerApi::scopeNameSplit));
+}
+
+CompositionScopes CreateCompositionScopes(ASTContext& ctx, const std::string& scope)
+{
+    const auto makeChildScope = [&ctx](const std::string& parent, std::string& gate) {
+        for (uint32_t idx = 1;; ++idx) {
+            auto suffix = EncodeLetterSeq(idx);
+            auto childGate = parent + ScopeManagerApi::childScopeNameSplit + suffix;
+            if (ctx.invertedIndex.scopeGateMap.find(childGate) == ctx.invertedIndex.scopeGateMap.end()) {
+                gate = childGate;
+                return parent + ScopeManagerApi::scopeNameSplit + suffix;
+            }
+        }
+    };
+    CompositionScopes scopes;
+    scopes.baseLevel = CountCompositionScopeLevel(scope);
+    scopes.bodyScope = makeChildScope(scope, scopes.funcGate);
+    scopes.innerScope = makeChildScope(scopes.bodyScope, scopes.fbGate);
+    return scopes;
+}
+
+// Use the enclosing body's declaration: a default-value function's declaration symbol is
+// registered in its owner's scope, whereas its body identifies the actual enclosing function.
+Ptr<Decl> FindCompositionOuterDecl(ASTContext& ctx, const std::string& scope)
+{
+    auto isFunctionBody = [](const Symbol& sym) {
+        auto body = DynamicCast<FuncBody>(sym.node);
+        return body && body->funcDecl;
+    };
+    auto sym = ScopeManager::GetCurSatisfiedSymbol(ctx, scope, isFunctionBody, [](const Symbol&) { return false; });
+    return sym ? StaticCast<FuncBody>(sym->node)->funcDecl : nullptr;
+}
+
+// Builds the body `{ $g($f(x)) }` of the generated function.
+OwnedPtr<FuncBody> CreateCompositionBody(BinaryExpr& be, VarDecl& fVar, VarDecl& gVar, OwnedPtr<FuncParam> xParam,
+    const ModalCompositionSig& sig, const CompositionScopes& scopes)
+{
+    auto fBaseRef = CreateRefExpr(fVar);
+    CopyBasicInfo(&be, fBaseRef.get());
+    fBaseRef->scopeName = scopes.innerScope;
+    auto xArgRef = CreateRefExpr(*xParam);
+    CopyBasicInfo(&be, xArgRef.get());
+    xArgRef->scopeName = scopes.innerScope;
+    std::vector<OwnedPtr<FuncArg>> fCallArgs;
+    fCallArgs.push_back(CreateFuncArg(std::move(xArgRef)));
+    CopyBasicInfo(&be, fCallArgs.back().get());
+    fCallArgs.back()->scopeName = scopes.innerScope;
+    auto fCall = CreateCallExpr(std::move(fBaseRef), std::move(fCallArgs));
+    CopyBasicInfo(&be, fCall.get());
+    fCall->scopeName = scopes.innerScope;
+    auto gBaseRef = CreateRefExpr(gVar);
+    CopyBasicInfo(&be, gBaseRef.get());
+    gBaseRef->scopeName = scopes.innerScope;
+    std::vector<OwnedPtr<FuncArg>> gCallArgs;
+    gCallArgs.push_back(CreateFuncArg(std::move(fCall)));
+    CopyBasicInfo(&be, gCallArgs.back().get());
+    gCallArgs.back()->scopeName = scopes.innerScope;
+    auto gCall = CreateCallExpr(std::move(gBaseRef), std::move(gCallArgs));
+    CopyBasicInfo(&be, gCall.get());
+    gCall->scopeName = scopes.innerScope;
+    std::vector<OwnedPtr<Node>> bodyStmts;
+    bodyStmts.push_back(std::move(gCall));
+    // Create the parameter list directly: CreateFuncParamList clones the parameters, which would
+    // invalidate the targets of the references generated above.
+    auto paramList = MakeOwned<FuncParamList>();
+    paramList->params.push_back(std::move(xParam));
+    paramList->EnableAttr(Attribute::COMPILER_ADD);
+    CopyBasicInfo(&be, paramList.get());
+    paramList->scopeName = scopes.innerScope;
+    std::vector<OwnedPtr<FuncParamList>> paramLists;
+    paramLists.push_back(std::move(paramList));
+    auto funcBody =
+        CreateFuncBody(std::move(paramLists), MakeSynTypeNode(sig.retTy), CreateBlock(std::move(bodyStmts), sig.retTy));
+    CopyBasicInfo(&be, funcBody->retType.get());
+    funcBody->retType->scopeName = scopes.innerScope;
+    CopyBasicInfo(&be, funcBody->body.get());
+    funcBody->body->scopeName = scopes.innerScope;
+    return funcBody;
+}
+
+// Builds `func $c(x: A): D` and registers it into the generated scopes.
+OwnedPtr<FuncDecl> CreateCompositionFunc(ASTContext& ctx, BinaryExpr& be, const std::string& uid, VarDecl& fVar,
+    VarDecl& gVar, OwnedPtr<FuncParam> xParam, const ModalCompositionSig& sig, const ModalTy& cFuncTy,
+    const CompositionScopes& scopes, TypeManager& typeManager)
+{
+    auto funcBody = CreateCompositionBody(be, fVar, gVar, std::move(xParam), sig, scopes);
+    auto funcDecl = CreateFuncDecl("$compositionC" + uid, std::move(funcBody), cFuncTy);
+    funcDecl->funcBody->funcDecl = funcDecl.get();
+    Collector::AddSymbol(ctx, NodeInfo(*funcDecl, funcDecl->identifier, scopes.baseLevel, scopes.funcGate), false);
+    Collector::AddSymbol(ctx,
+        NodeInfo(*funcDecl->funcBody, "", CountCompositionScopeLevel(scopes.bodyScope), scopes.fbGate), false);
+    if (be.curFile && be.curFile->curPackage) {
+        funcDecl->fullPackageName = be.curFile->curPackage->fullPackageName;
+        funcDecl->moduleName = Utils::GetRootPackageName(funcDecl->fullPackageName);
+    }
+    // A FuncBody node keeps the gate name of its own body scope (set by AddSymbol), not the inner
+    // scope name; scope walks use it as the key to step to the enclosing function.
+    CopyBasicInfo(&be, funcDecl->funcBody.get());
+    SetCompositionFuncModeAndExclave(typeManager, be, sig, *funcDecl);
+    return funcDecl;
+}
+
+// {
+//     let $f = <left>
+//     let $g = <right>
+//     func $c(x: A): D {
+//         $g($f(x))
+//     }
+//     $c
+// }
+OwnedPtr<Block> CreateCompositionBlock(ASTContext& ctx, BinaryExpr& be, OwnedPtr<VarDecl> fVar, OwnedPtr<VarDecl> gVar,
+    const ModalCompositionSig& sig, const CompositionScopes& scopes, TypeManager& typeManager)
+{
+    const auto& uid = scopes.bodyScope;
+    const auto scope = be.scopeName.empty() ? TOPLEVEL_SCOPE_NAME : be.scopeName;
+    auto xParam = CreateFuncParam("$compositionX" + uid, MakeSynTypeNode(sig.argTy), nullptr, sig.argTy);
+    Ptr<FuncParam> xParamPtr = xParam.get();
+    Ptr<Type> xTypePtr = xParamPtr->type.get();
+    // The generated function captures both operands, so mark them as captured for CHIR lowering.
+    for (auto vd : {fVar.get(), gVar.get()}) {
+        Collector::AddSymbol(ctx, NodeInfo(*vd, vd->identifier, scopes.baseLevel, scope), false);
+        if (be.curFile && be.curFile->curPackage) {
+            vd->fullPackageName = be.curFile->curPackage->fullPackageName;
+            vd->moduleName = Utils::GetRootPackageName(vd->fullPackageName);
+        }
+        CopyBasicInfo(&be, vd);
+        vd->scopeName = scope;
+        vd->EnableAttr(Attribute::IS_CAPTURE);
+    }
+    Collector::AddSymbol(ctx,
+        NodeInfo(*xParamPtr, xParamPtr->identifier, CountCompositionScopeLevel(scopes.innerScope), scopes.innerScope),
+        false);
+    if (be.curFile && be.curFile->curPackage) {
+        xParamPtr->fullPackageName = be.curFile->curPackage->fullPackageName;
+        xParamPtr->moduleName = Utils::GetRootPackageName(xParamPtr->fullPackageName);
+    }
+    CopyBasicInfo(&be, xParamPtr);
+    xParamPtr->scopeName = scopes.innerScope;
+    CopyBasicInfo(&be, xTypePtr);
+    xTypePtr->scopeName = scopes.innerScope;
+    auto cFuncTy = ModalTy{typeManager.GetFunctionTy({sig.argTy}, sig.retTy), sig.resultModal};
+    auto funcDecl =
+        CreateCompositionFunc(ctx, be, uid, *fVar, *gVar, std::move(xParam), sig, cFuncTy, scopes, typeManager);
+    funcDecl->outerDecl = FindCompositionOuterDecl(ctx, scope);
+    xParamPtr->outerDecl = funcDecl.get();
+    Ptr<FuncDecl> funcDeclPtr = funcDecl.get();
+    std::vector<OwnedPtr<Node>> stmts;
+    stmts.push_back(std::move(fVar));
+    stmts.push_back(std::move(gVar));
+    stmts.push_back(std::move(funcDecl));
+    auto cRef = CreateRefExpr(*funcDeclPtr);
+    // The declaration type is only filled in when the declaration itself is checked, so set the
+    // type of the reference explicitly to avoid looking the generated name up in the scope.
+    cRef->SetTy(cFuncTy);
+    CopyBasicInfo(&be, cRef.get());
+    cRef->scopeName = scope;
+    stmts.push_back(std::move(cRef));
+    auto block = CreateBlock(std::move(stmts));
+    CopyBasicInfo(&be, block.get());
+    AddCurFile(*block, be.curFile);
+    return block;
 }
 } // namespace
 
@@ -1077,6 +1376,58 @@ bool TypeChecker::TypeCheckerImpl::CheckFlowOperandsHaveNamedParam(const CallExp
     });
 }
 
+bool TypeChecker::TypeCheckerImpl::TryChkModalComposition(ASTContext& ctx, ModalTy target, BinaryExpr& be)
+{
+    auto oldCall = DynamicCast<CallExpr>(be.desugarExpr.get());
+    if (!oldCall || oldCall->args.size() != COMPOSITION_OPERAND_NUM || !oldCall->args[0]->expr ||
+        !oldCall->args[1]->expr) {
+        return false;
+    }
+    auto& left = oldCall->args[0]->expr;
+    auto& right = oldCall->args[1]->expr;
+    SynthesizeWithNegCache({ctx, SynPos::EXPR_ARG}, left.get());
+    SynthesizeWithNegCache({ctx, SynPos::EXPR_ARG}, right.get());
+    ModalCompositionSig sig;
+    if (!ResolveModalCompositionSig(typeManager, left->GetTy(), right->GetTy(), sig)) {
+        return false;
+    }
+    const auto scope = be.scopeName.empty() ? TOPLEVEL_SCOPE_NAME : be.scopeName;
+    const auto scopes = CreateCompositionScopes(ctx, scope);
+    const auto& uid = scopes.bodyScope;
+    auto fVar = CreateVarDecl("$compositionF" + uid, std::move(left), nullptr);
+    auto gVar = CreateVarDecl("$compositionG" + uid, std::move(right), nullptr);
+    Ptr<VarDecl> fVarPtr = fVar.get();
+    Ptr<VarDecl> gVarPtr = gVar.get();
+    auto block = CreateCompositionBlock(ctx, be, std::move(fVar), std::move(gVar), sig, scopes, typeManager);
+    bool checked = false;
+    {
+        auto ds = DiagSuppressor(diag);
+        if (target && target.Ty() && target.Ty()->IsFunc()) {
+            checked = Check(ctx, target, block.get());
+        } else {
+            checked = SynthesizeAndReplaceIdealTy({ctx, SynPos::EXPR_ARG}, *block);
+        }
+    }
+    // 'SynthesizeAndReplaceIdealTy' ignores the target, so a composition that produces a function
+    // type must still be rejected when the caller expects a non-function type. Otherwise overload
+    // resolution accepts it for every candidate and reports an ambiguous call.
+    if (checked && Ty::IsTyCorrect(target) &&
+        typeManager.CheckTypeCompatibility(block->GetTy(), target) == TypeCompatibility::INCOMPATIBLE) {
+        checked = false;
+    }
+    if (!checked) {
+        // Keep the original desugar call recoverable: put the operands back.
+        oldCall->args[0]->expr = std::move(fVarPtr->initializer);
+        oldCall->args[1]->expr = std::move(gVarPtr->initializer);
+        // The block is about to be destroyed: drop its symbols from the inverted index first.
+        // Must run after the operands are moved back, so their own symbols stay indexed.
+        ctx.DeleteInvertedIndexes(block.get());
+        return false;
+    }
+    be.desugarExpr = std::move(block);
+    return true;
+}
+
 bool TypeChecker::TypeCheckerImpl::ChkFlowExpr(ASTContext& ctx, ModalTy target, BinaryExpr& be)
 {
     if (be.GetTy().IsCorrect()) {
@@ -1121,11 +1472,21 @@ bool TypeChecker::TypeCheckerImpl::ChkFlowExpr(ASTContext& ctx, ModalTy target, 
     // Desugar flow expr.
     DesugarFlowExpr(ctx, be);
 
-    CJC_ASSERT(be.desugarExpr && be.desugarExpr->astKind == ASTKind::CALL_EXPR);
-    CallExpr& beCallExpr = *StaticCast<CallExpr*>(be.desugarExpr.get());
+    CallExpr& beCallExpr = StaticCast<CallExpr>(*be.desugarExpr);
+    if (CheckFlowOperandsHaveNamedParam(beCallExpr)) {
+        RecoverToBinaryExpr(be);
+        be.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
     {
         auto ds = DiagSuppressor(diag);
-        if (!ChkCallExpr(ctx, target, beCallExpr)) {
+        // Choose the generated function for modal types and intermediate conversions;
+        // otherwise use std.core.composition. Check only the selected implementation.
+        bool useCompositionFunction = be.op == TokenKind::COMPOSITION &&
+            ci->invocation.globalOptions.enableLocalMode && NeedsCompositionFunction(beCallExpr);
+        bool checked = useCompositionFunction ? TryChkModalComposition(ctx, target, be)
+            : ChkCallExpr(ctx, target, beCallExpr);
+        if (!checked) {
             (void)ds.GetSuppressedDiag();
             // Should recover the desugaredExpr to binaryExpr if failed.
             RecoverToBinaryExpr(be);
@@ -1135,12 +1496,6 @@ bool TypeChecker::TypeCheckerImpl::ChkFlowExpr(ASTContext& ctx, ModalTy target, 
             return false;
         }
         ds.ReportDiag(); // Report warnings.
-    }
-    if (CheckFlowOperandsHaveNamedParam(beCallExpr)) {
-        // Should recover the desugaredExpr to binaryExpr if failed.
-        RecoverToBinaryExpr(be);
-        be.SetTy({TypeManager::GetInvalidTy()});
-        return false;
     }
     be.SetTy(be.desugarExpr->GetTy());
     return true;

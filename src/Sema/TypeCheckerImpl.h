@@ -777,6 +777,7 @@ private:
      */
     bool CheckTupleCanEqual(ASTContext& ctx, AST::BinaryExpr& be);
     bool ChkFlowExpr(ASTContext& ctx, AST::ModalTy target, AST::BinaryExpr& be);
+    bool TryChkModalComposition(ASTContext& ctx, AST::ModalTy target, AST::BinaryExpr& be);
     bool CheckFlowOperandsHaveNamedParam(const AST::CallExpr& ce);
     void DiagnoseForBinaryExpr(ASTContext& ctx, AST::BinaryExpr& be);
     void DiagnoseForUnaryExpr(ASTContext& ctx, AST::UnaryExpr& ue);
@@ -930,7 +931,9 @@ private:
     bool ChkExternSubscript(AST::ModalTy target, AST::SubscriptExpr& se, AST::Ty& externTy);
     AST::ModalTy SynSubscriptExpr(ASTContext& ctx, AST::SubscriptExpr& se);
     bool ChkTupleAccess(
-        ASTContext& ctx, AST::ModalTy target, AST::SubscriptExpr& se, AST::TupleTy& tupleTy, ModalInfo modal);
+        ASTContext& ctx, AST::ModalTy target, AST::SubscriptExpr& se);
+    bool CheckTupleLitElementAccess(
+        AST::SubscriptExpr& se, AST::TupleLit& tl, uint64_t index, ModalInfo modal, AST::ModalTy target);
     bool ChkVArrayAccess(
         ASTContext& ctx, AST::ModalTy target, AST::SubscriptExpr& se, AST::VArrayTy& varrTy, ModalInfo modal);
     AST::ModalTy SynCallExpr(ASTContext& ctx, AST::CallExpr& ce);

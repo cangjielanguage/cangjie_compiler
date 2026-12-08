@@ -65,6 +65,25 @@ void RecoverToCompositionExpr(BinaryExpr& be)
     }
     be.desugarExpr = OwnedPtr<Expr>();
 }
+void RecoverModalCompositionExpr(BinaryExpr& be, Block& block)
+{
+    // The modal composition fallback desugars to a block of the form
+    // `{ let $f = <left>; let $g = <right>; <funcDecl>; $c }`. Move the operands back so that
+    // the binary expression can be synthesized again after being cleared by the caller.
+    // The recovered composition block starts with the two operand declarations.
+    constexpr size_t COMPOSITION_OPERAND_NUM = 2;
+
+    if (block.body.size() < COMPOSITION_OPERAND_NUM) {
+        return;
+    }
+    auto fVar = DynamicCast<VarDecl>(block.body[0].get());
+    auto gVar = DynamicCast<VarDecl>(block.body[1].get());
+    if (!fVar || !gVar || !fVar->initializer || !gVar->initializer) {
+        return;
+    }
+    be.leftExpr = std::move(fVar->initializer);
+    be.rightExpr = std::move(gVar->initializer);
+}
 } // namespace
 
 void RecoverToSubscriptExpr(SubscriptExpr& se)
@@ -111,6 +130,15 @@ void RecoverToBinaryExpr(BinaryExpr& be)
     }
     // Case for tuple equal desugar.
     if (be.desugarExpr->astKind != AST::ASTKind::CALL_EXPR) {
+        // The modal composition fallback keeps its operands inside the generated block.
+        if (be.op == TokenKind::COMPOSITION) {
+            if (auto block = DynamicCast<Block>(be.desugarExpr.get())) {
+                RecoverModalCompositionExpr(be, *block);
+            }
+        }
+        if (be.curFile) {
+            be.curFile->trashBin.emplace_back(std::move(be.desugarExpr));
+        }
         be.desugarExpr = OwnedPtr<Expr>();
         return;
     }

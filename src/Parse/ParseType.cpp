@@ -456,6 +456,16 @@ bool ParserImpl::SeeingModalInfo()
     return IsModalSpecifierPair(tokens.front(), tokens.back()) && IsTokenAdjacent(tokens.front(), tokens.back());
 }
 
+bool ParserImpl::SeeingModalFuncDecl()
+{
+    if (!SeeingModalInfo()) {
+        return false;
+    }
+    constexpr size_t MODAL_FUNC_LOOKAHEAD = 3;
+    auto tokens = lexer->LookAheadSkipNL(MODAL_FUNC_LOOKAHEAD);
+    return tokens.size() == MODAL_FUNC_LOOKAHEAD && tokens.back().kind == TokenKind::FUNC;
+}
+
 OwnedPtr<AST::RefType> ParserImpl::ParseRefType(bool onlyRef)
 {
     OwnedPtr<RefType> ret = MakeOwned<RefType>();

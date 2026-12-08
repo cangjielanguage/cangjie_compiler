@@ -370,10 +370,16 @@ ModalTy TypeChecker::TypeCheckerImpl::SynArrayLit(ASTContext& ctx, ArrayLit& al)
         return al.GetTy();
     }
     std::set<ModalTy> arrayElemTys;
+    std::vector<Ptr<Expr>> literals;
     bool hasInvalidElemTy = false;
     for (auto& child : al.children) {
         if (Synthesize({ctx, SynPos::EXPR_ARG}, child.get()) && !ReplaceIdealTy(*child)) {
             hasInvalidElemTy = true;
+        }
+        auto elementTy = child->GetTy();
+        if (elementTy.IsCorrect() && elementTy.IsDataType() && Is<LitConstExpr>(&UnwrapParenExpr(*child))) {
+            literals.emplace_back(child.get());
+            continue;
         }
         arrayElemTys.insert(child->GetTy());
     }
@@ -386,6 +392,17 @@ ModalTy TypeChecker::TypeCheckerImpl::SynArrayLit(ASTContext& ctx, ArrayLit& al)
         return al.GetTy();
     }
 
+    // Literals adopt the mode inferred from the other elements before joining element types.
+    auto mode = JoinAndMeet::JoinMode(typeManager, arrayElemTys);
+    for (auto literal : literals) {
+        Ptr<Expr> expr = literal;
+        while (expr) {
+            expr->SetTy(expr->GetTy().With(mode));
+            auto paren = DynamicCast<ParenExpr>(expr);
+            expr = paren ? paren->expr.get() : nullptr;
+        }
+        arrayElemTys.insert(literal->GetTy());
+    }
     auto joinRes = JoinAndMeet(typeManager, arrayElemTys, {}, &importManager, al.curFile).JoinAsVisibleTy();
     if (auto ty = std::get_if<ModalTy>(&joinRes)) {
         InferLiteralMode(ctx, al, {typeManager.GetStructTy(*arrayStruct, {ty->Ty()}), ty->Mode()});

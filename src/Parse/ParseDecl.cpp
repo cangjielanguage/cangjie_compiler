@@ -129,6 +129,9 @@ OwnedPtr<Decl> ParserImpl::ParseDecl(ScopeKind scopeKind, std::set<Modifier> mod
         return ret;
     }
     auto tokenKind = Peek().kind;
+    if ((scopeKind == ScopeKind::TOPLEVEL || scopeKind == ScopeKind::UNKNOWN_SCOPE) && SeeingModalFuncDecl()) {
+        tokenKind = TokenKind::FUNC;
+    }
     if (auto handler = LookupDeclHandler(tokenKind)) {
         auto ret = (this->*handler)(scopeKind, modifiers, std::move(annos));
         if (scopeKind == ScopeKind::TOPLEVEL) {
@@ -2112,7 +2115,8 @@ OwnedPtr<AST::FuncDecl> ParserImpl::ParseFuncDecl(
     OwnedPtr<FuncDecl> ret = MakeOwned<FuncDecl>();
     ChainScope cs(*this, ret.get());
 
-    if ((scopeKind == ScopeKind::FUNC_BODY || scopeKind == ScopeKind::UNKNOWN_SCOPE) && SeeingModalInfo()) {
+    if ((scopeKind == ScopeKind::FUNC_BODY || scopeKind == ScopeKind::UNKNOWN_SCOPE ||
+        scopeKind == ScopeKind::TOPLEVEL) && SeeingModalInfo()) {
         ret->modal = ParseModalInfo();
         ret->begin = ret->modal.AtBegin();
     }

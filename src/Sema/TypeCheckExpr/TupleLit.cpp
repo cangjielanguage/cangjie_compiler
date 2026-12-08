@@ -27,7 +27,7 @@ bool TypeChecker::TypeCheckerImpl::ChkTupleLit(ASTContext& ctx, ModalTy target, 
         tl.SetTy(TypeManager::GetNonNullTy(tl.GetTy()));
         return false;
     }
-    auto tupleTy = StaticCast<TupleTy*>(targetTy.Ty());
+    auto tupleTy = StaticCast<TupleTy>(targetTy.Ty());
     auto typeArgs = tupleTy->typeArgs;
     if (typeArgs.size() != tl.children.size()) {
         tl.SetTy(Synthesize({ctx, SynPos::EXPR_ARG}, &tl));
@@ -36,7 +36,6 @@ bool TypeChecker::TypeCheckerImpl::ChkTupleLit(ASTContext& ctx, ModalTy target, 
         return false;
     }
     // If the size of target elemTys and elements are equal, check one by one.
-    std::vector<ModalTy> realElemTys;
     for (size_t i = 0; i < typeArgs.size(); ++i) {
         CJC_NULLPTR_CHECK(tl.children[i]);
         // apply modal to each element type
@@ -48,28 +47,20 @@ bool TypeChecker::TypeCheckerImpl::ChkTupleLit(ASTContext& ctx, ModalTy target, 
             tl.SetTy(Synthesize({ctx, SynPos::EXPR_ARG}, &tl));
             ReplaceIdealTy(tl);
             return false;
-        } else {
-            realElemTys.push_back(tl.children[i]->GetTy());
         }
     }
-    // Should use SetTy(), but have bugs on ideal type, use Join() instead at current stage.
-    // TupleLit allow elements been boxed by given target type.
-    // Eg. Option<Int64>*Option<Int64> <=> (1,1) or I1*I1 <=> (1,1) where Int64 extends I1 allow box.
-    // UnboxOptionType drops Option's modal; restore it on the tuple (e.g. ?(K,V)@local! → Tuple@local!).
+    // Keep the target element types for implicit boxing and restore the outer mode after unboxing Option.
+    // CheckLiteralMode rejects external @local! elements in non-Copyable elements of a @local! tuple.
     return CheckLiteralMode(ctx, tl, targetTy.With(target.Mode()));
 }
 
 ModalTy TypeChecker::TypeCheckerImpl::SynTupleLit(ASTContext& ctx, TupleLit& tl)
 {
     std::vector<DataTy> elemTy;
-    ModalInfo modal{static_cast<Mode>(0)};
     std::set<ModalTy> tys;
+    std::vector<Ptr<Expr>> literals;
     // Synthesize the type of each element.
     for (auto& it : tl.children) {
-        if (!it) {
-            tl.SetTy({TypeManager::GetInvalidTy()});
-            return tl.GetTy();
-        }
         if (!it->GetTy().IsCorrect()) {
             Synthesize({ctx, SynPos::EXPR_ARG}, it.get());
         }
@@ -79,9 +70,28 @@ ModalTy TypeChecker::TypeCheckerImpl::SynTupleLit(ASTContext& ctx, TupleLit& tl)
         if (ctx.inFuncArgLambdaBody == 0) {
             ReplaceIdealTy(*it);
         }
-        tys.emplace(it->GetTy());
-        elemTy.push_back(it->DataTy());
+        auto ty = it->GetTy();
+        auto lit = DynamicCast<LitConstExpr>(&UnwrapParenExpr(*it));
+        if (ty.IsCorrect() && ty.Mode().local == Mode::NOT && lit) {
+            // Primitive literals can adopt any mode and do not constrain tuple mode inference.
+            literals.emplace_back(it.get());
+            continue;
+        }
+        tys.emplace(ty);
     }
-    InferLiteralMode(ctx, tl, {typeManager.GetTupleTy(elemTy), JoinAndMeet::JoinMode(typeManager, tys)});
+    auto mode = JoinAndMeet::JoinMode(typeManager, tys);
+    if (!literals.empty() && mode.local == Mode::IDEAL) {
+        mode.local = Mode::NOT;
+    }
+    for (auto literal : literals) {
+        if (!Check(ctx, literal->GetTy().With(mode), literal)) {
+            tl.SetTy({TypeManager::GetInvalidTy()});
+            return tl.GetTy();
+        }
+    }
+    for (auto& it : tl.children) {
+        elemTy.emplace_back(it->DataTy());
+    }
+    InferLiteralMode(ctx, tl, {typeManager.GetTupleTy(elemTy), mode});
     return tl.GetTy();
 }
