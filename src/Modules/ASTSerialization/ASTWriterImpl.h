@@ -201,6 +201,10 @@ private:
     // filled. Runs to a fixpoint: saving a declaration can reserve more. Returns the
     // number of declarations actually saved.
     size_t FlushPreSavedDecls();
+    // Whether @p decl already owns a declaration slot (reserved or saved).
+    bool OwnsDeclSlot(const AST::Decl* decl) const;
+    // Whether any member of @p decl already owns a declaration slot.
+    bool HasSlotOwningMember(const AST::Decl& decl) const;
     // Check the declarations already saved for a duplicate exportId. The pre-flush check
     // in 'ExportAST' only sees the declarations known then; a flush can add more.
     void CheckSavedDeclsForConflictExportId() const;

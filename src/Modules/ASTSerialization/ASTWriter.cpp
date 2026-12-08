@@ -465,25 +465,14 @@ template <typename T> TVectorOffset<FormattedIndex> ASTWriter::ASTWriterImpl::Ge
     // A member that already owns a declaration slot must be reachable through its
     // container's body: the reader builds members only from 'body', so dropping it
     // would leave a resolvable index that loads to nullptr.
-    auto ownsSlot = [this](const Decl* d) { return preSavedDecls.count(d) != 0 || savedDeclMap.count(d) != 0; };
     // For LSP usage, when decl is not external, ignore all members, only keep the typeDecl it self.
     // A member that owns a declaration slot is still emitted: its index is already resolvable.
-    if (onlyVisibleSig && decl.TestAttr(AST::Attribute::PRIVATE)) {
-        bool memberOwnsSlot = false;
-        for (auto& member : decl.GetMemberDeclPtrs()) {
-            CJC_NULLPTR_CHECK(member);
-            if (ownsSlot(member.get())) {
-                memberOwnsSlot = true;
-                break;
-            }
-        }
-        if (!memberOwnsSlot) {
-            return builder.CreateVector<FormattedIndex>(body);
-        }
+    if (onlyVisibleSig && decl.TestAttr(AST::Attribute::PRIVATE) && !HasSlotOwningMember(decl)) {
+        return builder.CreateVector<FormattedIndex>(body);
     }
 
     // Check if a decl should be exported
-    auto shouldExportDecl = [&decl, onlyVisibleSig, &ownsSlot, this](const Decl* d) -> bool {
+    auto shouldExportDecl = [&decl, onlyVisibleSig, this](const Decl* d) -> bool {
         // Because member variables determine the memory layout of a type, all of its member variables should be
         // stored in cjo as long as the type is externally visible.
         const bool isInstMemberVar = d->astKind == ASTKind::VAR_DECL && !d->TestAttr(Attribute::STATIC);
@@ -493,7 +482,7 @@ template <typename T> TVectorOffset<FormattedIndex> ASTWriter::ASTWriterImpl::Ge
         }
         // A declaration slot must be filled through some container's body, so a member
         // owning one wins over the LSP visibility filter below.
-        if (ownsSlot(d)) {
+        if (OwnsDeclSlot(d)) {
             return true;
         }
         // For LSP usage, we can ignore invisible members.
@@ -908,6 +897,22 @@ size_t ASTWriter::ASTWriterImpl::FlushPreSavedDecls()
         ++saved;
     }
     return saved;
+}
+
+bool ASTWriter::ASTWriterImpl::OwnsDeclSlot(const Decl* decl) const
+{
+    return preSavedDecls.count(decl) != 0 || savedDeclMap.count(decl) != 0;
+}
+
+bool ASTWriter::ASTWriterImpl::HasSlotOwningMember(const Decl& decl) const
+{
+    for (auto& member : decl.GetMemberDeclPtrs()) {
+        CJC_NULLPTR_CHECK(member);
+        if (OwnsDeclSlot(member.get())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void ASTWriter::ASTWriterImpl::CheckSavedDeclsForConflictExportId() const
