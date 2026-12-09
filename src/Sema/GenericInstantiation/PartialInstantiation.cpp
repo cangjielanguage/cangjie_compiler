@@ -714,9 +714,11 @@ OwnedPtr<MemberAccess> PartialInstantiation::InstantiateMemberAccess(const Membe
     expr->callOrPattern = ma.callOrPattern;
     expr->foundUpperBoundMap = ma.foundUpperBoundMap;
     expr->isExposedAccess = ma.isExposedAccess;
+    expr->leftAnglePos = ma.leftAnglePos;
     for (auto& it : ma.typeArguments) {
         expr->typeArguments.push_back(InstantiateType(it.get(), visitor));
     }
+    expr->rightAnglePos = ma.rightAnglePos;
     return expr;
 }
 
