@@ -244,6 +244,7 @@ void GIM::GenericInstantiationManagerImpl::GenericInstantiatePackage(Package& pk
         Walker(curPkg, instantiationWalkerID, instantiator, contextReset).Walk();
     }
     Utils::ProfileRecorder::Stop("GenericInstantiatePackage", "instantiate");
+    AttachContextualMembers();
     Utils::ProfileRecorder::Start("GenericInstantiatePackage", "testManager::HandleCreateMock");
     testManager->HandleCreateMock(*curPkg);
     Utils::ProfileRecorder::Stop("GenericInstantiatePackage", "testManager::HandleCreateMock");
@@ -711,8 +712,8 @@ Ptr<FuncDecl> GIM::GenericInstantiationManagerImpl::FindImplFuncForAbstractFunc(
     if (ShouldSkipAbstractFuncResolution(ty.Ty(), fd)) {
         return &fd;
     }
-    OverrideFunctionResolver resolver(typeManager);
-    MemberFuncsWithInstTys funcs = resolver.GetInstMemberFuncWithInstTy(ty.Ty(), fd.identifier);
+    MemberFuncsWithInstTys funcs =
+        typeManager.GetOverrideResolver().GetInstMemberFuncWithInstTy(ty.Ty(), fd.identifier);
     // The returned function list is matched only by identifier; functions in 'funcs' are not overrides
     // of each other, only possibly overloads.
     for (MemberFuncWithInstTys func : funcs) {
@@ -721,7 +722,8 @@ Ptr<FuncDecl> GIM::GenericInstantiationManagerImpl::FindImplFuncForAbstractFunc(
         }
         bool isInDiffDecl = func.first->outerDecl != GetGeneralDecl(*fd.outerDecl, true);
         // Query the type of the actually overridden version via the semantically resolved target.
-        auto matchedInstTy = resolver.GetMatchedFuncInstTyByGivenTarget(func, fd, targetBaseTy.Ty());
+        auto matchedInstTy = typeManager.GetOverrideResolver().GetMatchedFuncInstTyByGivenTarget(
+            func, fd, targetBaseTy.Ty());
         if (!isInDiffDecl || !Ty::IsTyCorrect(matchedInstTy)) {
             continue;
         }
@@ -756,6 +758,120 @@ Ptr<AST::Decl> GIM::GenericInstantiationManagerImpl::ReinstantiatedPartialMember
     return partialDecl;
 }
 
+Ptr<Decl> GIM::GenericInstantiationManagerImpl::InstantiateMemberInContext(
+    const GenericInfo& parentInfo, InheritableDecl& parent, Decl& genericMember)
+{
+    auto& membersOfParent = contextualMembers[&parent];
+    if (auto found = membersOfParent.find(&genericMember); found != membersOfParent.end()) {
+        return found->second;
+    }
+    TypeSubst g2gTyMap = {};
+    if (auto fd = DynamicCast<FuncDecl*>(&genericMember); fd && IsGenericFuncWithDefaultParam(*fd)) {
+        BuildGenericsTyMap(*fd, g2gTyMap);
+    }
+    VisitFunc instantiateType = [this, &parentInfo, &parent, &g2gTyMap](Node& genericNode, Node& clonedNode) {
+        PerformTyInstantiationDuringClone(genericNode, clonedNode, parentInfo, g2gTyMap);
+        PerformUpdateAttrDuringClone(genericNode, clonedNode);
+        if (auto decl = DynamicCast<Decl*>(&clonedNode); decl && decl->outerDecl == parentInfo.decl) {
+            decl->outerDecl = &parent;
+        }
+        // Nested bodies also keep back-pointers to the generic parent. The class-body clone fixes them
+        // because the parent is cloned in the same pass; cloning a single member has to fix them here.
+        if (auto body = DynamicCast<FuncBody*>(&clonedNode); body) {
+            if (body->parentClassLike == parentInfo.decl) {
+                body->parentClassLike = DynamicCast<ClassLikeDecl*>(&parent);
+            }
+            if (body->parentStruct == parentInfo.decl) {
+                body->parentStruct = DynamicCast<StructDecl*>(&parent);
+            }
+            if (body->parentEnum == parentInfo.decl) {
+                body->parentEnum = DynamicCast<EnumDecl*>(&parent);
+            }
+        }
+    };
+    auto clonedDecl = PartialInstantiation::Instantiate<Decl>(&genericMember, instantiateType);
+    if (!clonedDecl) {
+        return nullptr;
+    }
+    clonedDecl->genericDecl = &genericMember;
+    auto clonedPtr = clonedDecl.get();
+    pendingContextualMembers.emplace_back(&parent, std::move(clonedDecl));
+    // The clone is owned by its parent nominal. Registering it in instantiatedDeclsMap would make
+    // AST2CHIR collect it twice: once as a member of the instantiated nominal and again as a
+    // top-level instantiation of the generic member, which translates its body concurrently twice.
+    membersOfParent.emplace(&genericMember, clonedPtr);
+    // Walking the member on its own does not pass through the instantiated nominal, so install it as
+    // the instantiation context: recording used extends and resolving parent types inside the body
+    // both read 'structContext'.
+    const bool pushContext = structContext.empty() || structContext.back() != &parent;
+    if (pushContext) {
+        structContext.push_back(&parent);
+    }
+    // An eagerly cloned member contributes its used extends while its nominal is recorded; a member
+    // cloned later has to record them itself, before its body is walked.
+    RecordExtend(*clonedPtr);
+    // Instantiate the demands inside the new member body right away.
+    Walker(clonedPtr, instantiationWalkerID, instantiator, contextReset).Walk();
+    if (pushContext) {
+        structContext.pop_back();
+    }
+    return clonedPtr;
+}
+
+void GIM::GenericInstantiationManagerImpl::AttachContextualMembers()
+{
+    // Appending members while a nominal is being walked would invalidate the walker, so the clones are
+    // attached only after the instantiation walk has finished. A clone has to live in its parent's member
+    // list: CHIR resolves an instance member's parent custom type from the nominal that owns it.
+    for (auto& [parent, clonedDecl] : pendingContextualMembers) {
+        parent->GetMemberDecls().emplace_back(std::move(clonedDecl));
+    }
+    pendingContextualMembers.clear();
+}
+
+Ptr<Decl> GIM::GenericInstantiationManagerImpl::FindContextualMember(
+    Ptr<Decl> structDecl, Ptr<Decl> targetToFind, bool isGetter)
+{
+    if (!structDecl) {
+        return nullptr;
+    }
+    auto ctx = contextualMembers.find(structDecl);
+    if (ctx == contextualMembers.end()) {
+        return nullptr;
+    }
+    auto found = ctx->second.find(targetToFind);
+    if (found == ctx->second.end()) {
+        return nullptr;
+    }
+    return GetUsedMemberDecl(*found->second, isGetter);
+}
+
+bool GIM::GenericInstantiationManagerImpl::ShouldInstantiateMemberOnDemand(
+    const Decl& targetToFind, bool inRearrange, const Decl& structDecl) const
+{
+    // The member was not cloned eagerly. Create it on demand in the enclosing instantiation context;
+    // it is attached to the instantiated parent and rearranged like an eager clone. Only function
+    // members are materialized on demand. Static variables/initializers are never cloned into an
+    // instantiation: their symbols stay generic so all instantiations share them.
+    return !inRearrange && curTriggerNode && curTriggerNode->visitedByWalkerID == instantiationWalkerID &&
+        targetToFind.astKind == ASTKind::FUNC_DECL && !IsStaticInitializer(targetToFind) &&
+        !targetToFind.TestAttr(Attribute::ENUM_CONSTRUCTOR) && structDecl.IsNominalDecl();
+}
+
+Ptr<Decl> GIM::GenericInstantiationManagerImpl::FinalizeInstantiatedMember(const GenericInfo& genericInfo,
+    Decl& structDecl, Decl& targetToFind, bool isGetter, Ptr<Decl> resultDecl, size_t memberIndex)
+{
+    CJC_ASSERT(resultDecl);
+    // NOTE: If member decl has both 'GENERIC', 'GENERIC_INSTANTIATED' an 'UNREACHABLE' attributes,
+    // means current is imported partially instantiated. It needs to be replaced by re-instantiated version.
+    if (resultDecl->TestAttr(Attribute::GENERIC, Attribute::GENERIC_INSTANTIATED, Attribute::UNREACHABLE)) {
+        // 'membersIndexMap' is built over the generic declaration, so its index does not account for members
+        // that were skipped while cloning. Use the position in the instantiated member list instead.
+        resultDecl = ReinstantiatedPartialMemberDecl(genericInfo, structDecl, targetToFind, memberIndex);
+    }
+    return GetUsedMemberDecl(*resultDecl, isGetter);
+}
+
 Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedMemberTarget(
     ModalTy baseTy, Decl& target, bool inRearrange)
 {
@@ -779,6 +895,9 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedMemberTarget(
         structDecl = GetInstantiatedDeclWithGenericInfo(genericInfo);
     }
     auto [isGetter, targetToFind] = GetRealMemberDecl(target);
+    if (auto contextual = FindContextualMember(structDecl, targetToFind, isGetter); contextual) {
+        return contextual;
+    }
     auto foundIndex = membersIndexMap.find(targetToFind);
     // Function's outerDecl must been instantiated.
     if (!structDecl || foundIndex == membersIndexMap.end()) {
@@ -793,17 +912,18 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedMemberTarget(
     auto found = std::find_if(members.begin(), members.end(),
         [tmpTarget](auto& member) { return PartialInstantiation::GetGeneralDecl(*member) == tmpTarget; });
     if (found == members.end()) {
+        if (ShouldInstantiateMemberOnDemand(*targetToFind, inRearrange, *structDecl)) {
+            auto created = InstantiateMemberInContext(
+                genericInfo, *StaticCast<InheritableDecl*>(structDecl), *targetToFind);
+            if (created) {
+                return GetUsedMemberDecl(*created, isGetter);
+            }
+        }
         return &target;
     }
-    Ptr<Decl> resultDecl = found->get();
-    CJC_ASSERT(resultDecl);
-    // NOTE: If member decl has both 'GENERIC', 'GENERIC_INSTANTIATED' an 'UNREACHABLE' attributes,
-    // means current is imported partially instantiated. It needs to be replaced by re-instantiated version.
-    if (resultDecl->TestAttr(Attribute::GENERIC, Attribute::GENERIC_INSTANTIATED, Attribute::UNREACHABLE)) {
-        resultDecl = ReinstantiatedPartialMemberDecl(genericInfo, *structDecl, *targetToFind, foundIndex->second);
-    }
-    resultDecl = GetUsedMemberDecl(*resultDecl, isGetter);
-    return resultDecl;
+    auto memberIndex = static_cast<size_t>(std::distance(members.begin(), found));
+    return FinalizeInstantiatedMember(
+        genericInfo, *structDecl, *targetToFind, isGetter, found->get(), memberIndex);
 }
 
 void GIM::GenericInstantiationManagerImpl::GenericMemberAccessInstantiate(MemberAccess& ma)

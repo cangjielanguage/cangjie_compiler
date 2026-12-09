@@ -29,7 +29,7 @@ Ptr<Value> Translator::Visit(const AST::ExtendDecl& decl)
 
     // step 3: set member func
     for (auto& member : decl.members) {
-        if (member->IsCommonMatchedWithSpecific()) {
+        if (IsUnusedImportedDecl(*member) || member->IsCommonMatchedWithSpecific()) {
             /**
              * Source Definitions:
              *   // common.cj

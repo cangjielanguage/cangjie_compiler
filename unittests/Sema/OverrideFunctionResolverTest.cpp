@@ -7,8 +7,8 @@
 /**
  * @file
  *
- * Unit tests for OverrideFunctionResolver, the on-demand query + static cache
- * introduced by the generic instantiation pointer-rearrange refactor
+ * Unit tests for OverrideFunctionResolver, the on-demand query + per-resolver
+ * cache introduced by the generic instantiation pointer-rearrange refactor
  * (SR.IR20260706000885.011).
  *
  * These UTs cover only the small set of internal states that ST cannot assert
@@ -28,7 +28,7 @@
 
 #include "gtest/gtest.h"
 
-// Open private members so the static cache (instTy2MembersCache) can be inspected
+// Open private members so the per-resolver cache (instTy2MembersCache) can be inspected
 // directly for the cache-lifecycle assertions. Must precede the resolver header.
 #define private public
 #include "TestCompilerInstance.h"
@@ -114,13 +114,11 @@ protected:
 #endif
         invocation.globalOptions.ReadPathsFromEnvironmentVars(GetEnvironmentVars());
         Cangjie::MacroProcMsger::GetInstance().CloseMacroSrv();
-        // Each case starts from a clean cache so ordering between tests does not matter.
-        OverrideFunctionResolver::ClearCache();
+        // The cache is per resolver object now, so each case starts from a clean one.
     }
 
     void TearDown() override
     {
-        OverrideFunctionResolver::ClearCache();
 #ifdef _WIN32
         if (savedCangjieHome.empty()) {
             _putenv_s("CANGJIE_HOME", "");
@@ -245,7 +243,7 @@ protected:
 // DT: module-interference interface 2, case 1 (cache miss computes) + case 2 (hit is stable) +
 //     case 3 (ClearCache re-miss, no stale hit). White-box #18 / focus #3.
 //
-// The static cache is keyed by (instBaseTy, identifier). A first query must populate it,
+// The per-resolver cache is keyed by (instBaseTy, identifier). A first query must populate it,
 // a second query must return the cached value, and after ClearCache a re-query must recompute
 // rather than serve a stale entry. ST can only observe runtime stdout, never these transitions.
 TEST_F(OverrideFunctionResolverTest, CacheLifecycleMissHitAndReset)
@@ -271,18 +269,15 @@ main(): Int64 { return 0 }
     auto baseTy = cls->DataTy();
     const std::string id = "foo";
 
-    // NOTE: Compile(GENERIC_INSTANTIATION) itself calls GetInstMemberFuncWithInstTy during
-    // instantiation, so the cache is already populated for (baseTy, "foo") by the time we
-    // reach here. Clear again so the first query below is a genuine miss.
-    OverrideFunctionResolver::ClearCache();
-    ASSERT_TRUE(OverrideFunctionResolver::instTy2MembersCache.empty());
+    // The resolver is freshly constructed for this test, so the first query below is a genuine
+    // miss; GI's own resolver cache is a separate object.
+    ASSERT_TRUE(resolver.instTy2MembersCache.empty());
 
     // Case 1: first query is a cache miss -> computed and written into the cache.
     MemberFuncsWithInstTys first = resolver.GetInstMemberFuncWithInstTy(baseTy, id);
     ASSERT_FALSE(first.empty());
     auto key = std::make_pair(baseTy, id);
-    EXPECT_NE(OverrideFunctionResolver::instTy2MembersCache.find(key),
-        OverrideFunctionResolver::instTy2MembersCache.end());
+    EXPECT_NE(resolver.instTy2MembersCache.find(key), resolver.instTy2MembersCache.end());
 
     // Case 2: second query is a cache hit -> identical contents, no recomputation.
     MemberFuncsWithInstTys second = resolver.GetInstMemberFuncWithInstTy(baseTy, id);
@@ -295,10 +290,10 @@ main(): Int64 { return 0 }
 
     // Case 3: ClearCache resets to empty; re-query re-misses but yields the same result,
     // i.e. no stale hit serving a wrong entry.
-    OverrideFunctionResolver::ClearCache();
-    EXPECT_TRUE(OverrideFunctionResolver::instTy2MembersCache.empty());
+    resolver.ClearCache();
+    EXPECT_TRUE(resolver.instTy2MembersCache.empty());
     MemberFuncsWithInstTys third = resolver.GetInstMemberFuncWithInstTy(baseTy, id);
-    EXPECT_FALSE(OverrideFunctionResolver::instTy2MembersCache.empty());
+    EXPECT_FALSE(resolver.instTy2MembersCache.empty());
     ASSERT_EQ(first.size(), third.size());
     for (auto& entry : first) {
         auto it = third.find(entry.first);
@@ -334,9 +329,8 @@ main(): Int64 { return 0 }
     ASSERT_TRUE(cls->GetTy());
 
     OverrideFunctionResolver resolver(*instance->typeManager);
-    // ClearCache first: GI has already queried foo on A during compilation, so the cache holds a
-    // result. We want to observe a fresh computation to exercise the dedup path deterministically.
-    OverrideFunctionResolver::ClearCache();
+    // The resolver is fresh, so this query observes a fresh computation and exercises the dedup
+    // path deterministically (GI's own resolver cache is a separate object).
     MemberFuncsWithInstTys funcs = resolver.GetInstMemberFuncWithInstTy(cls->DataTy(), "foo");
     ASSERT_FALSE(funcs.empty());
 

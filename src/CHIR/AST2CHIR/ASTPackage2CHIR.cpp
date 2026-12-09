@@ -171,6 +171,9 @@ void AST2CHIR::CollectInstantiatedDecls(const AST::Decl& decl)
 
 void AST2CHIR::CollectFuncDecl(AST::FuncDecl& funcDecl)
 {
+    if (IsUnusedImportedDecl(funcDecl)) {
+        return;
+    }
     // Do not collect intrinsic functions, in order to reduce the size of package.
     if (funcDecl.TestAttr(AST::Attribute::INTRINSIC)) {
         return;
@@ -191,6 +194,9 @@ void AST2CHIR::CollectFuncDecl(AST::FuncDecl& funcDecl)
 
 void AST2CHIR::CollectMemberDecl(AST::Decl& decl)
 {
+    if (IsUnusedImportedDecl(decl)) {
+        return;
+    }
     if (auto funcDecl = DynamicCast<AST::FuncDecl*>(&decl); funcDecl) {
         CollectFuncDecl(*funcDecl);
     } else if (auto propDecl = DynamicCast<AST::PropDecl*>(&decl); propDecl) {
@@ -354,6 +360,9 @@ void AST2CHIR::CollectImportedGenericInstantiatedDecl(
     const AST::Package& node, std::unordered_set<std::string>& mangledNameSet)
 {
     for (auto& decl : node.genericInstantiatedDecls) {
+        if (IsUnusedImportedDecl(*decl)) {
+            continue;
+        }
         auto genericDecl = decl->genericDecl;
 
         // We collect imported Instantiated decls in the current step, and Instantiated decls in current package will be
@@ -403,6 +412,9 @@ void AST2CHIR::CollectImportedGlobalOrStaticVarDecl(AST::VarDecl& varDecl)
 
 void AST2CHIR::CollectImportedGenericDecl(AST::Decl& decl)
 {
+    if (IsUnusedImportedDecl(decl)) {
+        return;
+    }
     // 1. imported generic func decl
     // 2. imported generic nominal decl
     //   2.1 member var decl of imported generic nominal decl
@@ -444,10 +456,10 @@ void AST2CHIR::CollectFuncDeclToList(AST::FuncDecl& func, std::vector<Ptr<const 
 void AST2CHIR::CollectImportedPropDecl(AST::PropDecl& propDecl)
 {
     for (auto& it : propDecl.getters) {
-        CollectImportedFuncDeclAndDesugarParams(StaticCast<AST::FuncDecl&>(*it));
+        CollectImportedDeclUsedInCurPkg(*it);
     }
     for (auto& it : propDecl.setters) {
-        CollectImportedFuncDeclAndDesugarParams(StaticCast<AST::FuncDecl&>(*it));
+        CollectImportedDeclUsedInCurPkg(*it);
     }
 }
 
@@ -461,7 +473,7 @@ void AST2CHIR::CollectImportedDeclUsedInCurPkg(AST::Decl& decl)
     }
     // Don't need to collect imported decl that is not used in current package.
     // The import package of cjdb mock might indeed have the "IMPORTED" attribute.
-    if (decl.TestAttr(AST::Attribute::IMPORTED) && !decl.isUsedImports) {
+    if (IsUnusedImportedDecl(decl)) {
         return;
     }
     // 1. imported generic decl
@@ -643,7 +655,7 @@ void AST2CHIR::CreateFuncSignatureAndSetGlobalCache(const AST::FuncDecl& funcDec
             fn->EnableAttr(Attribute::SKIP_ANALYSIS);
         }
     }
-    if (!funcDecl.TestAttr(AST::Attribute::ABSTRACT)) {
+    if (!funcDecl.TestAttr(AST::Attribute::ABSTRACT) && !IsUnusedImportedDecl(funcDecl)) {
         fn->InitBody(*builder.CreateBlockGroup(*fn));
     }
 
@@ -1278,7 +1290,7 @@ void AST2CHIR::TranslateNominalDecls(const AST::Package& pkg)
     std::unordered_map<const AST::FuncDecl*, std::vector<AST::FuncDecl*>> genericFuncMap;
     for (auto& decl : pkg.genericInstantiatedDecls) {
         // only care about member func decl
-        if (decl->astKind != AST::ASTKind::FUNC_DECL || decl->outerDecl == nullptr) {
+        if (decl->astKind != AST::ASTKind::FUNC_DECL || decl->outerDecl == nullptr || IsUnusedImportedDecl(*decl)) {
             continue;
         }
         auto funcDecl = StaticCast<AST::FuncDecl*>(decl.get());

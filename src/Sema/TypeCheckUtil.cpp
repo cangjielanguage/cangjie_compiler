@@ -1861,4 +1861,50 @@ bool IsPossibleTrailingClosureParam(DataTy ty)
     auto realTy = UnboxOptionType({ty});
     return realTy->IsFunc() || realTy->IsGeneric();
 }
+
+const std::vector<ImplicitRuntimeDecl>& GetImplicitRuntimeDecls()
+{
+    // Keep in sync with the symbol names in CodeGen (CJNativeIntrinsicsCall.cpp / EmitPackageIR.cpp).
+    static const std::vector<ImplicitRuntimeDecl> decls = {
+        // Top-level functions emitted by codegen or the runtime.
+        {"", "CJ_CORE_ExecAtexitCallbacks", false},
+        {"", "getCommandLineArgs", false},
+        {"", "eprintln", false},
+        {"", "handleException", false},
+        {"", "createOverflowExceptionMsg", false},
+        {"", "createArithmeticExceptionMsg", false},
+        // Members emitted by codegen/runtime: exception constructors, stack traces, thread/future entry points.
+        {"OutOfMemoryError", "init", false},
+        {"NegativeArraySizeException", "init", false},
+        {"IndexOutOfBoundsException", "init", false},
+        {"SpawnException", "init", false},
+        {"Exception", "init", false},
+        {"Error", "printStackTrace", false},
+        {"Exception", "printStackTrace", false},
+        {"Future", "execute", false},
+        {"Future", "executeClosure", false},
+        {"Thread", "setRuntimeCJThreadHandle", false},
+        // The sanitizer coverage pass inserts these calls after import marking.
+        {"LibC", "mallocCString", true},
+        {"CString", "size", true},
+    };
+    return decls;
+}
+
+bool IsImplicitRuntimeMember(const FuncDecl& func)
+{
+    if (func.fullPackageName != CORE_PACKAGE_NAME || func.outerDecl == nullptr) {
+        return false;
+    }
+    auto& outerId = func.outerDecl->identifier.Val();
+    for (auto& decl : GetImplicitRuntimeDecls()) {
+        if (decl.sancovOnly || decl.typeName.empty()) {
+            continue;
+        }
+        if (outerId == decl.typeName && func.identifier.Val() == decl.memberName) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace Cangjie::TypeCheckUtil

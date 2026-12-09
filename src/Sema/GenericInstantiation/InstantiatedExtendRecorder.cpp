@@ -138,13 +138,13 @@ void GenericInstantiationManager::InstantiatedExtendRecorder::RecordExtendForMem
 void GenericInstantiationManager::InstantiatedExtendRecorder::RecordImplExtendDecl(
     ModalTy ty, FuncDecl& fd, ModalTy upperTy)
 {
-    OverrideFunctionResolver resolver(typeManager);
-    MemberFuncsWithInstTys funcs = resolver.GetInstMemberFuncWithInstTy(ty.Ty(), fd.identifier);
+    MemberFuncsWithInstTys funcs =
+        typeManager.GetOverrideResolver().GetInstMemberFuncWithInstTy(ty.Ty(), fd.identifier);
     Ptr<Decl> extend = nullptr;
     // All candidates have satisfied functions, choose most matched decl.
     auto baseTy = Ty::IsTyCorrect(upperTy) ? upperTy : ty;
     for (MemberFuncWithInstTys func : funcs) {
-        auto matchedInstTy = resolver.GetMatchedFuncInstTyByGivenTarget(func, fd, baseTy.Ty());
+        auto matchedInstTy = typeManager.GetOverrideResolver().GetMatchedFuncInstTyByGivenTarget(func, fd, baseTy.Ty());
         if (!Ty::IsTyCorrect(matchedInstTy)) {
             continue;
         }

@@ -22,7 +22,6 @@
 #include "OverrideFunctionResolver.h"
 #include "TypeCheckUtil.h"
 
-#include "cangjie/AST/Utils.h"
 #include "cangjie/Utils/CheckUtils.h"
 
 namespace Cangjie {
@@ -63,6 +62,7 @@ bool NeedsTypeArgNormalization(const Ty& ty)
 TypeManager::TypeManager()
 {
     topScope = new TyVarScope(*this);
+    overrideResolver = MakeOwned<OverrideFunctionResolver>(*this);
 }
 
 TypeManager::~TypeManager()
@@ -2447,6 +2447,12 @@ bool TypeManager::IsFuncDeclEqualType(const FuncDecl& decl, const FuncDecl& func
     return IsFuncDeclSubType(decl, funcDecl) && IsFuncDeclSubType(funcDecl, decl);
 }
 
+OverrideFunctionResolver& TypeManager::GetOverrideResolver()
+{
+    CJC_NULLPTR_CHECK(overrideResolver);
+    return *overrideResolver;
+}
+
 Ptr<const AST::FuncDecl> TypeManager::GetTopOverriddenFuncDecl(const AST::FuncDecl* funcDecl)
 {
     CJC_NULLPTR_CHECK(funcDecl);
@@ -2454,7 +2460,7 @@ Ptr<const AST::FuncDecl> TypeManager::GetTopOverriddenFuncDecl(const AST::FuncDe
     MemberFuncSet tops;
     {
         std::lock_guard<std::mutex> lock(overrideResolverImplMutex);
-        tops = OverrideFunctionResolver(*this).GetTopOverriddenFuncs(*funcDecl->outerDecl->DataTy(), *seed);
+        tops = overrideResolver->GetTopOverriddenFuncs(*funcDecl->outerDecl->DataTy(), *seed);
     }
     if (!tops.empty()) {
         return *tops.begin();

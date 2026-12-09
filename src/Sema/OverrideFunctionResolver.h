@@ -78,18 +78,38 @@ public:
     MemberFuncSet GetTopOverriddenFuncs(AST::Ty& instBaseTy, const AST::FuncDecl& funcDecl);
 
     /**
-     * Clear the global cache.
+     * Clear this resolver's cache.
      */
-    static void ClearCache();
+    void ClearCache();
 
 private:
-    using TopOverriddenFuncsCache =
-        std::unordered_map<std::pair<Ptr<AST::Ty>, Ptr<const AST::FuncDecl>>, MemberFuncSet, HashPair>;
+    using TopOverriddenKey = std::pair<Ptr<AST::Ty>, Ptr<const AST::FuncDecl>>;
+    // Only nodes whose declaration is marked IN_REFERENCE_CYCLE are registered here; acyclic walks
+    // need no recursion-stack tracking.
+    using TopOverriddenInProgress = std::unordered_set<TopOverriddenKey, HashPair>;
 
-    // Share completed subproblems within one query, without retaining AST pointers
-    // across compiler stages, incremental compilations, or independent queries.
+    // Cycle handling cannot use IN_REFERENCE_CYCLE alone: the attribute marks participation in a
+    // cycle, not the current stack position, so a cyclic root must still detect re-entry.
     MemberFuncSet GetTopOverriddenFuncs(
-        AST::Ty& instBaseTy, const AST::FuncDecl& funcDecl, TopOverriddenFuncsCache& cache);
+        AST::Ty& instBaseTy, const AST::FuncDecl& funcDecl, TopOverriddenInProgress& inProgress);
+    /** Collect the top-most overridden functions among the super types of @p baseDecl. */
+    MemberFuncSet CollectTopOverriddenInSupers(AST::Ty& instBaseTy, Ptr<AST::InheritableDecl> baseDecl,
+        const AST::FuncDecl& funcDecl, TopOverriddenInProgress& inProgress);
+    struct TopOverriddenInProgressGuard {
+        TopOverriddenInProgress& inProgress;
+        TopOverriddenKey key;
+        bool active;
+        TopOverriddenInProgressGuard(TopOverriddenInProgress& inProgress, const TopOverriddenKey& key, bool active)
+            : inProgress(inProgress), key(key), active(active)
+        {
+        }
+        ~TopOverriddenInProgressGuard()
+        {
+            if (active) {
+                inProgress.erase(key);
+            }
+        }
+    };
 
     /**
      * Collect member functions from a declaration.
@@ -153,9 +173,13 @@ private:
     // Dependencies
     TypeManager* typeManager = nullptr;
 
-    // Global cache to store results for faster lookup
-    static std::unordered_map<std::pair<AST::DataTy, std::string>, MemberFuncsWithInstTys, HashPair>
-        instTy2MembersCache;
+    // Per-resolver cache to store results for faster lookup. A long-lived resolver (e.g. the one
+    // owned by the generic instantiation manager) is shared by all its call sites.
+    using InstTy2Members = std::unordered_map<std::pair<AST::DataTy, std::string>, MemberFuncsWithInstTys, HashPair>;
+    InstTy2Members instTy2MembersCache;
+
+    using FuncDecl2TopOverridden = std::unordered_map<TopOverriddenKey, MemberFuncSet, HashPair>;
+    FuncDecl2TopOverridden topOverridenCache;
 };
 
 } // namespace Cangjie

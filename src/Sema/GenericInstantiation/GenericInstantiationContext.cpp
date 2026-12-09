@@ -39,8 +39,10 @@ void GIM::GenericInstantiationManagerImpl::ClearCache()
     intersectionTyStatus.clear();
     declInstantiationByTypeMap.clear();
     instantiatedDeclsMap.clear();
+    contextualMembers.clear();
+    pendingContextualMembers.clear();
     membersIndexMap.clear();
-    OverrideFunctionResolver::ClearCache();
+    typeManager.GetOverrideResolver().ClearCache();
 }
 
 /**

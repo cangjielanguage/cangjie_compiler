@@ -61,7 +61,7 @@ private:
     const bool exportForTest;
     OwnedPtr<MockManager> mockManager {nullptr};
     OwnedPtr<MockSupportManager> mockSupportManager {nullptr};
-    Ptr<MockUtils> mockUtils {nullptr};
+    Ptr<MockUtils> mockUtils{nullptr};
 
     Ptr<AST::ClassDecl> GenerateMockClassIfNeededAndGet(const AST::CallExpr& callExpr, AST::Package& pkg);
     void GenerateAccessors(AST::Package& pkg);

@@ -38,4 +38,39 @@ PackageRelation GetPackageRelation(const std::string& srcFullPkgName, const std:
 
     return srcPath.front() == targetPath.front() ? PackageRelation::SAME_MODULE : PackageRelation::NONE;
 }
+
+namespace {
+bool IsFrozenFuncCompiledHere(const AST::FuncDecl& funcDecl, const GlobalOptions& opts)
+{
+    return opts.IsCHIROptimizationLevelOverO2() && funcDecl.isFrozen && !funcDecl.TestAttr(AST::Attribute::ABSTRACT);
+}
+} // namespace
+
+bool IsImportedDeclBodyCompiled(const AST::Decl& decl, const GlobalOptions& opts)
+{
+    if (!decl.TestAttr(AST::Attribute::IMPORTED)) {
+        return false;
+    }
+    // 1. imported const func or var
+    if (decl.IsConst()) {
+        return true;
+    }
+    // 2. imported frozen func
+    if (decl.astKind == AST::ASTKind::FUNC_DECL) {
+        if (IsFrozenFuncCompiledHere(StaticCast<const AST::FuncDecl&>(decl), opts)) {
+            return true;
+        }
+    }
+    // 3. static member var, need to check static init func
+    if (decl.TestAttr(AST::Attribute::STATIC) && decl.astKind == AST::ASTKind::VAR_DECL && decl.outerDecl != nullptr &&
+        decl.outerDecl->IsNominalDecl()) {
+        for (auto& member : decl.outerDecl->GetMemberDecls()) {
+            if (member->TestAttr(AST::Attribute::CONSTRUCTOR) && member->TestAttr(AST::Attribute::STATIC) &&
+                IsImportedDeclBodyCompiled(*member, opts)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 } // namespace Cangjie::Modules
