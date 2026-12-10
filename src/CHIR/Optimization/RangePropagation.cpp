@@ -286,7 +286,7 @@ void RangePropagation::CheckVarrayIndex(const Ptr<IntrinsicBase>& intrin, const 
         auto index = args[i];
         auto indexRange = RangeAnalysis::GetSIntDomainFromState(state, index);
         if (indexRange.IsTop()) {
-            return;
+            continue;
         }
         SIntDomain varraySizeNode{ConstantRange{SInt{IntWidth::I64, static_cast<uint64_t>(size)}}, false};
         SIntDomain zeroNode{ConstantRange{SInt::Zero(IntWidth::I64)}, false};
