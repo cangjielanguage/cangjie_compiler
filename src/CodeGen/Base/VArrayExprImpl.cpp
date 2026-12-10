@@ -84,7 +84,11 @@ llvm::Value* CodeGen::GenerateVArrayBuilder(IRBuilder2& irBuilder, const CHIR::V
 {
     auto& cgMod = irBuilder.GetCGModule();
     auto varrayType = StaticCast<CHIR::VArrayType*>(varrayBuilder.GetResult()->GetType());
-    auto varrayLen = (cgMod | varrayBuilder.GetSize())->GetRawValue();
+    auto size = varrayType->GetSize();
+    if (size == 0) {
+        return irBuilder.CreateEntryAlloca(*CGType::GetOrCreate(cgMod, varrayType), "varray.empty");
+    }
+    auto varrayLen = irBuilder.getInt64(size);
 
     // The two constructors of VArrayBuilder fix which operand is the null placeholder:
     //   constructor        | item           | initFunc
