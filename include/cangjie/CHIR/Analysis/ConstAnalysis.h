@@ -920,7 +920,7 @@ private:
             }
         } else {
             if (lhsVal && rhsVal) {
-                return state.Update(dest, std::make_unique<ConstBoolVal>(lhsVal->GetVal() && rhsVal->GetVal()));
+                return state.Update(dest, std::make_unique<ConstBoolVal>(lhsVal->GetVal() || rhsVal->GetVal()));
             } else if ((lhsVal && lhsVal->GetVal()) || (rhsVal && rhsVal->GetVal())) {
                 return state.Update(dest, std::make_unique<ConstBoolVal>(true));
             }
