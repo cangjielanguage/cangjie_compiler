@@ -20,6 +20,7 @@
 #include "cangjie/Utils/ICEUtil.h"
 #include "flatbuffers/CjoFormat_generated.h"
 
+#include "cangjie/AST/CommonPartSerialization.h"
 #include "cangjie/AST/Create.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
@@ -462,8 +463,12 @@ template <typename T> TVectorOffset<FormattedIndex> ASTWriter::ASTWriterImpl::Ge
     std::unordered_set<Decl*> addedPlatformImpls;
     // Incr compilation need load ty by cached cjo, so not only cache visible signature
     bool onlyVisibleSig = !config.exportForIncr && !config.exportContent;
+    // A member that already owns a declaration slot must be reachable through its
+    // container's body: the reader builds members only from 'body', so dropping it
+    // would leave a resolvable index that loads to nullptr.
     // For LSP usage, when decl is not external, ignore all members, only keep the typeDecl it self.
-    if (onlyVisibleSig && decl.TestAttr(AST::Attribute::PRIVATE)) {
+    // A member that owns a declaration slot is still emitted: its index is already resolvable.
+    if (onlyVisibleSig && decl.TestAttr(AST::Attribute::PRIVATE) && !HasSlotOwningMember(decl)) {
         return builder.CreateVector<FormattedIndex>(body);
     }
 
@@ -473,12 +478,19 @@ template <typename T> TVectorOffset<FormattedIndex> ASTWriter::ASTWriterImpl::Ge
         // stored in cjo as long as the type is externally visible.
         const bool isInstMemberVar = d->astKind == ASTKind::VAR_DECL && !d->TestAttr(Attribute::STATIC);
         // For LSP usage, the invalid vpd will exists, we can ignore it.
-        if (d->doNotExport || d->astKind == AST::ASTKind::VAR_WITH_PATTERN_DECL ||
-            // For LSP usage, we can ignore invisible members.
-            (onlyVisibleSig && !d->IsExportedDecl())) {
+        if (d->doNotExport || d->astKind == AST::ASTKind::VAR_WITH_PATTERN_DECL) {
             return false;
         }
-        if (decl.astKind == AST::ASTKind::EXTEND_DECL && serializingCommon) {
+        // A declaration slot must be filled through some container's body, so a member
+        // owning one wins over the LSP visibility filter below.
+        if (OwnsDeclSlot(d)) {
+            return true;
+        }
+        // For LSP usage, we can ignore invisible members.
+        if (onlyVisibleSig && !d->IsExportedDecl()) {
+            return false;
+        }
+        if (IsCommonPartExtendSerialized(decl, serializingCommon)) {
             return true;
         }
         if (IsGenericInCommonSerialization(this->serializingCommon, *d)) {
@@ -752,6 +764,17 @@ void ASTWriter::ASTWriterImpl::ExportAST(const PackageDecl& package)
     for (auto decl : topLevelDeclsOrdered) {
         (void)GetDeclIndex(decl);
     }
+    // A type or annotation written above may have reserved a declaration slot without
+    // reaching the DFS list. Emit those before the implicit imports are frozen, so a
+    // drained declaration can still register its imported packages.
+    auto flushed = FlushPreSavedDecls();
+    // The check above only covered the DFS list. Drained declarations and their members
+    // got their exportId in the flush, so check every saved declaration again. The scan
+    // is idempotent, skips non-GLOBAL declarations, and raises the existing ICE on a
+    // real conflict.
+    if (flushed != 0 && diag.GetErrorCount() == 0) {
+        CheckSavedDeclsForConflictExportId();
+    }
     MarkImplicitExportOfImportSpec(*package.srcPackage);
 }
 
@@ -773,6 +796,28 @@ void ASTWriter::AST2FB(std::vector<uint8_t>& data, const PackageDecl& package) c
 
 void ASTWriter::ASTWriterImpl::AST2FB(std::vector<uint8_t>& data, const PackageDecl& package)
 {
+    // 'additionalSerializations' runs between 'ExportAST' and this call and may reserve
+    // declarations; flush them before any index vector is frozen.
+    auto flushed = FlushPreSavedDecls();
+    // 'ExportAST' checked the declarations known then; this flush may have emitted more,
+    // which must not share an exportId. The scan is idempotent.
+    if (flushed != 0 && diag.GetErrorCount() == 0) {
+        CheckSavedDeclsForConflictExportId();
+    }
+    // A declaration drained above may register the packages it references, but
+    // 'ExportAST' already froze the implicit imports ('MarkImplicitExportOfImportSpec').
+    // The first drain runs before that freeze; this one is after it, so the new packages
+    // must be appended and the per-file import vectors rebuilt before they are serialized.
+    if (!importedDeclPkgNames.empty() && package.srcPackage && !package.srcPackage->files.empty()) {
+        for (auto& pkgName : importedDeclPkgNames) {
+            package.srcPackage->files[0]->imports.emplace_back(CreateImportSpec(pkgName));
+        }
+        importedDeclPkgNames.clear();
+        allFileImports.clear();
+        for (auto& file : package.srcPackage->files) {
+            allFileImports.push_back(SaveFileImports(*file));
+        }
+    }
     auto cjcVersion = builder.CreateString(CANGJIE_VERSION);
     auto packageName = builder.CreateString(package.srcPackage->fullPackageName);
     auto dependencyInfo = builder.CreateString(packageDepInfo);
@@ -783,6 +828,10 @@ void ASTWriter::ASTWriterImpl::AST2FB(std::vector<uint8_t>& data, const PackageD
     flatbuffers::Offset<flatbuffers::Vector<TFileInfoOffset>> vfileInfo;
     if (serializingCommon) {
         vfileInfo = builder.CreateVector<TFileInfoOffset>(allFileInfo);
+    }
+    if (!CheckAllDeclsSerialized()) {
+        data.clear();
+        return;
     }
     auto vdecls = builder.CreateVector<TDeclOffset>(allDecls);
     auto vexprs = builder.CreateVector<TExprOffset>(allExprs);
@@ -832,6 +881,60 @@ FormattedIndex ASTWriter::ASTWriterImpl::GetDeclIndex(Ptr<const Decl> decl)
         bool isTopLevel = isGlobal || topLevelDecls.count(decl) == 1;
         return SaveDecl(*decl, isTopLevel);
     }
+}
+
+size_t ASTWriter::ASTWriterImpl::FlushPreSavedDecls()
+{
+    size_t saved = 0;
+    while (!preSavedDeclOrder.empty()) {
+        auto decl = preSavedDeclOrder.front();
+        preSavedDeclOrder.pop_front();
+        // A reservation already emitted (by the DFS, by 'topLevelDecls', or by an
+        // earlier iteration of this loop) is no longer in 'preSavedDecls'.
+        if (preSavedDecls.count(decl) == 0) {
+            continue;
+        }
+        (void)GetDeclIndex(decl);
+        ++saved;
+    }
+    return saved;
+}
+
+bool ASTWriter::ASTWriterImpl::OwnsDeclSlot(const Decl* decl) const
+{
+    return preSavedDecls.count(decl) != 0 || savedDeclMap.count(decl) != 0;
+}
+
+bool ASTWriter::ASTWriterImpl::HasSlotOwningMember(const Decl& decl) const
+{
+    for (auto& member : decl.GetMemberDeclPtrs()) {
+        CJC_NULLPTR_CHECK(member);
+        if (OwnsDeclSlot(member.get())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ASTWriter::ASTWriterImpl::CheckSavedDeclsForConflictExportId() const
+{
+    std::vector<Ptr<const Decl>> decls;
+    decls.reserve(savedDeclMap.size());
+    for (auto& saved : savedDeclMap) {
+        decls.push_back(saved.first);
+    }
+    CheckForConflictExportId(decls);
+}
+
+bool ASTWriter::ASTWriterImpl::CheckAllDeclsSerialized() const
+{
+    for (size_t i = 0; i < allDecls.size(); ++i) {
+        if (allDecls[i].IsNull()) {
+            InternalError("unfilled declaration slot ", i + 1, " in the .cjo declaration table");
+            return false;
+        }
+    }
+    return true;
 }
 
 // Get full decl index.
