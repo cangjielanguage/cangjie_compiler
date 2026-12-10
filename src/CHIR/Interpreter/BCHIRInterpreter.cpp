@@ -1927,18 +1927,22 @@ void BCHIRInterpreter::InterpretVArrayGet()
 {
     auto initPc = pc++;
     auto pathSize = bchir.Get(pc++);
+    if (pathSize == 0) {
+        return RaiseError(initPc, "empty VArray access path");
+    }
     std::vector<IVal> path;
     interpStack.ArgsPop(pathSize, path);
     auto array = interpStack.ArgsPop<IArray>();
     for (size_t i = 0; i < pathSize; ++i) {
         auto arrayIndex = IValUtils::Get<IInt64>(path[i]).content;
-        if (arrayIndex < 0 || static_cast<size_t>(arrayIndex) >= array.content.size()) {
+        if (arrayIndex < 0 || static_cast<uint64_t>(arrayIndex) >= array.content.size()) {
             RaiseIndexOutOfBoundsException(static_cast<unsigned int>(initPc));
             return;
         }
         if (i + 1 == pathSize) {
             interpStack.ArgsPushIVal(std::move(array.content[static_cast<size_t>(arrayIndex)]));
         } else {
+            // Copy the nested value before replacing its owning outer array.
             auto nested = IValUtils::Get<IArray>(array.content[static_cast<size_t>(arrayIndex)]);
             array = std::move(nested);
         }
