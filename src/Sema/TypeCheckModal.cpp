@@ -10,6 +10,7 @@
 #include "TypeCheckUtil.h"
 #include "TypeCheckerImpl.h"
 #include "cangjie/AST/ASTContext.h"
+#include "cangjie/AST/Create.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/ScopeManagerApi.h"
 #include "cangjie/AST/Utils.h"
@@ -25,6 +26,122 @@
 namespace Cangjie {
 using namespace AST;
 using TypeCheckUtil::UnwrapParenExpr;
+
+/// Insert caller-region boundaries for copy returns before implicit Option and interface conversions.
+class CopyReturnExclaveInserter {
+public:
+    explicit CopyReturnExclaveInserter(TypeManager& type) : type{type} {}
+
+    void Run(Package& pkg)
+    {
+        Walker(&pkg, [this](Ptr<Node> node) { return VisitPre(*node); },
+            [this](Ptr<Node> node) { return VisitPost(*node); }).Walk();
+    }
+
+private:
+    bool NeedsExclave(const Expr& value) const
+    {
+        if (frames.empty() || frames.back().second != 0 || !value.GetTy().IsCorrect() ||
+            value.GetTy()->IsNothing() || !type.IsCopyType(value.DataTy())) {
+            return false;
+        }
+        auto func = frames.back().first->funcDecl;
+        if (func && func->TestAttr(Attribute::CONSTRUCTOR)) {
+            return false;
+        }
+        auto funcTy = DynamicCast<FuncTy>(frames.back().first->DataTy());
+        return funcTy && funcTy->retTy.IsCorrect() && funcTy->retTy.IsLocalType() &&
+            funcTy->retTy.Ty() != value.DataTy();
+    }
+
+    /**
+     * Capture a copy return value before closing the current region.
+     * Before:
+     *     return makeCopy()
+     * After (stored in ReturnExpr::desugarExpr):
+     *     {
+     *         let $tmp = makeCopy()
+     *         exclave { $tmp }
+     *     }
+     * For an implicit return, the final expression `makeCopy()` becomes the same two statements
+     * at the end of the function body. For a nested return such as `option ?? return makeCopy()`,
+     * the block stays at the return site so makeCopy() is evaluated only on that branch.
+     * Implicit Some wrapping and interface conversion are added later, inside the exclave.
+     */
+    OwnedPtr<Block> Wrap(OwnedPtr<Expr> value) const
+    {
+        auto file = value->curFile;
+        auto captured = MakeOwned<Block>();
+        CopyBasicInfo(value.get(), captured.get());
+        captured->SetTy({TypeManager::GetNothingTy()});
+        auto temporary = CreateTmpVarDecl();
+        CopyBasicInfo(value.get(), temporary.get());
+        temporary->SetTy(value->GetTy());
+        temporary->initializer = std::move(value);
+        auto reference = CreateRefExpr(*temporary, *temporary->initializer);
+        CopyNodeScopeInfo(reference.get(), temporary->initializer.get());
+
+        auto exclave = MakeOwned<ExclaveExpr>();
+        CopyBasicInfo(reference.get(), exclave.get());
+        exclave->exclavePos = reference->begin;
+        exclave->EnableAttr(Attribute::COMPILER_ADD);
+        exclave->SetTy({TypeManager::GetNothingTy()});
+        auto body = MakeOwned<Block>();
+        CopyBasicInfo(reference.get(), body.get());
+        // Preserve the expected return type for subsequent Some wrapping of the block value.
+        body->SetTy(StaticCast<FuncTy>(frames.back().first->DataTy())->retTy);
+        body->body.emplace_back(std::move(reference));
+        exclave->body = std::move(body);
+        captured->body.emplace_back(std::move(temporary));
+        captured->body.emplace_back(std::move(exclave));
+        AddCurFile(*captured, file);
+        return captured;
+    }
+
+    VisitAction VisitPre(Node& node)
+    {
+        if (auto body = DynamicCast<FuncBody>(&node)) {
+            auto func = body->funcDecl;
+            frames.emplace_back(body, func && HasModifier(func->modifiers, TokenKind::EXCLAVE) ? 1 : 0);
+            if (body->body && !body->body->body.empty()) {
+                auto& last = body->body->body.back();
+                if (auto value = DynamicCast<Expr>(last.get()); value && NeedsExclave(*value)) {
+                    auto captured = Wrap(OwnedPtr<Expr>{StaticCast<Expr>(last.release())});
+                    body->body->body.pop_back();
+                    for (auto& statement : captured->body) {
+                        body->body->body.emplace_back(std::move(statement));
+                    }
+                    body->body->SetTy({TypeManager::GetNothingTy()});
+                }
+            }
+        } else if (Is<ExclaveExpr>(node) && !frames.empty()) {
+            ++frames.back().second;
+        } else if (auto returned = DynamicCast<ReturnExpr>(&node);
+            returned && returned->expr && !returned->desugarExpr && NeedsExclave(*returned->expr)) {
+            auto value = std::move(returned->expr);
+            returned->desugarExpr = Wrap(std::move(value));
+        }
+        return VisitAction::WALK_CHILDREN;
+    }
+
+    VisitAction VisitPost(Node& node)
+    {
+        if (Is<ExclaveExpr>(node) && !frames.empty()) {
+            --frames.back().second;
+        } else if (Is<FuncBody>(node)) {
+            frames.pop_back();
+        }
+        return VisitAction::WALK_CHILDREN;
+    }
+
+    TypeManager& type;
+    std::vector<std::pair<Ptr<FuncBody>, size_t>> frames;
+};
+
+void TypeChecker::TypeCheckerImpl::InsertExclaveForCopyReturns(Package& pkg)
+{
+    CopyReturnExclaveInserter{typeManager}.Run(pkg);
+}
 
 /// Check 'Copyable' is only used as a struct supertype or a generic upper bound
 struct CopyableTyChecker {
@@ -285,117 +402,36 @@ struct ModalTypeChecker {
         walker.Walk();
     }
 
-    /// 1. external local! used in exclave expr is internal
-    /// 2. internal local! used in returned expr of inside exclave expr is external
-    /// 3. instance fields follow their receiver; function and property call results are internal
-    /// 4. tuple, varray index of external local! is external
-    /// 5. reference to param of `T` local! is external local!
-    /// 6. reference to global/static var is external
-    /// 7. if/match/try expr is external if any of its result branches (finally block excluded) is external
-    /// 8. all other cases are internal
+    /// Parameters (including captured parameters and this/super), their fields and tuple/VArray elements are external.
+    /// All other expressions are internal; inside an exclave every local! expression is internal.
     bool IsExternalLocal(const ASTContext& ctx, const Expr& expr)
     {
+        CJC_ASSERT(expr.TyMode().local != Mode::NOT);
+        if (expr.IsReferenceExpr() && Is<PropDecl>(expr.GetTarget())) {
+            return false;
+        }
         if (IsInExclaveExpr(ctx, expr)) {
-            // rule 2
-            return IsReturnedExpr(ctx, expr);
+            return false;
         }
         if (auto paren = DynamicCast<ParenExpr>(&expr)) {
             return paren->expr && IsExternalLocal(ctx, *paren->expr);
         }
-        if (auto block = DynamicCast<Block>(&expr)) {
-            auto last = DynamicCast<Expr>(block->GetLastExprOrDecl());
-            return last && IsExternalLocal(ctx, *last);
+        if (auto sub = DynamicCast<SubscriptExpr>(&expr)) {
+            return (sub->isTupleAccess || sub->IsVArrayAccess()) && IsExternalLocal(ctx, *sub->baseExpr);
         }
-        if (auto ie = DynamicCast<IfExpr>(&expr)) {
-            // rule 7
-            return IsExternalLocal(ctx, *ie->thenBody) || (ie->elseBody && IsExternalLocal(ctx, *ie->elseBody));
-        }
-        if (auto me = DynamicCast<MatchExpr>(&expr)) {
-            // rule 7
-            for (auto& mc : me->matchCases) {
-                if (mc->exprOrDecls && IsExternalLocal(ctx, *mc->exprOrDecls)) {
-                    return true;
-                }
-            }
-            for (auto& mco : me->matchCaseOthers) {
-                if (mco->exprOrDecls && IsExternalLocal(ctx, *mco->exprOrDecls)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (auto te = DynamicCast<TryExpr>(&expr)) {
-            // rule 7, finally block does not contribute to the value of try expr
-            if (te->tryBlock && IsExternalLocal(ctx, *te->tryBlock)) {
-                return true;
-            }
-            for (auto& catchBlock : te->catchBlocks) {
-                if (catchBlock && IsExternalLocal(ctx, *catchBlock)) {
-                    return true;
-                }
-            }
-            for (auto& handler : te->handlers) {
-                if (handler.block && IsExternalLocal(ctx, *handler.block)) {
-                    return true;
-                }
-            }
-            return false;
-        }
-        if (auto be = DynamicCast<BinaryExpr>(&expr); be && be->op == TokenKind::COALESCING) {
-            return (be->leftExpr && IsExternalLocal(ctx, *be->leftExpr)) ||
-                (be->rightExpr && IsExternalLocal(ctx, *be->rightExpr));
-        }
-        // this includes prop calls, which are desugared
-        if (Is<CallExpr>(&expr)) {
-            return false;
-        }
-        if (expr.desugarExpr) {
-            return IsExternalLocal(ctx, *expr.desugarExpr);
-        }
-        if (auto id = DynamicCast<SubscriptExpr>(&expr)) {
-            return IsExternalLocal(ctx, *id->baseExpr);
-        }
+        auto isInstanceField = [](Ptr<Decl> target) {
+            return target && target->astKind == ASTKind::VAR_DECL && target->IsMemberDecl() &&
+                !target->TestAttr(Attribute::ENUM_CONSTRUCTOR) && !IsGlobalOrStaticVar(*target);
+        };
         if (auto ref = DynamicCast<RefExpr>(&expr)) {
-            if (ref->isThis || ref->isSuper) {
-                return true;
-            }
-            if (ref->GetTarget()->TestAttr(Attribute::ENUM_CONSTRUCTOR)) { // enum creation, always local
-                return false;
-            }
-            if (auto param = DynamicCast<FuncParam>(ref->GetTarget())) {
-                auto body = TypeCheckUtil::GetCurFuncBody(ctx, expr.scopeName);
-                if (!body) {
-                    return false;
-                }
-                for (auto& fp : body->paramLists[0]->params) {
-                    if (fp.get() == param) {
-                        // rule 4
-                        return true;
-                    }
-                }
-            }
-            if (auto var = DynamicCast<VarDecl>(ref->GetTarget())) {
-                if (IsGlobalOrStaticVar(*var)) {
-                    // rule 5
-                    return true;
-                }
-                if (var->IsMemberDecl()) {
-                    // this is always external
-                    return true;
-                }
-            }
+            return ref->isThis || ref->isSuper || Is<FuncParam>(ref->GetTarget()) ||
+                isInstanceField(ref->GetTarget());
         }
         if (auto ma = DynamicCast<MemberAccess>(&expr)) {
-            if (auto maTarget = ma->GetTarget()) {
-                // rule 5
-                if (IsGlobalOrStaticVar(*maTarget)) {
-                    return true;
-                }
-                if (maTarget->TestAttr(Attribute::ENUM_CONSTRUCTOR)) { // enum creation, always local
-                    return false;
-                }
+            auto target = ma->GetTarget();
+            if (target && target->TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
+                return false;
             }
-            // rule 3
             return IsExternalLocal(ctx, *ma->baseExpr);
         }
         return false;
@@ -751,7 +787,7 @@ private:
 
     // returned value must be strict subtype of return type, and either be inside exclave, or 1) have @~local
     // 2) is external @local!/@local? 3) have copy type.
-    // To deal with auto Some box, the returned expr is elevated to Some box before such type check.
+    // Check the original values; copy returns acquire their caller-region boundary before implicit boxing.
     void CheckReturnModalType(const ASTContext& ctx, Node& func)
     {
         auto body = TypeCheckUtil::GetFuncBody(func);
@@ -765,10 +801,11 @@ private:
                 continue;
             }
             auto eTy = e->GetTy();
-            // when boxed to Some, the expr is no longer copy type
+            // Implicit Some/interface boxing allocates a new internal value in the current region.
             auto noSomeBox = type.IsSubtype(e->GetTy(), retTy, true, false);
             if (!eTy.IsCorrect() || eTy->IsNothing() || type.IsCopyType(eTy.Ty()) ||
-                eTy.IsDataType() || (eTy.IsLocalType() && IsExternalLocal(ctx, *e) && noSomeBox)) {
+                eTy.IsDataType() || (eTy.IsLocalType() && IsExternalLocal(ctx, *e) && noSomeBox &&
+                (!retTy->IsInterface() || eTy->IsClassLike()))) {
                 continue;
             }
             DiagInternalLocalReturn(*e, retTy.Mode());
@@ -1201,7 +1238,7 @@ private:
         // @local!: external and internal values cannot be assigned to each other.
         auto& right = *assign.rightExpr;
         auto lext = IsExternalLocal(ctx, *left);
-        auto rext = IsExternalLocal(ctx, right);
+        auto rext = rLocal == Mode::FULL && IsExternalLocal(ctx, right);
         if (rLocal == Mode::FULL) {
             if (!CanAssignFullLocal(left->DataTy(), right.DataTy(), lext, rext)) {
                 DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
@@ -1237,7 +1274,7 @@ private:
             return;
         }
         // @local!: external and internal values cannot otherwise be assigned to each other.
-        auto rext = IsExternalLocal(ctx, right);
+        auto rext = rLocal == Mode::FULL && IsExternalLocal(ctx, right);
         if (rLocal == Mode::FULL && !CanAssignFullLocal(left->DataTy(), right.DataTy(), lext, rext)) {
             DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
         } else if (rLocal != Mode::FULL) {
@@ -1268,7 +1305,7 @@ private:
         // @local!: external and internal values cannot be assigned to each other.
         auto& right = *assign.rightExpr;
         auto lext = IsExternalLocal(ctx, *left);
-        auto rext = IsExternalLocal(ctx, right);
+        auto rext = rLocal == Mode::FULL && IsExternalLocal(ctx, right);
         if (rLocal == Mode::FULL && !CanAssignFullLocal(left->DataTy(), right.DataTy(), lext, rext)) {
             DiagBadAssignment(assign, left->GetTy(), right.GetTy(), lext, rext);
         } else if (rLocal != Mode::FULL) {
@@ -1314,7 +1351,8 @@ private:
             return false;
         }
         return std::any_of(array.children.begin(), array.children.end(), [this, &ctx](const auto& element) {
-            return element->GetTy().IsCorrect() && IsExternalLocal(ctx, *element);
+            return element->GetTy().IsCorrect() && element->TyMode().local == Mode::FULL &&
+                IsExternalLocal(ctx, *element);
         });
     }
 
@@ -1327,7 +1365,8 @@ private:
         }
         for (size_t i = 0; i < tuple.children.size(); ++i) {
             const auto& element = *tuple.children[i];
-            if (element.GetTy().IsCorrect() && !(tupleTy && type.IsCopyType(tupleTy->TyArg(i))) &&
+            if (element.GetTy().IsCorrect() && element.TyMode().local == Mode::FULL &&
+                !(tupleTy && type.IsCopyType(tupleTy->TyArg(i))) &&
                 IsExternalLocal(ctx, element)) {
                 return true;
             }
@@ -1544,27 +1583,11 @@ private:
             DiagBadAssignment(var, init.GetTy(), init.GetTy(), false, true);
         }
         // A local var is always internal, so the value must be internal as well.
-        auto sourceExternal = IsExternalLocal(ctx, init);
+        auto sourceExternal = init.TyMode().local != Mode::NOT && IsExternalLocal(ctx, init);
         if (init.TyMode().local != Mode::FULL ||
             !CanAssignFullLocal(var.DataTy(), init.DataTy(), false, sourceExternal)) {
             DiagBadAssignment(var, var.GetTy(), init.GetTy(), false, sourceExternal);
         }
-    }
-
-    std::unordered_map<FuncBody*, std::vector<const Expr*>> returnedExprMap;
-    bool IsReturnedExpr(const ASTContext& ctx, const Expr& expr)
-    {
-        auto body = TypeCheckUtil::GetCurFuncBody(ctx, expr.scopeName);
-        if (!body) {
-            return false;
-        }
-
-        auto cache = returnedExprMap.find(body);
-        auto& rets =
-            cache != returnedExprMap.end() ? cache->second : (returnedExprMap[body] = CollectReturnedExpr(*body));
-        return std::any_of(rets.begin(), rets.end(), [&expr](const Expr* returned) {
-            return returned && &UnwrapParenExpr(*returned) == &UnwrapParenExpr(expr);
-        });
     }
 
     static const Expr& UnwrapReturnedExpr(const Expr& expr)

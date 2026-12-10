@@ -1983,6 +1983,7 @@ private:
     AST::ModalTy SynIfAvailableExpr(ASTContext& ctx, AST::IfAvailableExpr& iae);
 
     void CheckModalType(const ASTContext& ctx, AST::Package& pkg);
+    void InsertExclaveForCopyReturns(AST::Package& pkg);
     bool ChkExclaveExpr(ASTContext& ctx, AST::ModalTy target, AST::ExclaveExpr& expr);
     AST::ModalTy SynExclaveExpr(ASTContext& ctx, AST::ExclaveExpr& expr);
     bool IsExternalLocal(const ASTContext& ctx, const AST::Expr& expr);

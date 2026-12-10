@@ -157,6 +157,8 @@ void WrapMutFunc::CreateMutFuncWrapper(Function& rawFunc, CustomTypeDef& curDef,
 
     func->Set<WrappedRawMethod>(&rawFunc);
     func->AppendAttributeInfo(rawFunc.GetAttributeInfo());
+    // A forwarding wrapper executes in its caller's region.
+    func->EnableAttr(Attribute::EXCLAVE);
     func->DisableAttr(Attribute::VIRTUAL);
     func->EnableAttr(Attribute::NO_REFLECT_INFO);
     curDef.AddMethod(func);
