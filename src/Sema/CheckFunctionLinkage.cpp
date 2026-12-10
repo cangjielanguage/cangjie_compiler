@@ -16,6 +16,7 @@
 #include "cangjie/AST/ASTContext.h"
 #include "cangjie/AST/AttributePack.h"
 #include "cangjie/AST/Clone.h"
+#include "cangjie/AST/CommonPartSerialization.h"
 #include "cangjie/AST/Match.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/Driver/StdlibMap.h"
@@ -377,6 +378,16 @@ void ExternalLinkageAnalyzer::PerformPublicType(const OwnedPtr<Decl>& decl)
     // that type and never fills it, producing an invalid .cjo.
     if (IsForceExportedInCommonPart(*decl, serializingCommon)) {
         ExportSignatureTypesOfCommonPartDecl(*decl);
+    }
+    // The writer serializes every member of an extend in the common part, even
+    // members of an internal extend, so their signature types must be exported
+    // too. Otherwise the writer fills the slot through FlushPreSavedDecls while
+    // Sema keeps the type internal, and the consuming compile aborts while
+    // rebuilding the deserialized CHIR (Function::InitBody).
+    if (IsCommonPartExtendSerialized(*decl, serializingCommon)) {
+        if (auto id = DynamicCast<InheritableDecl*>(decl.get()); id) {
+            IterateAllMembersInStruct(*id, [this](Decl& member) { ExportSignatureTypesOfCommonPartDecl(member); });
+        }
     }
     if (decl->linkage == Linkage::INTERNAL ||
         (decl->astKind == ASTKind::FUNC_DECL && IsExternalForeign(*decl))) {

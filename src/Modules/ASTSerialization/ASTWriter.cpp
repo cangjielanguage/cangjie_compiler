@@ -20,6 +20,7 @@
 #include "cangjie/Utils/ICEUtil.h"
 #include "flatbuffers/CjoFormat_generated.h"
 
+#include "cangjie/AST/CommonPartSerialization.h"
 #include "cangjie/AST/Create.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
@@ -489,7 +490,7 @@ template <typename T> TVectorOffset<FormattedIndex> ASTWriter::ASTWriterImpl::Ge
         if (onlyVisibleSig && !d->IsExportedDecl()) {
             return false;
         }
-        if (decl.astKind == AST::ASTKind::EXTEND_DECL && serializingCommon) {
+        if (IsCommonPartExtendSerialized(decl, serializingCommon)) {
             return true;
         }
         if (IsGenericInCommonSerialization(this->serializingCommon, *d)) {
