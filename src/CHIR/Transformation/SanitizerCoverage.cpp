@@ -6,6 +6,8 @@
 
 #include "cangjie/CHIR/Transformation/SanitizerCoverage.h"
 
+#include <climits>
+
 #include "cangjie/CHIR/Analysis/Utils.h"
 #include "cangjie/CHIR/Utils/ConstantUtils.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
@@ -22,6 +24,12 @@
 namespace Cangjie::CHIR {
 
 namespace {
+// std.core.Array (rawptr, start, len) and String (myData, start, length)
+// use the same positions for backing storage, view offset, and logical length.
+constexpr uint64_t RAW_DATA_FIELD_INDEX = 0;
+constexpr uint64_t START_FIELD_INDEX = 1;
+constexpr uint64_t LENGTH_FIELD_INDEX = 2;
+
 Ptr<Apply> CreateNonMemberApply(Ptr<Type> resultTy, Ptr<Value> callee, const std::vector<Value*>& args,
     Ptr<Block> parent, CHIRBuilder& builder, DebugLocation loc = INVALID_LOCATION)
 {
@@ -465,9 +473,11 @@ Expression* SanitizerCoverage::CreateOneCPointFromList(Value& array, Apply& appl
     auto& loc = apply.GetDebugLocation();
 
     auto rawArrayType = builder.GetType<RefType>(builder.GetType<RawArrayType>(&elementType, 1U));
-    auto rawArray = builder.CreateExpression<Field>(loc, rawArrayType, &array, std::vector<uint64_t>{0UL}, parent);
+    auto rawArray = builder.CreateExpression<Field>(
+        loc, rawArrayType, &array, std::vector<uint64_t>{RAW_DATA_FIELD_INDEX}, parent);
     rawArray->MoveBefore(&apply);
-    auto start = builder.CreateExpression<Field>(loc, &startType, &array, std::vector<uint64_t>{1UL}, parent);
+    auto start = builder.CreateExpression<Field>(
+        loc, &startType, &array, std::vector<uint64_t>{START_FIELD_INDEX}, parent);
     start->MoveBefore(&apply);
     auto startRes = start->GetResult();
     if (startRes->GetType() != builder.GetInt64Ty()) {
@@ -484,6 +494,7 @@ Expression* SanitizerCoverage::CreateOneCPointFromList(Value& array, Apply& appl
     };
     auto cPointerAcquire = builder.CreateExpression<Intrinsic>(loc, origPointerType, callContext1, parent);
     cPointerAcquire->MoveBefore(&apply);
+    comparisonAcquires.push_back(cPointerAcquire);
 
     auto callContext2 = IntrisicCallContext {
         .kind = IntrinsicKind::CPOINTER_ADD,
@@ -493,6 +504,48 @@ Expression* SanitizerCoverage::CreateOneCPointFromList(Value& array, Apply& appl
     auto pointAdd = builder.CreateExpression<Intrinsic>(loc, origPointerType, callContext2, parent);
     pointAdd->MoveBefore(&apply);
     return pointAdd;
+}
+
+Value* SanitizerCoverage::CreateMinimumLength(Value& length1, Value& length2, Apply& apply)
+{
+    auto parent = apply.GetParentBlock();
+    auto& loc = apply.GetDebugLocation();
+    auto type = builder.GetInt64Ty();
+    auto widen = [&](Value& length) {
+        auto value = &length;
+        if (value->GetType() != type) {
+            auto cast = builder.CreateExpression<NumericCast>(loc, type, value, OverflowStrategy::NA, parent);
+            cast->MoveBefore(&apply);
+            value = cast->GetResult();
+        }
+        return value;
+    };
+    auto binary = [&](BinaryExprKind kind, Value* left, Value* right) {
+        auto expr = builder.CreateExpression<BinaryExpression>(
+            loc, type, kind, left, right, OverflowStrategy::NA, parent);
+        expr->MoveBefore(&apply);
+        return expr->GetResult();
+    };
+    // Lengths are nonnegative Int64 values; widen String's UInt32 lengths first.
+    // Their difference fits Int64. Select min without introducing CFG edges or
+    // coverage counters: b + ((a - b) & ((a - b) >> 63)).
+    auto left = widen(length1);
+    auto right = widen(length2);
+    auto difference = binary(BinaryExprKind::SUB, left, right);
+    // Arithmetic right shift by the sign-bit index produces either zero or minus one.
+    constexpr auto INT64_SIGN_BIT_INDEX = sizeof(int64_t) * CHAR_BIT - 1;
+    auto shift = builder.CreateConstantExpression<IntLiteral>(loc, type, parent, INT64_SIGN_BIT_INDEX);
+    shift->MoveBefore(&apply);
+    auto mask = binary(BinaryExprKind::RSHIFT, difference, shift->GetResult());
+    auto selected = binary(BinaryExprKind::BITAND, difference, mask);
+    auto result = binary(BinaryExprKind::ADD, right, selected);
+    if (length1.GetType() == type) {
+        return result;
+    }
+    auto cast = builder.CreateExpression<NumericCast>(
+        loc, length1.GetType(), result, OverflowStrategy::NA, parent);
+    cast->MoveBefore(&apply);
+    return cast->GetResult();
 }
 
 std::vector<Value*> SanitizerCoverage::GenerateStringMemCmp(
@@ -543,15 +596,18 @@ std::vector<Value*> SanitizerCoverage::GenerateStringMemCmp(
     res.push_back(cPoint2->GetResult());
     if (HAS_N_PARAMETER_MEM_CMP_SET.count(fuzzName) != 0) {
         auto sizeN = builder.CreateExpression<Field>(
-            loc, builder.GetUInt32Ty(), &oper1, std::vector<uint64_t>{2}, parent);
+            loc, builder.GetUInt32Ty(), &oper1, std::vector<uint64_t>{LENGTH_FIELD_INDEX}, parent);
         sizeN->MoveBefore(&apply);
-        res.push_back(sizeN->GetResult());
+        auto otherSize = builder.CreateExpression<Field>(
+            loc, builder.GetUInt32Ty(), &oper2, std::vector<uint64_t>{LENGTH_FIELD_INDEX}, parent);
+        otherSize->MoveBefore(&apply);
+        res.push_back(CreateMinimumLength(*sizeN->GetResult(), *otherSize->GetResult(), apply));
     }
     return res;
 }
 
 std::vector<Value*> SanitizerCoverage::GenerateArrayCmp(
-    const std::string& fuzzName, Value& oper1, Value& oper2, Apply& apply)
+    const std::string& fuzzName, Value& oper1, Value& oper2, Apply& apply, Value* length1, Value* length2)
 {
     /*
         before:
@@ -603,9 +659,17 @@ std::vector<Value*> SanitizerCoverage::GenerateArrayCmp(
     res.push_back(typeCast2->GetResult());
 
     if (HAS_N_PARAMETER_MEM_CMP_SET.count(fuzzName) != 0) {
-        auto sizeN =
-            builder.CreateExpression<Field>(loc, builder.GetInt64Ty(), &oper1, std::vector<uint64_t>{2}, parent);
-        sizeN->MoveBefore(&apply);
+        if (length1 == nullptr || length2 == nullptr) {
+            auto size1 = builder.CreateExpression<Field>(
+                loc, builder.GetInt64Ty(), &oper1, std::vector<uint64_t>{LENGTH_FIELD_INDEX}, parent);
+            size1->MoveBefore(&apply);
+            auto size2 = builder.CreateExpression<Field>(
+                loc, builder.GetInt64Ty(), &oper2, std::vector<uint64_t>{LENGTH_FIELD_INDEX}, parent);
+            size2->MoveBefore(&apply);
+            length1 = size1->GetResult();
+            length2 = size2->GetResult();
+        }
+        auto size = CreateMinimumLength(*length1, *length2, apply);
         auto elementSizeContext = IntrisicCallContext {
             .kind = IntrinsicKind::SIZE_OF,
             .args = {},
@@ -614,7 +678,7 @@ std::vector<Value*> SanitizerCoverage::GenerateArrayCmp(
         auto elementSize = builder.CreateExpression<Intrinsic>(loc, builder.GetInt64Ty(), elementSizeContext, parent);
         elementSize->MoveBefore(&apply);
         auto calSize = builder.CreateExpression<BinaryExpression>(loc, builder.GetInt64Ty(),
-            BinaryExprKind::MUL, sizeN->GetResult(), elementSize->GetResult(), OverflowStrategy::WRAPPING, parent);
+            BinaryExprKind::MUL, size, elementSize->GetResult(), OverflowStrategy::WRAPPING, parent);
         calSize->MoveBefore(&apply);
         auto sizeNCasted = builder.CreateExpression<NumericCast>(
             loc, builder.GetUInt32Ty(), calSize->GetResult(), OverflowStrategy::NA, parent);
@@ -648,13 +712,15 @@ std::pair<Value*, Value*> SanitizerCoverage::CastArrayListToArray(Value& oper1, 
     auto arrayType = ReplaceRawGenericArgType(*arrayGeneric, table, builder);
 
     auto arrayRefType = builder.GetType<RefType>(arrayType);
+    // std.collection.ArrayList stores its backing Array in myData, the first field.
+    constexpr uint64_t ARRAY_LIST_DATA_INDEX = 0;
 
     auto parent = apply.GetParentBlock();
-    auto arrayRef1 =
-        builder.CreateExpression<GetElementRef>(loc, arrayRefType, &oper1, std::vector<uint64_t>{0}, parent);
+    auto arrayRef1 = builder.CreateExpression<GetElementRef>(
+            loc, arrayRefType, &oper1, std::vector<uint64_t>{ARRAY_LIST_DATA_INDEX}, parent);
     arrayRef1->MoveBefore(&apply);
-    auto arrayRef2 =
-        builder.CreateExpression<GetElementRef>(loc, arrayRefType, &oper2, std::vector<uint64_t>{0}, parent);
+    auto arrayRef2 = builder.CreateExpression<GetElementRef>(
+            loc, arrayRefType, &oper2, std::vector<uint64_t>{ARRAY_LIST_DATA_INDEX}, parent);
     arrayRef2->MoveBefore(&apply);
 
     auto array1 = builder.CreateExpression<Load>(loc, arrayType, arrayRef1->GetResult(), parent);
@@ -725,7 +791,23 @@ std::pair<std::string, std::vector<Value*>> SanitizerCoverage::GetMemFuncSymbols
             return defaultValue;
         }
         auto [cast0, cast1] = CastArrayListToArray(oper1, oper2, apply);
-        params = GenerateArrayCmp(intrinsicName.value(), *cast0, *cast1, apply);
+        // std.collection.ArrayList declares myData, mySize, then myVersion in
+        // std/collection/array_list.cj. The backing Array length is capacity;
+        // only the mySize field at this layout index belongs to the list.
+        constexpr uint64_t ARRAY_LIST_SIZE_INDEX = 1;
+        auto parent = apply.GetParentBlock();
+        auto& loc = apply.GetDebugLocation();
+        std::vector<Value*> lengths;
+        for (auto list : {&oper1, &oper2}) {
+            auto sizeRef = builder.CreateExpression<GetElementRef>(loc,
+                builder.GetType<RefType>(builder.GetInt64Ty()), list,
+                std::vector<uint64_t>{ARRAY_LIST_SIZE_INDEX}, parent);
+            sizeRef->MoveBefore(&apply);
+            auto size = builder.CreateExpression<Load>(loc, builder.GetInt64Ty(), sizeRef->GetResult(), parent);
+            size->MoveBefore(&apply);
+            lengths.push_back(size->GetResult());
+        }
+        params = GenerateArrayCmp(intrinsicName.value(), *cast0, *cast1, apply, lengths[0], lengths[1]);
     }
     return std::make_pair(intrinsicName.value(), params);
 }
@@ -742,6 +824,7 @@ void SanitizerCoverage::InjectTraceMemCmp(Expression& expr)
     }
     auto oper1 = args[0];
     auto oper2 = args[1];
+    comparisonAcquires.clear();
     auto [intrinsicName, params] = GetMemFuncSymbols(*oper1, *oper2, *applyNode);
     if (intrinsicName == "" || params.empty()) {
         return;
@@ -756,6 +839,15 @@ void SanitizerCoverage::InjectTraceMemCmp(Expression& expr)
         syscall = CreateMemCmpFunc(intrinsicName, *charPointerType, params, expr.GetDebugLocation(), parent);
     }
     syscall->MoveBefore(&expr);
+    for (auto acquire : comparisonAcquires) {
+        auto releaseContext = IntrisicCallContext{
+            .kind = IntrinsicKind::ARRAY_RELEASE_RAW_DATA,
+            .args = {acquire->GetArgs()[0], acquire->GetResult()}
+        };
+        auto release = builder.CreateExpression<Intrinsic>(expr.GetDebugLocation(), builder.GetUnitTy(),
+            releaseContext, expr.GetParentBlock());
+        release->MoveBefore(&expr);
+    }
 }
 
 void SanitizerCoverage::InsertCoverageAheadBlock(Block& block)
