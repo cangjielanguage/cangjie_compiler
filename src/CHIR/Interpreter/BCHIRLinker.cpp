@@ -405,12 +405,15 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_THREE) + offset);
                 break;
             }
-            case OpCode::ALLOCATE_STRUCT_EXC: {
-                topDef.Push(currentDef.Get(curr + 1));                        // number of fields
+            case OpCode::ALLOCATE_STRUCT_EXC:
+            case OpCode::VARRAY_GET_EXC:
+            case OpCode::INTRINSIC0_EXC: {
+                topDef.Push(currentDef.Get(curr + 1));                        // operation operand
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_TWO) + offset); // jump target for when exception
                 break;
             }
-            case OpCode::ALLOCATE_EXC: {
+            case OpCode::ALLOCATE_EXC:
+            case OpCode::ALLOCATE_RAW_ARRAY_EXC: {
                 topDef.Push(currentDef.Get(curr + 1) + offset); // jump target for when exception
                 break;
             }
@@ -455,7 +458,8 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                 topDef.Push(falseIdx);
                 break;
             }
-            case OpCode::INTRINSIC1: {
+            case OpCode::INTRINSIC1:
+            case OpCode::INTRINSIC1_EXC: {
                 topDef.Push(currentDef.Get(curr + 1));                  // intrinsic kind
                 auto oldTyIdx = currentDef.Get(curr + Bchir::FLAG_TWO); // type
                 Bchir::ByteCodeContent newTyIdx = Bchir::BYTECODE_CONTENT_MAX;
@@ -463,6 +467,9 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                     newTyIdx = typeMap[oldTyIdx];
                 }
                 topDef.Push(newTyIdx);
+                if (op == OpCode::INTRINSIC1_EXC) {
+                    topDef.Push(currentDef.Get(curr + Bchir::FLAG_THREE) + offset);
+                }
                 break;
             }
             case OpCode::SYSCALL: {

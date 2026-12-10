@@ -464,6 +464,10 @@ void BCHIRPrinter::DefinitionPrinter::PrintOP()
             PrintAtIndex();
             return;
         }
+        case OpCode::VARRAY_GET_EXC:
+            PrintAtIndex(); // path size
+            PrintAtIndex(); // exception target
+            return;
         case OpCode::VARRAY_GET: {
             PrintAtIndex();
             return;

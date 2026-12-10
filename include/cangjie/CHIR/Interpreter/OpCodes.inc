@@ -134,5 +134,6 @@ OPCODE(UNBOX, "UNBOX", 0, false)
 OPCODE(UNBOX_REF, "UNBOX_REF", 0, false)
 OPCODE(NOT_SUPPORTED, "NOT_SUPPORTED", 0, false)
 OPCODE(ABORT, "ABORT", 0, false) // abort interpretation, can exist only in const eval BCHIR but shouldn't be reached
+OPCODE(VARRAY_GET_EXC, "VARRAY_GET_EXC", 2, true) // path size, jump index for exception
 OPCODE(INVALID, "INVALID", 0, false)
 #endif // OPCODE

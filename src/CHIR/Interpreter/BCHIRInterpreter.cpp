@@ -132,6 +132,10 @@ void BCHIRInterpreter::Interpret()
         // pcExcOffset is going to 0 if entry point was X or 1 is entry point was X_EXC
         Bchir::ByteCodeIndex pcExcOffset{0};
         switch (current) {
+            case OpCode::ALLOCATE_RAW_ARRAY_EXC: {
+                InterpretAllocateRawArray<false, true>();
+                continue;
+            }
             case OpCode::ALLOCATE_RAW_ARRAY: {
                 InterpretAllocateRawArray<false, false>();
                 continue;
@@ -383,8 +387,12 @@ void BCHIRInterpreter::Interpret()
                 pc = sizeIdx + 1;
                 continue;
             }
+            case OpCode::VARRAY_GET_EXC:
+                pcExcOffset = 1;
+                [[fallthrough]];
             case OpCode::VARRAY_GET: {
                 InterpretVArrayGet();
+                pc += pcExcOffset;
                 continue;
             }
             case OpCode::RAW_ARRAY_LITERAL_INIT: {
@@ -656,15 +664,23 @@ void BCHIRInterpreter::Interpret()
                 InterpretDeref();
                 continue;
             }
+            case OpCode::INTRINSIC0_EXC:
+                pcExcOffset = 1;
+                [[fallthrough]];
             case OpCode::INTRINSIC0: {
                 InterpretIntrinsic<OpCode::INTRINSIC0>();
+                pc += pcExcOffset;
                 if (raiseExnToTopLevel) {
                     return;
                 }
                 continue;
             }
+            case OpCode::INTRINSIC1_EXC:
+                pcExcOffset = 1;
+                [[fallthrough]];
             case OpCode::INTRINSIC1: {
                 InterpretIntrinsic<OpCode::INTRINSIC1>();
+                pc += pcExcOffset;
                 if (raiseExnToTopLevel) {
                     return;
                 }
@@ -1951,13 +1967,16 @@ void BCHIRInterpreter::InterpretVArrayGet()
 
 void BCHIRInterpreter::InterpretRawArrayLiteralInit()
 {
-    pc++; // to array size
+    auto initPc = pc++; // to array size
     auto size = bchir.Get(pc);
     pc++; // to next operation
     std::vector<IVal> elems;
     interpStack.ArgsPop(size, elems);
     auto arrayPtr = interpStack.ArgsPop<IPointer>();
     auto& array = IValUtils::Get<IArray>(*arrayPtr.content);
+    if (array.content.size() != static_cast<size_t>(size) + 1) {
+        return RaiseError(initPc, "raw array literal size does not match its allocation");
+    }
     CJC_ASSERT(static_cast<Bchir::ByteCodeContent>(IValUtils::Get<IInt64>(array.content[0]).content) == size);
     for (size_t i = 0; i < static_cast<size_t>(size); ++i) {
         array.content[i + 1] = std::move(elems[i]);

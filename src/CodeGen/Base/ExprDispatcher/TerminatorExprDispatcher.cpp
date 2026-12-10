@@ -76,7 +76,8 @@ llvm::Value* EmitDirectRet(IRBuilder2& irBuilder, const CHIR::LocalVar& ret)
 {
     auto& cgMod = irBuilder.GetCGModule();
     // RawArray returns are lowered as direct values instead of going through a return slot.
-    CJC_ASSERT(ret.GetExpr()->GetExprKind() == CHIR::ExprKind::RAW_ARRAY_ALLOCATE);
+    CJC_ASSERT(ret.GetExpr()->GetExprKind() == CHIR::ExprKind::RAW_ARRAY_ALLOCATE ||
+        ret.GetExpr()->GetExprKind() == CHIR::ExprKind::TRY_RAW_ARRAY_ALLOCATE);
     return irBuilder.CreateRet(**(cgMod | &ret));
 }
 } // namespace

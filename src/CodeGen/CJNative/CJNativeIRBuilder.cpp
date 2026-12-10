@@ -1079,6 +1079,7 @@ llvm::Value* IRBuilder2::CreateLoad(llvm::Type* elementType, llvm::Value* addr, 
     // If the field is of generic type:
     if (this->chirExpr &&
         (this->chirExpr->GetExprKind() == CHIR::ExprKind::INTRINSIC ||
+            this->chirExpr->GetExprKind() == CHIR::ExprKind::TRY_INTRINSIC ||
             this->chirExpr->GetExprKind() == CHIR::ExprKind::LOAD ||
             this->chirExpr->GetExprKind() == CHIR::ExprKind::FIELD)) {
         auto elemCHIRType = this->chirExpr->GetResult()->GetType();

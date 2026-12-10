@@ -74,7 +74,9 @@ template <typename T> void CHIR2BCHIR::TranslateIntrinsicExpression(Context& ctx
         }
         case CHIR::IntrinsicKind::VARRAY_GET: {
             auto pathSize = static_cast<Bchir::ByteCodeContent>(intrinsic.GetNumOfNonSuccessorOperands());
-            PushOpCodeWithAnnotations<false, true>(ctx, OpCode::VARRAY_GET, intrinsic, pathSize - 1);
+            auto op = intrinsic.GetExprKind() == ExprKind::TRY_INTRINSIC
+                ? OpCode::VARRAY_GET_EXC : OpCode::VARRAY_GET;
+            PushOpCodeWithAnnotations<false, true>(ctx, op, intrinsic, pathSize - 1);
             return;
         }
         case CHIR::IntrinsicKind::BEGIN_CATCH:
@@ -107,3 +109,4 @@ template <typename T> void CHIR2BCHIR::TranslateIntrinsicExpression(Context& ctx
 
 // force instantiation of TranslateIntrinsicExpression with Intrinsic and TryIntrinsic
 template void CHIR2BCHIR::TranslateIntrinsicExpression(Context& ctx, const Intrinsic& intrinsic);
+template void CHIR2BCHIR::TranslateIntrinsicExpression(Context& ctx, const TryIntrinsic& intrinsic);
