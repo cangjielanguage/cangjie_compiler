@@ -33414,7 +33414,7 @@ index 19e00e111..324854824 100644
      if (llvm::Expected<APFloat::opStatus> op =
              f.convertFromString(value_str, APFloat::rmNearestTiesToEven)) {
 diff --git a/lldb/source/Version/Version.cpp b/lldb/source/Version/Version.cpp
-index b391fe1ea..2bc3c2f73 100644
+index b391fe1ea..9c8ab2616 100644
 --- a/lldb/source/Version/Version.cpp
 +++ b/lldb/source/Version/Version.cpp
 @@ -4,6 +4,12 @@
@@ -33470,7 +33470,7 @@ index b391fe1ea..2bc3c2f73 100644
        g_version_str += "\n  llvm revision ";
        g_version_str += llvm_rev;
      }
-+    g_version_str += "\n  cangjie 1.3.0-alpha.12";
++    g_version_str += "\n  cangjie 1.3.0-alpha.13";
    }
  
    return g_version_str.c_str();
@@ -40184,10 +40184,10 @@ index 000000000..c18c0110a
 \ No newline at end of file
 diff --git a/llvm/include/llvm/Transforms/Scalar/CJSimpleRangeAnalysis.h b/llvm/include/llvm/Transforms/Scalar/CJSimpleRangeAnalysis.h
 new file mode 100644
-index 000000000..074d0df01
+index 000000000..c8ff4598e
 --- /dev/null
 +++ b/llvm/include/llvm/Transforms/Scalar/CJSimpleRangeAnalysis.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,138 @@
 +//===- CJSimpleRangeAnalysis.h - --------------------------------*- C++ -*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -40207,6 +40207,8 @@ index 000000000..074d0df01
 +#ifndef LLVM_TRANSFORMS_SCALAR_CJSIMPLERANGEANALYSIS_H
 +#define LLVM_TRANSFORMS_SCALAR_CJSIMPLERANGEANALYSIS_H
 +
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/SmallPtrSet.h"
 +#include "llvm/ADT/SmallSet.h"
 +#include "llvm/ADT/SmallVector.h"
 +#include "llvm/Analysis/LoopInfo.h"
@@ -40235,6 +40237,19 @@ index 000000000..074d0df01
 +  };
 +  DenseMap<BasicBlock *, DenseMap<Value *, TermCR>> BBValueCRs;
 +
++  // Memoized positives of isProvenIntegerValuedFP paired with the height of
++  // their proof (FAdd/FSub/PHI steps down to a proven leaf). The verdict
++  // depends only on the def subgraph (and LoopInfo), so it is reusable across
++  // the queries from simplifyBinaryInst and processBasicBlock. The depth
++  // budget is a property of the query though: a cached proof must still charge
++  // its height when reused deeper, otherwise the cap that bounds the proven
++  // magnitude is bypassed. Negatives are not memoized (a depth-truncated walk
++  // is "unfinished", not "unprovable").
++  DenseMap<Value *, unsigned> ProvenIntFP;
++  // Values on the current proof recursion stack. Re-entrance means a
++  // def-cycle through phis, which can never complete a proof.
++  SmallPtrSet<Value *, 16> ProvingIntFP;
++
 +  struct ConditionState {
 +    Value *BV;                // base value
 +    APInt Diff;               // difference from base value
@@ -40247,8 +40262,40 @@ index 000000000..074d0df01
 +
 +  std::pair<bool, int64_t> getValidConstantInteger(Value *V);
 +
++  // Return true if V is provably an integer-valued, finite, non-NaN double at
++  // runtime. The FP-to-integer model in getCRs() is sound only for such
++  // values. Memoizes positives (with the height of their proof) and cuts
++  // def-cycles on top of isProvenIntegerValuedFPImpl. When ProvenHeight is
++  // non-null it receives the number of chain steps the proof needed below V.
++  bool isProvenIntegerValuedFP(Value *V, unsigned Depth,
++                               unsigned *ProvenHeight = nullptr);
++
++  // Height receives the number of FAdd/FSub/PHI steps from V down to a proven
++  // leaf on success.
++  bool isProvenIntegerValuedFPImpl(Value *V, unsigned Depth, unsigned &Height);
++
++  // Reduce V to (Base, Diff) with V = Base + Diff. When Mag is non-null it
++  // accumulates the sum of |constant| along the walk (saturating), which both
++  // the fold in simplifyBinaryInst and the FP compare model in
++  // checkAndGetConditionBaseDiff use to bound rounding.
 +  Value *getRangeFromInitValue(Value *V, APInt &APValue,
-+                               SmallSet<Value *, 8> &Visited);
++                               SmallSet<Value *, 8> &Visited, APInt *Mag = nullptr);
++
++  // Accumulate the magnitude of an accepted chain constant into the exactness
++  // budget, saturating beyond MaxExactChainMag.
++  void accumulateMag(APInt *Mag, int64_t IV);
++
++  // Reduce a phi whose incoming values all reduce to the same (base, diff);
++  // return nullptr when the phi must stay its own base (loop-header phi or
++  // inconsistent incoming reductions).
++  Value *reducePHI(PHINode *Phi, APInt &APValue, SmallSet<Value *, 8> &Visited,
++                   APInt *Mag);
++
++  // Reduce "op LHS, C" with op in {add, sub, fadd, fsub} and C an accepted
++  // constant: fold C into the running difference, account for its magnitude
++  // and continue with LHS.
++  Value *reduceBinaryOp(Value *LHS, int64_t IV, bool IsSub, APInt &APValue,
++                        SmallSet<Value *, 8> &Visited, APInt *Mag);
 +
 +  std::pair<Value *, int64_t> checkAndGetConditionBaseDiff(BranchInst *BI,
 +                                                           APInt &Diff);
@@ -89934,10 +89981,10 @@ index 000000000..1af9e1f5b
 +}
 diff --git a/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp b/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
 new file mode 100644
-index 000000000..247781471
+index 000000000..3dc109f35
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,703 @@
 +//===- CJSimpleRangeAnalysis.cpp --------------------------------*- C++ -*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -89969,6 +90016,24 @@ index 000000000..247781471
 +
 +constexpr unsigned BIT_WIDTH_64 = 64;
 +
++// Maximum static FAdd/FSub/PHI chain depth walked by isProvenIntegerValuedFP.
++// With int32-range constants each step moves the value by at most 2^31, so a
++// cap of 2^12 keeps |value| below 2^43 < 2^53, where every integer is exactly
++// representable as double. Exposed as a hidden option so the lit tests can
++// drive the refusal arms with small inputs.
++static cl::opt<unsigned> MaxProveChainDepth(
++    "cj-simple-ra-max-prove-depth", cl::Hidden, cl::init(1U << 12),
++    cl::desc("Maximum FAdd/FSub/PHI chain length proven integer-valued"));
++
++// Maximum accumulated |constant| (sum of |c_i|) allowed when modeling an
++// FAdd/FSub chain as base+diff. Every proven base is bounded by 2^43, so with
++// Mag <= 2^51 all partial sums stay below 2^43 + 2^51 < 2^53, where every
++// integer is exactly representable as a double. Exposed as a hidden option for
++// the same reason.
++static cl::opt<uint64_t> MaxExactChainMag(
++    "cj-simple-ra-max-exact-mag", cl::Hidden, cl::init(1ULL << 51),
++    cl::desc("Maximum |constant| sum modeled exactly as base+diff"));
++
 +// Get constant int if valid.
 +std::pair<bool, int64_t>
 +CJSimpleRangeAnalysisPass::getValidConstantInteger(Value *V) {
@@ -89990,62 +90055,189 @@ index 000000000..247781471
 +  return {false, 0};
 +}
 +
++// Return true if V is provably an integer-valued, finite, non-NaN double at
++// runtime. Mapping ordered float predicates to signed integer predicates (see
++// getCRs) is sound only for such values: a float comparison of an
++// integer-valued double against an integer-valued double constant behaves
++// exactly like the corresponding integer comparison. Values that may carry a
++// fractional part or NaN (e.g. results of fdiv/fmul, loads, arguments) must
++// not be modeled as integers.
++bool CJSimpleRangeAnalysisPass::isProvenIntegerValuedFP(
++    Value *V, unsigned Depth, unsigned *ProvenHeight) {
++  // Memoize positives with the height of their proof: the verdict depends
++  // only on the def subgraph of V (and LoopInfo), not on the entry depth, so
++  // it is reusable across the repeated queries from simplifyBinaryInst and
++  // processBasicBlock. The depth budget is a property of the query though: a
++  // cached proof still consumes its height when reused deeper, and skipping
++  // that would let a chain of cached subchains exceed the cap that bounds
++  // |value| and the exactness of the base+diff model. Negatives are not
++  // memoized: a depth-truncated walk is "unfinished", not "unprovable".
++  auto Cached = ProvenIntFP.find(V);
++  if (Cached != ProvenIntFP.end()) {
++    if (Depth + Cached->second > MaxProveChainDepth)
++      return false;
++    if (ProvenHeight)
++      *ProvenHeight = Cached->second;
++    return true;
++  }
++  // Cycle cut: reaching V while its own proof is still being computed means
++  // a def-cycle through phis. Such a proof can never complete (without the
++  // cut it would burn the depth cap and return false), so return false
++  // without caching.
++  if (!ProvingIntFP.insert(V).second)
++    return false;
++  unsigned Height = 0;
++  bool Proven = isProvenIntegerValuedFPImpl(V, Depth, Height);
++  ProvingIntFP.erase(V);
++  if (Proven) {
++    ProvenIntFP[V] = Height;
++    if (ProvenHeight)
++      *ProvenHeight = Height;
++  }
++  return Proven;
++}
++
++bool CJSimpleRangeAnalysisPass::isProvenIntegerValuedFPImpl(Value *V,
++                                                            unsigned Depth,
++                                                            unsigned &Height) {
++  if (Depth > MaxProveChainDepth)
++    return false;
++  // An integer-valued double constant in the int32 range is exact, finite and
++  // not NaN (getValidConstantInteger checks all of this). It is a leaf of the
++  // proof: no chain step is charged below it.
++  if (getValidConstantInteger(V).first) {
++    Height = 0;
++    return true;
++  }
++  // sitofp/uitofp of an integer always yields a finite, non-NaN,
++  // integer-valued double (rounding to nearest keeps integrality). Only the
++  // double form is modeled, because the constants and the base+diff ledger of
++  // this pass are doubles. Restrict the source width to 32 bits so that the
++  // FAdd/FSub chains tracked below, with int32-range constants, cannot push
++  // the value into the region where double spacing exceeds 1 and rounding
++  // would absorb constants.
++  if (auto *CI = dyn_cast<CastInst>(V)) {
++    Type *SrcTy = CI->getOperand(0)->getType();
++    bool IsIntToDouble = CI->getType()->isDoubleTy() && SrcTy->isIntegerTy() &&
++                         SrcTy->getIntegerBitWidth() <= 32;
++    if (IsIntToDouble)
++      Height = 0;
++    return IsIntToDouble;
++  }
++  if (auto *PN = dyn_cast<PHINode>(V)) {
++    // Phi in loop header, stop.
++    auto *L = LI->getLoopFor(PN->getParent());
++    if (L && L->getHeader() == PN->getParent())
++      return false;
++    unsigned MaxIncomingHeight = 0;
++    for (Value *IV : PN->incoming_values()) {
++      unsigned IncomingHeight = 0;
++      if (!isProvenIntegerValuedFP(IV, Depth + 1, &IncomingHeight))
++        return false;
++      if (IncomingHeight > MaxIncomingHeight)
++        MaxIncomingHeight = IncomingHeight;
++    }
++    Height = MaxIncomingHeight + 1;
++    return true;
++  }
++  // getRangeFromInitValue models FAdd/FSub with int32-range integer-valued
++  // constants as base+diff. Such operations preserve integrality (the rounded
++  // result of a real-number sum of integer-valued doubles is still
++  // integer-valued) and stay NaN/Inf-free for the magnitudes allowed above.
++  using namespace PatternMatch;
++  Value *OPLHS = nullptr;
++  ConstantFP *OPConstFP = nullptr;
++  if (match(V, m_FAdd(m_Value(OPLHS), m_ConstantFP(OPConstFP))) ||
++      match(V, m_FSub(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
++    if (!getValidConstantInteger(OPConstFP).first)
++      return false;
++    unsigned OperandHeight = 0;
++    if (!isProvenIntegerValuedFP(OPLHS, Depth + 1, &OperandHeight))
++      return false;
++    Height = OperandHeight + 1;
++    return true;
++  }
++  return false;
++}
++
 +// Calculate the difference of LHS based on base value and return base.
++// When Mag is non-null, accumulate the sum of |constant| along the walk,
++// saturating instead of wrapping: a magnitude that cannot be bounded must
++// refuse the fold rather than silently pass the cap check.
++void CJSimpleRangeAnalysisPass::accumulateMag(APInt *Mag, int64_t IV) {
++  if (!Mag)
++    return;
++  uint64_t Step =
++      IV < 0 ? -static_cast<uint64_t>(IV) : static_cast<uint64_t>(IV);
++  uint64_t Cur = Mag->getZExtValue();
++  uint64_t Max = MaxExactChainMag.getValue();
++  if (Step > Max || Cur > Max - Step)
++    *Mag = APInt(64, ~0ULL); // saturate beyond any cap
++  else
++    *Mag = APInt(64, Cur + Step);
++}
++
++Value *CJSimpleRangeAnalysisPass::reducePHI(
++    PHINode *Phi, APInt &APValue, SmallSet<Value *, 8> &Visited, APInt *Mag) {
++  // Phi in loop header, stop.
++  auto *L = LI->getLoopFor(Phi->getParent());
++  if (L && L->getHeader() == Phi->getParent())
++    return nullptr;
++  Value *OriginBV = nullptr;
++  APInt OriginDiff = APValue;
++  // Be sure all incoming values are from same base value.
++  for (unsigned I = 0, E = Phi->getNumIncomingValues(); I != E; ++I) {
++    APInt TmpDiff = APValue;
++    auto *BV =
++        getRangeFromInitValue(Phi->getIncomingValue(I), TmpDiff, Visited, Mag);
++    if (!OriginBV) {
++      OriginBV = BV;
++      OriginDiff = TmpDiff;
++    } else if (OriginBV != BV || OriginDiff != TmpDiff) {
++      return nullptr;
++    }
++  }
++  APValue = OriginDiff;
++  return OriginBV;
++}
++
++Value *CJSimpleRangeAnalysisPass::reduceBinaryOp(
++    Value *LHS, int64_t IV, bool IsSub, APInt &APValue,
++    SmallSet<Value *, 8> &Visited, APInt *Mag) {
++  if (IsSub)
++    APValue -= IV;
++  else
++    APValue += IV;
++  accumulateMag(Mag, IV);
++  return getRangeFromInitValue(LHS, APValue, Visited, Mag);
++}
++
 +Value *CJSimpleRangeAnalysisPass::getRangeFromInitValue(
-+    Value *V, APInt &APValue, SmallSet<Value *, 8> &Visited) {
-+  Value *OPLHS;
-+  ConstantInt *OPConstInt;
++    Value *V, APInt &APValue, SmallSet<Value *, 8> &Visited, APInt *Mag) {
 +  if (!Visited.insert(V).second)
-+    return V;
++    return V; // Revisited: each value is reduced only once.
 +  // Phi needs to ensure that all incoming values have the same base and
 +  // difference.
-+  if (auto *Phi = dyn_cast<PHINode>(V)) {
-+    Value *OriginBV = nullptr;
-+    APInt OriginDiff = APValue;
-+    // Phi in loop header, stop.
-+    auto *L = LI->getLoopFor(Phi->getParent());
-+    if (L && L->getHeader() == Phi->getParent())
-+      return V;
-+    // Be sure all incoming values are from same base value.
-+    for (unsigned I = 0, E = Phi->getNumIncomingValues(); I != E; ++I) {
-+      APInt TmpDiff = APValue;
-+      auto *BV =
-+          getRangeFromInitValue(Phi->getIncomingValue(I), TmpDiff, Visited);
-+      if (!OriginBV) {
-+        OriginBV = BV;
-+        OriginDiff = TmpDiff;
-+      } else if (OriginBV != BV || OriginDiff != TmpDiff) {
-+        return V;
-+      }
-+    }
-+    APValue = OriginDiff;
-+    return OriginBV;
-+  }
++  if (auto *Phi = dyn_cast<PHINode>(V))
++    if (Value *BV = reducePHI(Phi, APValue, Visited, Mag))
++      return BV;
 +  using namespace PatternMatch;
-+  if (match(V, m_Add(m_Value(OPLHS), m_ConstantInt(OPConstInt)))) {
-+    APValue += OPConstInt->getSExtValue();
-+    return getRangeFromInitValue(OPLHS, APValue, Visited);
-+  }
-+  if (match(V, m_Sub(m_Value(OPLHS), m_ConstantInt(OPConstInt)))) {
-+    APValue -= OPConstInt->getSExtValue();
-+    return getRangeFromInitValue(OPLHS, APValue, Visited);
-+  }
++  Value *OPLHS;
++  ConstantInt *OPConstInt;
++  if (match(V, m_Add(m_Value(OPLHS), m_ConstantInt(OPConstInt))))
++    return reduceBinaryOp(OPLHS, OPConstInt->getSExtValue(), /*IsSub=*/false,
++                          APValue, Visited, Mag);
++  if (match(V, m_Sub(m_Value(OPLHS), m_ConstantInt(OPConstInt))))
++    return reduceBinaryOp(OPLHS, OPConstInt->getSExtValue(), /*IsSub=*/true,
++                          APValue, Visited, Mag);
 +  ConstantFP *OPConstFP;
-+  if (match(V, m_FAdd(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
++  bool IsFSub = match(V, m_FSub(m_Value(OPLHS), m_ConstantFP(OPConstFP)));
++  if (IsFSub || match(V, m_FAdd(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
 +    auto [Valid, IV] = getValidConstantInteger(OPConstFP);
-+    if (Valid) {
-+      APValue += IV;
-+      return getRangeFromInitValue(OPLHS, APValue, Visited);
-+    }
++    if (Valid)
++      return reduceBinaryOp(OPLHS, IV, IsFSub, APValue, Visited, Mag);
 +  }
-+  if (match(V, m_FSub(m_Value(OPLHS), m_ConstantFP(OPConstFP)))) {
-+    auto [Valid, IV] = getValidConstantInteger(OPConstFP);
-+    if (Valid) {
-+      APValue -= IV;
-+      return getRangeFromInitValue(OPLHS, APValue, Visited);
-+    }
-+  }
-+  return V;
++  return V; // Unmatched shape or rejected FP constant: V stays its own base.
 +}
 +
 +std::pair<Value *, int64_t>
@@ -90060,7 +90252,24 @@ index 000000000..247781471
 +    if (!Tag)
 +      return {nullptr, 0};
 +    SmallSet<Value *, 8> Visited;
-+    return {getRangeFromInitValue(CmpLHS, Diff, Visited), IV};
++    APInt Mag(64, 0);
++    Value *Base = getRangeFromInitValue(CmpLHS, Diff, Visited, &Mag);
++    // For FP comparisons, mapping the predicates to integer predicates is
++    // only sound when the compared value is proven to be an integer-valued
++    // double. Otherwise, values in a float open interval such as (0.0, 1.0)
++    // would be wrongly treated as absent between two integer ranges
++    // (e.g. "(x < 1.0) && (x > 0.0)" would be optimized to always-false).
++    //
++    // Relocating the constant to the base (CI - Diff, see getCRs) needs every
++    // reduction step to be exact too: the base proof bounds |Base| by 2^43, so
++    // with Mag below the budget every partial sum stays below 2^53. A long
++    // enough chain would otherwise round while Diff keeps counting, shifting
++    // the integer bound.
++    if (Cmp->isFPPredicate() &&
++        (!isProvenIntegerValuedFP(Base, 0) ||
++         Mag.uge(APInt(64, MaxExactChainMag.getValue()))))
++      return {nullptr, 0};
++    return {Base, IV};
 +  }
 +  return {nullptr, 0};
 +}
@@ -90343,6 +90552,15 @@ index 000000000..247781471
 +// %0 = fadd double %n, -2.000000e+00
 +// %1 = fadd double %0, -2.000000e+00
 +// => %1 = fadd double %n, -4.000000e+00
++//
++// For integers this reassociation is exact modulo 2^64 (a legal refinement
++// with nsw/nuw inheritance). For strict-FP floats it is NOT generally sound:
++// (round(round(x + c1) + c2)) != round(x + c1 + c2) can differ, so the fold
++// is applied only when it is provably exact -- the base is a proven
++// integer-valued double and the accumulated |constant| stays under
++// MaxExactChainMag so every partial sum is exactly representable. See
++// InstCombine's FAddCombine, which likewise refuses such folds without
++// explicit 'reassoc'+'nsz' fast-math flags.
 +bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
 +  bool Changed = false;
 +  SmallMapVector<Instruction *, std::pair<Value *, int64_t>, 8> DeadInsts;
@@ -90351,9 +90569,14 @@ index 000000000..247781471
 +  for (auto &I : instructions(F)) {
 +    if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
 +      APInt Diff(64, 0);
++      APInt Mag(64, 0);
 +      SmallSet<Value *, 8> Visited;
-+      Value *V = getRangeFromInitValue(&I, Diff, Visited);
++      Value *V = getRangeFromInitValue(&I, Diff, Visited, &Mag);
 +      if (V && V != &I) {
++        if (!BO->getType()->isIntegerTy() &&
++            (!isProvenIntegerValuedFP(V, 0) ||
++             Mag.uge(APInt(64, MaxExactChainMag.getValue()))))
++          continue;
 +        DeadInsts[&I] = {V, Diff.getSExtValue()};
 +        if (BO->getType()->isIntegerTy())
 +          NswNuwInfo[&I] = {BO->hasNoSignedWrap(), BO->hasNoUnsignedWrap()};
@@ -90361,6 +90584,12 @@ index 000000000..247781471
 +    }
 +  }
 +  for (auto [I, Info] : DeadInsts) {
++    if (!I->getType()->isIntegerTy() && Info.second == 0)
++      // A zero diff cannot be rebuilt: the ledger cannot represent -0.0
++      // and cannot tell a sign-preserving zero constant (fsub x, +0.0 ==
++      // x + (-0.0)) from cancelling non-zero constants (RN gives +0.0).
++      // Keep the original IR; it is sound as written.
++      continue;
 +    auto OP = I->getOpcode() == Instruction::FAdd ||
 +                      I->getOpcode() == Instruction::FSub
 +                  ? Instruction::FAdd
@@ -90400,6 +90629,11 @@ index 000000000..247781471
 +  bool EverChanged = false;
 +  EverChanged |= removeDeadBlocks(F, &DT);
 +  EverChanged |= simplifyBinaryInst(F);
++  // simplifyBinaryInst erased the instructions it folded, and the proofs it
++  // issued may have memoized some of them. Drop the cache so that no stale
++  // Value* key survives into the fixpoint loop.
++  ProvenIntFP.clear();
++  ProvingIntFP.clear();
 +  do {
 +    Changed = false;
 +    for (auto &BB : F) // Simplify RangeAnalysis
@@ -90407,6 +90641,8 @@ index 000000000..247781471
 +    EverChanged |= Changed;
 +  } while (Changed);
 +  BBValueCRs.clear(); // Must clear it.
++  ProvenIntFP.clear();
++  ProvingIntFP.clear();
 +  return EverChanged;
 +}
 +
@@ -130413,58 +130649,59 @@ index 000000000..28eb618f9
 +}
 diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll
 new file mode 100644
-index 000000000..0a79abdda
+index 000000000..58ccb37b8
 --- /dev/null
 +++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,103 @@
 +; RUN: opt -cj-simple-range-analysis -S < %s | FileCheck %s
 +
++; All float comparisons and FAdd/FSub chains here are rooted at the double
++; argument %n, which is not proven integer-valued: neither the FP-to-integer
++; jump model nor the chain fold may apply (see simple-range-analysis3/4.ll),
++; so the function body must come out unchanged.
++
++; CHECK: bb2:
++; CHECK-NEXT: %0 = fadd double %n, -2.000000e+00
++; CHECK-NEXT: %fcmpolt.i = fcmp olt double %0, 2.000000e+00
++; CHECK-NEXT: br i1 %fcmpolt.i, label %_ZN7default3fibEd.exit, label %bb2.i
++
 +; CHECK: bb2.i:
-+; CHECK-NEXT: %1 = fadd double %n, -4.000000e+00
++; CHECK-NEXT: %1 = fadd double %0, -2.000000e+00
 +; CHECK-NEXT: %2 = call fastcc i64 @_ZN7default3fibEd(double %1)
-+; CHECK-NEXT: %3 = fadd double %n, -3.000000e+00
++; CHECK-NEXT: %3 = fadd double %0, -1.000000e+00
 +; CHECK-NEXT: %4 = call fastcc i64 @_ZN7default3fibEd(double %3)
 +; CHECK-NEXT: %5 = add i64 %2, %4
-+; CHECK-NEXT: br label %_ZN7default3fibEd.exit.split
-+
-+; CHECK: _ZN7default3fibEd.exit.split:
-+; CHECK-NEXT: br label %bb2.i4
++; CHECK-NEXT: br label %_ZN7default3fibEd.exit
 +
 +; CHECK: _ZN7default3fibEd.exit:
-+; CHECK-NEXT: %common.ret.op.i = phi i64 [ 1, %bb2 ]
++; CHECK-NEXT: %common.ret.op.i = phi i64 [ %5, %bb2.i ], [ 1, %bb2 ]
 +; CHECK-NEXT: %6 = fadd double %n, -1.000000e+00
 +; CHECK-NEXT: %fcmpolt.i2 = fcmp olt double %6, 2.000000e+00
-+; CHECK-NEXT: br i1 %fcmpolt.i2, label %_ZN7default3fibEd.exit5, label %bb2.i4.split
-+
-+; CHECK: bb2.i4.split:
-+; CHECK-NEXT: br label %_ZN7default3fibEd.exit.i
++; CHECK-NEXT: br i1 %fcmpolt.i2, label %_ZN7default3fibEd.exit5, label %bb2.i4
 +
 +; CHECK: bb2.i4:
-+; CHECK-NEXT: %common.ret.op.i1 = phi i64 [ %5, %_ZN7default3fibEd.exit.split ]
-+; CHECK-NEXT: %7 = fadd double %n, -3.000000e+00
++; CHECK-NEXT: %7 = fadd double %6, -2.000000e+00
 +; CHECK-NEXT: %fcmpolt.i.i = fcmp olt double %7, 2.000000e+00
 +; CHECK-NEXT: br i1 %fcmpolt.i.i, label %_ZN7default3fibEd.exit.i, label %bb2.i.i
 +
 +; CHECK: bb2.i.i:
-+; CHECK-NEXT: %8 = fadd double %n, -5.000000e+00
++; CHECK-NEXT: %8 = fadd double %7, -2.000000e+00
 +; CHECK-NEXT: %9 = call fastcc i64 @_ZN7default3fibEd(double %8)
-+; CHECK-NEXT: %10 = fadd double %n, -4.000000e+00
++; CHECK-NEXT: %10 = fadd double %7, -1.000000e+00
 +; CHECK-NEXT: %11 = call fastcc i64 @_ZN7default3fibEd(double %10)
 +; CHECK-NEXT: %12 = add i64 %9, %11
 +; CHECK-NEXT: br label %_ZN7default3fibEd.exit.i
 +
 +; CHECK: _ZN7default3fibEd.exit.i:
-+; CHECK-NEXT: %common.ret.op.i13 = phi i64 [ %common.ret.op.i1, %bb2.i.i ], [ %common.ret.op.i1, %bb2.i4 ], [ %common.ret.op.i, %bb2.i4.split ]
-+; CHECK-NEXT: %common.ret.op.i.i = phi i64 [ %12, %bb2.i.i ], [ 1, %bb2.i4 ], [ 1, %bb2.i4.split ]
-+; CHECK-NEXT: %13 = fadd double %n, -2.000000e+00
++; CHECK-NEXT: %common.ret.op.i.i = phi i64 [ %12, %bb2.i.i ], [ 1, %bb2.i4 ]
++; CHECK-NEXT: %13 = fadd double %6, -1.000000e+00
 +; CHECK-NEXT: %14 = call fastcc i64 @_ZN7default3fibEd(double %13)
 +; CHECK-NEXT: %15 = add i64 %common.ret.op.i.i, %14
 +; CHECK-NEXT: br label %_ZN7default3fibEd.exit5
 +
 +; CHECK: _ZN7default3fibEd.exit5:
-+; CHECK-NEXT: %common.ret.op.i2 = phi i64 [ %common.ret.op.i13, %_ZN7default3fibEd.exit.i ], [ %common.ret.op.i, %_ZN7default3fibEd.exit ]
 +; CHECK-NEXT: %common.ret.op.i3 = phi i64 [ %15, %_ZN7default3fibEd.exit.i ], [ 1, %_ZN7default3fibEd.exit ]
-+; CHECK-NEXT: %16 = add i64 %common.ret.op.i2, %common.ret.op.i3
++; CHECK-NEXT: %16 = add i64 %common.ret.op.i, %common.ret.op.i3
 +; CHECK-NEXT: br label %common.ret
 +define internal fastcc i64 @_ZN7default3fibEd(double %n) {
 +bb0:
@@ -130521,16 +130758,23 @@ index 000000000..0a79abdda
 +}
 diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis2.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis2.ll
 new file mode 100644
-index 000000000..5864a81e2
+index 000000000..69115e2a8
 --- /dev/null
 +++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis2.ll
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,69 @@
 +; RUN: opt -cj-simple-range-analysis -instcombine -simplifycfg -gvn -S < %s | FileCheck %s
 +
++; All float comparisons and FAdd/FSub chains here are rooted at the double
++; argument %n, which is not proven integer-valued: neither the FP-to-integer
++; jump model nor the chain fold may apply, so the float computation must come
++; out unchanged under this whole pipeline.
++
 +; CHECK: bb2.i.i:
-+; CHECK-NEXT: %7 = fadd double %n, -5.000000e+00
-+; CHECK-NEXT: %8 = call fastcc i64 @_ZN7default3fibEd(double %7)
-+; CHECK-NEXT: %9 = add i64 %8, %2
++; CHECK-NEXT: %8 = fadd double %7, -2.000000e+00
++; CHECK-NEXT: %9 = call fastcc i64 @_ZN7default3fibEd(double %8)
++; CHECK-NEXT: %10 = fadd double %7, -1.000000e+00
++; CHECK-NEXT: %11 = call fastcc i64 @_ZN7default3fibEd(double %10)
++; CHECK-NEXT: %12 = add i64 %9, %11
 +; CHECK-NEXT: br label %_ZN7default3fibEd.exit.i
 +define internal fastcc i64 @_ZN7default3fibEd(double %n) #0 {
 +bb0:
@@ -130588,6 +130832,317 @@ index 000000000..5864a81e2
 +
 +attributes #0 = { nofree nosync nounwind readnone willreturn}
 \ No newline at end of file
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis3.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis3.ll
+new file mode 100644
+index 000000000..9e05cdabf
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis3.ll
+@@ -0,0 +1,140 @@
++; RUN: opt -cj-simple-range-analysis -S < %s | FileCheck %s
++
++; Regression for https://gitcode.com/Cangjie/cangjie_compiler/issues/1278.
++; The FP-to-integer jump model is sound only for provably integer-valued
++; doubles; fractional values and the phi/chain proof arms must be refused.
++
++; fdiv result: not integer-valued, branch wiring must stay untouched.
++define double @fdiv_not_integer(double %d) {
++entry:
++  %div = fdiv double 1.000000e+00, %d
++  %c1 = fcmp olt double %div, 1.000000e+00
++  br i1 %c1, label %inner, label %exit
++inner:
++  %c2 = fcmp ogt double %div, 0.000000e+00
++  br i1 %c2, label %proj, label %exit
++proj:
++  ret double 1.000000e+00
++exit:
++  ret double 3.000000e+00
++}
++; CHECK-LABEL: @fdiv_not_integer(
++; CHECK: br i1 %c1, label %inner, label %exit
++
++; sitofp of an i32 is integer-valued: the model applies and the inner condition
++; is known false on the taken path, so the branch is rewired.
++define double @sitofp_integer(i32 %n) {
++entry:
++  %x = sitofp i32 %n to double
++  %c1 = fcmp olt double %x, 1.000000e+00
++  br i1 %c1, label %inner, label %exit
++inner:
++  %c2 = fcmp ogt double %x, 0.000000e+00
++  br i1 %c2, label %proj, label %else
++proj:
++  ret double 1.000000e+00
++else:
++  ret double 2.000000e+00
++exit:
++  ret double 3.000000e+00
++}
++; CHECK-LABEL: @sitofp_integer(
++; CHECK: br i1 %c1, label %inner.split, label %exit
++; CHECK: inner.split:
++; CHECK-NEXT: br label %else
++
++; Every phi edge is provable (FAdd/FSub over a sitofp root): modeled.
++define double @phi_edges_provable(i32 %n, i1 %c) {
++entry:
++  %x = sitofp i32 %n to double
++  br i1 %c, label %l1, label %l2
++l1:
++  %a1 = fadd double %x, 1.000000e+00
++  br label %merge
++l2:
++  %a2 = fsub double %x, 1.000000e+00
++  br label %merge
++merge:
++  %p = phi double [ %a1, %l1 ], [ %a2, %l2 ]
++  %c1 = fcmp olt double %p, 2.000000e+00
++  br i1 %c1, label %inner, label %exit
++inner:
++  %c2 = fcmp ogt double %p, 1.000000e+00
++  br i1 %c2, label %proj, label %else
++proj:
++  ret double 1.000000e+00
++else:
++  ret double 2.000000e+00
++exit:
++  ret double 3.000000e+00
++}
++; CHECK-LABEL: @phi_edges_provable(
++; CHECK: br i1 %c1, label %inner.split, label %exit
++; CHECK: inner.split:
++; CHECK-NEXT: br label %else
++
++; One unprovable edge (fdiv) makes the whole phi unprovable: refused.
++define double @phi_edge_unprovable(i32 %n, double %d, i1 %c) {
++entry:
++  %x = sitofp i32 %n to double
++  %dv = fdiv double 1.000000e+00, %d
++  br i1 %c, label %l1, label %l2
++l1:
++  br label %merge
++l2:
++  br label %merge
++merge:
++  %p = phi double [ %x, %l1 ], [ %dv, %l2 ]
++  %c1 = fcmp olt double %p, 2.000000e+00
++  br i1 %c1, label %inner, label %exit
++inner:
++  %c2 = fcmp ogt double %p, 1.000000e+00
++  br i1 %c2, label %proj, label %exit
++proj:
++  ret double 1.000000e+00
++exit:
++  ret double 3.000000e+00
++}
++; CHECK-LABEL: @phi_edge_unprovable(
++; CHECK: br i1 %c1, label %inner, label %exit
++
++; Loop-header phi: the backedge value is loop-varying, never modeled.
++define double @loop_header_phi_refused(i32 %n) {
++entry:
++  %x = sitofp i32 %n to double
++  br label %head
++head:
++  %iv = phi double [ %x, %entry ], [ %x2, %latch ]
++  %c1 = fcmp olt double %iv, 2.000000e+00
++  br i1 %c1, label %body, label %exit
++body:
++  %c2 = fcmp ogt double %iv, 1.000000e+00
++  br i1 %c2, label %proj, label %latch
++proj:
++  br label %latch
++latch:
++  %x2 = fadd double %x, 1.000000e+00
++  br label %head
++exit:
++  ret double 0.000000e+00
++}
++; CHECK-LABEL: @loop_header_phi_refused(
++; CHECK: br i1 %c1, label %body, label %exit
++
++; An int32-out-of-range constant stops the chain walk; the fadd is the base.
++define double @fadd_chain_const_range_refused(i32 %n) {
++entry:
++  %s = sitofp i32 %n to double
++  %t = fadd double %s, 1.000000e+10
++  %c1 = fcmp ogt double %t, 2.000000e+00
++  br i1 %c1, label %inner, label %exit
++inner:
++  %c2 = fcmp olt double %t, 1.000000e+00
++  br i1 %c2, label %proj, label %exit
++proj:
++  ret double 1.000000e+00
++exit:
++  ret double 3.000000e+00
++}
++; CHECK-LABEL: @fadd_chain_const_range_refused(
++; CHECK: br i1 %c1, label %inner, label %exit
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis4.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis4.ll
+new file mode 100644
+index 000000000..a35333107
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis4.ll
+@@ -0,0 +1,83 @@
++; RUN: opt -cj-simple-range-analysis -S < %s | FileCheck %s
++
++; Folding a strict-FP FAdd/FSub chain into one fadd is only exact when the
++; base is integer-valued and every partial sum is representable.
++
++; Fractional base: (x + 1e9) - 1e9 must not become exactly x.
++define double @fdiv_fold_refused(double %d) {
++entry:
++  %div = fdiv double 1.000000e+00, %d
++  %t1 = fadd double %div, 1.000000e+09
++  %t2 = fsub double %t1, 1.000000e+09
++  ret double %t2
++}
++; CHECK-LABEL: @fdiv_fold_refused(
++; CHECK: %t2 = fsub double %t1, 1.000000e+09
++
++; Proven integer base: the chain folds into a single fadd.
++define double @sitofp_fold_exact(i32 %n) {
++entry:
++  %s = sitofp i32 %n to double
++  %t1 = fadd double %s, 5.000000e+00
++  %t2 = fsub double %t1, 3.000000e+00
++  ret double %t2
++}
++; CHECK-LABEL: @sitofp_fold_exact(
++; CHECK: [[F:%.*]] = fadd double %s, 2.000000e+00
++; CHECK-NEXT: ret double [[F]]
++
++; Out-of-int32 constant with a provable sitofp root: the constant is the only
++; refusal reason, so a wrongly accepted constant would fold the chain.
++define double @fadd_chain_badconst_fold_refused(i32 %n) {
++entry:
++  %s = sitofp i32 %n to double
++  %t1 = fadd double %s, 1.000000e+10
++  %t2 = fadd double %t1, 2.000000e+00
++  ret double %t2
++}
++; CHECK-LABEL: @fadd_chain_badconst_fold_refused(
++; CHECK: %t2 = fadd double %t1, 2.000000e+00
++
++; Phi with an unprovable incoming edge: nothing folds through it.
++define double @phi_unprovable_fold_refused(i32 %n, double %d, i1 %c) {
++entry:
++  %x = sitofp i32 %n to double
++  %dv = fdiv double 1.000000e+00, %d
++  br i1 %c, label %l1, label %l2
++l1:
++  br label %merge
++l2:
++  br label %merge
++merge:
++  %p = phi double [ %x, %l1 ], [ %dv, %l2 ]
++  %t1 = fadd double %p, 2.000000e+00
++  %t2 = fsub double %t1, 3.000000e+00
++  ret double %t2
++}
++; CHECK-LABEL: @phi_unprovable_fold_refused(
++; CHECK: %t2 = fsub double %t1, 3.000000e+00
++
++; A zero folded diff is never rebuilt: the ledger cannot represent -0.0 and
++; cannot tell a sign-preserving zero constant from cancelling ones.
++define double @zero_diff_not_folded(i32 %n, i1 %c) {
++entry:
++  %s = sitofp i32 %n to double
++  %z1 = fsub double %s, 0.000000e+00
++  %c1 = fadd double %s, 1.000000e+09
++  %z2 = fsub double %c1, 1.000000e+09
++  br i1 %c, label %l1, label %l2
++l1:
++  br label %merge
++l2:
++  br label %merge
++merge:
++  %p = phi double [ 0.000000e+00, %l1 ], [ -0.000000e+00, %l2 ]
++  %z3 = fsub double %p, 0.000000e+00
++  %r1 = fadd double %z1, %z2
++  %r2 = fadd double %r1, %z3
++  ret double %r2
++}
++; CHECK-LABEL: @zero_diff_not_folded(
++; CHECK: %z1 = fsub double %s, 0.000000e+00
++; CHECK: %z2 = fsub double [[C1:%.*]], 1.000000e+09
++; CHECK: %z3 = fsub double %p, 0.000000e+00
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis5.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis5.ll
+new file mode 100644
+index 000000000..4a96aa76d
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis5.ll
+@@ -0,0 +1,29 @@
++; RUN: opt -cj-simple-range-analysis -cj-simple-ra-max-exact-mag=4 -S < %s | FileCheck %s
++
++; The exactness budget is lowered from 2^51 to 4 so that the refusal arms need
++; only a few instructions: a chain accumulating >= 4 of constant magnitude is
++; not provably exact, so it must be neither folded nor used to relocate a
++; comparison bound. The accept arms are covered by simple-range-analysis3/4.ll.
++
++define double @chain_mag_refused(i32 %n) {
++entry:
++  %s = sitofp i32 %n to double
++  %t1 = fadd double %s, 4.000000e+00
++  %t2 = fadd double %t1, 1.000000e+00
++  %c1 = fcmp ogt double %t2, 1.000000e+01
++  br i1 %c1, label %inner, label %exit
++inner:
++  %c2 = fcmp olt double %t2, 1.000000e+00
++  br i1 %c2, label %proj, label %exit
++proj:
++  ret double 1.000000e+00
++exit:
++  ret double 3.000000e+00
++}
++; Without the magnitude check the two conditions look disjoint (s > 5 above,
++; s < -4 below) and the inner branch would be rewired through .split.
++; CHECK-LABEL: @chain_mag_refused(
++; CHECK: %t1 = fadd double %s, 4.000000e+00
++; CHECK-NEXT: %t2 = fadd double %t1, 1.000000e+00
++; CHECK: br i1 %c1, label %inner, label %exit
++; CHECK-NOT: .split
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis6.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis6.ll
+new file mode 100644
+index 000000000..4f2de8b9c
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis6.ll
+@@ -0,0 +1,35 @@
++; RUN: opt -cj-simple-range-analysis -cj-simple-ra-max-prove-depth=4 -S < %s | FileCheck %s
++
++; The proof depth cap is lowered from 2^12 to 4 to exercise the height
++; bookkeeping: a memoized subgraph must still consume its height when reused
++; deeper, otherwise the cap that bounds |value| is bypassed.
++
++; %d3 is a 3-step chain memoized at depth 1 (1 + 3 = 4 = cap); the second phi
++; incoming %y4 reaches it at depth 5, so the phi (height 7) is not proven and
++; %u stays as written instead of "fadd double %p, 3.0".
++define double @phi_height_budget_refused(i32 %n, i1 %c) {
++entry:
++  %s = sitofp i32 %n to double
++  %d1 = fadd double %s, 1.000000e+00
++  %d2 = fadd double %d1, 1.000000e+00
++  %d3 = fadd double %d2, 1.000000e+00
++  br i1 %c, label %l1, label %l2
++l1:
++  br label %merge
++l2:
++  %y1 = fadd double %d3, 1.000000e+00
++  %y2 = fadd double %y1, 1.000000e+00
++  %y3 = fadd double %y2, 1.000000e+00
++  %y4 = fadd double %y3, 1.000000e+00
++  br label %merge
++merge:
++  %p = phi double [ %d3, %l1 ], [ %y4, %l2 ]
++  %t = fadd double %p, 2.000000e+00
++  %u = fadd double %t, 1.000000e+00
++  ret double %u
++}
++; CHECK-LABEL: @phi_height_budget_refused(
++; CHECK: %p = phi double
++; CHECK-NEXT: %t = fadd double %p, 2.000000e+00
++; CHECK-NEXT: %u = fadd double %t, 1.000000e+00
++; CHECK-NOT: fadd double %p, 3.000000e+00
 diff --git a/llvm/test/Transforms/CJSpecificOpt/local-alias.ll b/llvm/test/Transforms/CJSpecificOpt/local-alias.ll
 new file mode 100644
 index 000000000..2dad4c1da
