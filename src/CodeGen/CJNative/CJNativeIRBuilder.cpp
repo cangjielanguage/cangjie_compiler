@@ -270,8 +270,8 @@ std::vector<llvm::Value*> IRBuilder2::TransformFuncArgs(const CGFunctionType& ca
             CJC_NULLPTR_CHECK(thisTypeInfo);
             (void)argsVal.emplace_back(thisTypeInfo);
         }
-    } else if (this->chirExpr && this->chirExpr->GetExprKind() == CHIR::ExprKind::VARRAY_BUILDER) {
-        auto& varrayBuilder = StaticCast<const CHIR::VArrayBuilder&>(this->chirExpr->GetChirExpr());
+    } else if (this->chirExpr && Is<CHIR::VArrayBuilderBase>(this->chirExpr->GetChirExpr())) {
+        auto& varrayBuilder = StaticCast<const CHIR::VArrayBuilderBase&>(this->chirExpr->GetChirExpr());
         auto autoEnvOfInitFunc = varrayBuilder.GetInitFunc();
         auto autoEnvVal = **(cgMod | autoEnvOfInitFunc);
         auto typeInfoPtrType = CGType::GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext());
@@ -424,8 +424,8 @@ llvm::Value* IRBuilder2::GetReturnValue(const CGFunctionType& calleeType, llvm::
         if (!returnCGType.GetSize() &&
             (!applyWrapper || !ReuseCallerSRetForApply(*this, *applyWrapper, calleeType))) {
             CHIR::Type* rstType = nullptr;
-            if (this->chirExpr->GetExprKind() == CHIR::ExprKind::VARRAY_BUILDER) {
-                auto& varrayBuilder = StaticCast<const CHIR::VArrayBuilder&>(this->chirExpr->GetChirExpr());
+            if (Is<CHIR::VArrayBuilderBase>(this->chirExpr->GetChirExpr())) {
+                auto& varrayBuilder = StaticCast<const CHIR::VArrayBuilderBase&>(this->chirExpr->GetChirExpr());
                 rstType = StaticCast<CHIR::VArrayType*>(varrayBuilder.GetResult()->GetType())->GetElementType();
             } else {
                 rstType = this->chirExpr->GetResult()->GetType();

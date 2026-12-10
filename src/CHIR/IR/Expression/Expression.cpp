@@ -435,6 +435,7 @@ std::pair<Block*, Block*> Expression::GetSuccessAndErrorBlocks() const
         case ExprKind::TRY_INTRINSIC:
         case ExprKind::TRY_ALLOCATE:
         case ExprKind::TRY_RAW_ARRAY_ALLOCATE:
+        case ExprKind::TRY_VARRAY_BUILDER:
             return {GetSuccessor(0), GetSuccessor(1)};
         default:
             return {nullptr, nullptr};
@@ -480,7 +481,8 @@ bool Expression::HasExceptionBranch() const
         kind == ExprKind::TRY_NUMERIC_CAST ||
         kind == ExprKind::TRY_INTRINSIC ||
         kind == ExprKind::TRY_ALLOCATE ||
-        kind == ExprKind::TRY_RAW_ARRAY_ALLOCATE;
+        kind == ExprKind::TRY_RAW_ARRAY_ALLOCATE ||
+        kind == ExprKind::TRY_VARRAY_BUILDER;
 }
 
 std::string Expression::OperandsToString() const
@@ -2010,24 +2012,33 @@ std::vector<Value*> VArray::GetElementValues() const
     return operands;
 }
 
-VArrayBuilder::VArrayBuilder(Value* size, Value* item, Value* initFunc, Block* parent)
-    : Expression(ExprKind::VARRAY_BUILDER, {size, item, initFunc}, {}, parent)
+VArrayBuilderBase::VArrayBuilderBase(ExprKind kind, Value* size, Value* item, Value* initFunc,
+    const std::vector<Block*>& successors, Block* parent)
+    : Expression(kind, {size, item, initFunc}, parent)
 {
+    for (auto succ : successors) {
+        AppendOperand(*succ);
+    }
 }
 
-Value* VArrayBuilder::GetSize() const
+Value* VArrayBuilderBase::GetSize() const
 {
     return GetOperand(static_cast<size_t>(ElementIdx::SIZE_IDX));
 }
 
-Value* VArrayBuilder::GetItem() const
+Value* VArrayBuilderBase::GetItem() const
 {
     return GetOperand(static_cast<size_t>(ElementIdx::ITEM_IDX));
 }
 
-Value* VArrayBuilder::GetInitFunc() const
+Value* VArrayBuilderBase::GetInitFunc() const
 {
     return GetOperand(static_cast<size_t>(ElementIdx::INIT_FUNC_IDX));
+}
+
+VArrayBuilder::VArrayBuilder(Value* size, Value* item, Value* initFunc, Block* parent)
+    : VArrayBuilderBase(ExprKind::VARRAY_BUILDER, size, item, initFunc, {}, parent)
+{
 }
 
 GetException::GetException(Block* parent) : Expression(ExprKind::GET_EXCEPTION, {}, {}, parent)

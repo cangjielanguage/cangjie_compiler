@@ -98,7 +98,8 @@ void CHIR2BCHIR::TranslateTerminatorExpression(Context& ctx, const Expression& e
             TranslateTryTerminatorJumps(ctx, *invoke);
             break;
         }
-        case ExprKind::TRY_INVOKESTATIC: {
+        case ExprKind::TRY_INVOKESTATIC:
+        case ExprKind::TRY_VARRAY_BUILDER: {
             PushOpCodeWithAnnotations(ctx, OpCode::ABORT, expr);
             break;
         }

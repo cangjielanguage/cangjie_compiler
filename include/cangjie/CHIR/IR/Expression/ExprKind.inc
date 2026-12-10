@@ -37,6 +37,7 @@ EXPRKIND(TRY_NUMERIC_CAST, "TryNumericCast", TryNumericCast)
 EXPRKIND(TRY_INTRINSIC, "TryIntrinsic", TryIntrinsic)
 EXPRKIND(TRY_ALLOCATE, "TryAllocate", TryAllocate)
 EXPRKIND(TRY_RAW_ARRAY_ALLOCATE, "TryRawArrayAllocate", TryRawArrayAllocate)
+EXPRKIND(TRY_VARRAY_BUILDER, "TryVArrayBuilder", TryVArrayBuilder)
 )
 
 MAJORKIND(UNARY_EXPR,

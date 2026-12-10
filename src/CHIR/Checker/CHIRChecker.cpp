@@ -2078,6 +2078,8 @@ void CHIRChecker::CheckTerminator(const Expression& expr, const Function& topLev
             CheckTryAllocate(StaticCast<const TryAllocate&>(expr), topLevelFunc); }},
         {ExprKind::TRY_RAW_ARRAY_ALLOCATE, [this, &expr, &topLevelFunc]() {
             CheckTryRawArrayAllocate(StaticCast<const TryRawArrayAllocate&>(expr), topLevelFunc); }},
+        {ExprKind::TRY_VARRAY_BUILDER, [this, &expr, &topLevelFunc]() {
+            CheckTryVArrayBuilder(StaticCast<const TryVArrayBuilder&>(expr), topLevelFunc); }},
         {ExprKind::EXCLAVE, [this, &expr, &topLevelFunc]() {
             CheckExclave(StaticCast<const Exclave&>(expr), topLevelFunc); }},
     };
@@ -4195,6 +4197,19 @@ void CHIRChecker::CheckVArray(const VArray& expr, const Function& topLevelFunc)
 }
 
 void CHIRChecker::CheckVArrayBuilder(const VArrayBuilder& expr, const Function& topLevelFunc)
+{
+    CheckVArrayBuilderBase(expr, topLevelFunc);
+}
+
+void CHIRChecker::CheckTryVArrayBuilder(const TryVArrayBuilder& expr, const Function& topLevelFunc)
+{
+    if (!CheckHaveResult(expr, topLevelFunc) || !SuccessorNumIsEqual(2, expr, topLevelFunc)) {
+        return;
+    }
+    CheckVArrayBuilderBase(expr, topLevelFunc);
+}
+
+void CHIRChecker::CheckVArrayBuilderBase(const VArrayBuilderBase& expr, const Function& topLevelFunc)
 {
     // 1. have 3 operands
     if (!OperandNumIsEqual(3, expr, topLevelFunc)) {

@@ -12,12 +12,12 @@
 namespace Cangjie {
 namespace CHIR {
 class VArray;
-class VArrayBuilder;
+class VArrayBuilderBase;
 } // namespace CHIR
 namespace CodeGen {
 class IRBuilder2;
 llvm::Value* GenerateVArray(IRBuilder2& irBuilder, const CHIR::VArray& varray);
-llvm::Value* GenerateVArrayBuilder(IRBuilder2& irBuilder, const CHIR::VArrayBuilder& varrayBuilder);
+llvm::Value* GenerateVArrayBuilder(IRBuilder2& irBuilder, const CHIR::VArrayBuilderBase& varrayBuilder);
 } // namespace CodeGen
 } // namespace Cangjie
 #endif // CANGJIE_VARRAYEXPRIMPL_H

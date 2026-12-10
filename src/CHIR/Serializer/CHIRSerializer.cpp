@@ -701,6 +701,7 @@ static CHIRFormat::CHIRExprKind ToPackageExprKind(const Expression& expr)
         case ExprKind::RAW_ARRAY_INIT_BY_VALUE: return CHIRFormat::CHIRExprKind_RawArrayInitByValue;
         case ExprKind::VARRAY:                  return CHIRFormat::CHIRExprKind_VArrayExpr;
         case ExprKind::VARRAY_BUILDER:          return CHIRFormat::CHIRExprKind_VArrayBuilder;
+        case ExprKind::TRY_VARRAY_BUILDER:      return CHIRFormat::CHIRExprKind_TryVArrayBuilder;
         case ExprKind::CONSTANT:                return CHIRFormat::CHIRExprKind_Constant;
         case ExprKind::DEBUGEXPR:               return CHIRFormat::CHIRExprKind_Debug;
         case ExprKind::TUPLE:                   return CHIRFormat::CHIRExprKind_Tuple;
@@ -1341,6 +1342,7 @@ template <> flatbuffers::Offset<void> CHIRSerializer::CHIRSerializerImpl::Dispat
         case ExprKind::RAW_ARRAY_INIT_BY_VALUE:
         case ExprKind::VARRAY:
         case ExprKind::VARRAY_BUILDER:
+        case ExprKind::TRY_VARRAY_BUILDER:
         case ExprKind::CAST_TO_GENERIC:
         case ExprKind::CAST_TO_CONCRETE:
         case ExprKind::UNBOX_TO_REF:

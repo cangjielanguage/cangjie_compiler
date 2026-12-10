@@ -1775,7 +1775,7 @@ private:
 };
 
 /**
- * @brief Generate a VArray object by item or lambda.
+ * @brief Common base for `VArrayBuilder` and `TryVArrayBuilder`.
  *
  * Cangjie Code:
  *      // size is 2, item is 3, initFunc is null
@@ -1784,10 +1784,16 @@ private:
  *      // size is 2, item is null, initFunc is {i => i}
  *      var y = VArray<Int64,$2>({i => i})
  */
-class VArrayBuilder : public Expression {
-    friend class CHIRContext;
-    friend class CHIRBuilder;
+class VArrayBuilderBase : public Expression {
 public:
+    // Normal operands precede any appended Try successor blocks.
+    enum class ElementIdx {
+        SIZE_IDX = 0,
+        ITEM_IDX = 1,
+        INIT_FUNC_IDX = 2,
+        OPERAND_NUM
+    };
+
     // ===--------------------------------------------------------------------===//
     // Base Information
     // ===--------------------------------------------------------------------===//
@@ -1806,9 +1812,20 @@ public:
      */
     Value* GetInitFunc() const;
 
+protected:
+    explicit VArrayBuilderBase(ExprKind kind, Value* size, Value* item, Value* initFunc,
+        const std::vector<Block*>& successors, Block* parent);
+    ~VArrayBuilderBase() override = default;
+};
+
+/**
+ * @brief Generate a VArray object by item or lambda.
+ */
+class VArrayBuilder : public VArrayBuilderBase {
+    friend class CHIRContext;
+    friend class CHIRBuilder;
 private:
     explicit VArrayBuilder(Value* size, Value* item, Value* initFunc, Block* parent);
-    enum class ElementIdx { SIZE_IDX = 0, ITEM_IDX = 1, INIT_FUNC_IDX = 2 };
     ~VArrayBuilder() override = default;
 
     VArrayBuilder* Clone(CHIRBuilder& builder, Block& parent) const override;
