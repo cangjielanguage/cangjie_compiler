@@ -86,19 +86,20 @@ llvm::Value* CodeGen::GenerateVArrayBuilder(IRBuilder2& irBuilder, const CHIR::V
     auto varrayType = StaticCast<CHIR::VArrayType*>(varrayBuilder.GetResult()->GetType());
     auto varrayLen = (cgMod | varrayBuilder.GetSize())->GetRawValue();
 
-    auto item = DynamicCast<CHIR::LocalVar*>(varrayBuilder.GetItem());
-    CJC_NULLPTR_CHECK(item);
-    bool isInitedByItem = item && !item->GetExpr()->IsConstantNull();
-    if (!isInitedByItem) {
-        // VArrayBuilder(size, nullptr, initLambda: Class-$Auto_Env_Base_XXXX)
-        auto autoEnvOfInitFunc = varrayBuilder.GetInitFunc();
-        auto autoEnvType = DeRef(*autoEnvOfInitFunc->GetType());
-        CJC_ASSERT(autoEnvType->IsAutoEnvBase());
-        auto cgValue = (cgMod | autoEnvOfInitFunc);
-        return irBuilder.VArrayInitedByLambda(varrayLen, *cgValue, *varrayType);
-    } else {
-        // VArrayBuilder(size, value, initLambda: nullptr)
-        auto cgValue = (cgMod | item);
-        return irBuilder.VArrayInitedByItem(varrayLen, *cgValue, *varrayType);
+    // The two constructors of VArrayBuilder fix which operand is the null placeholder:
+    //   constructor        | item           | initFunc
+    //   InitVArrayByItem   | repeat value   | Constant(null)
+    //   InitVArrayByLambda | Constant(null) | init function
+    // So a null initFunc means "initialized by item". The item is not inspected: a repeat value
+    // that is a function parameter stays a CHIR::Parameter, and reading that as "no item" made
+    // codegen call a null initFunc.
+    auto initFunc = varrayBuilder.GetInitFunc();
+    auto localInitFunc = DynamicCast<CHIR::LocalVar*>(initFunc);
+    bool isInitedByItem = localInitFunc != nullptr && localInitFunc->GetExpr()->IsConstantNull();
+    if (isInitedByItem) {
+        return irBuilder.VArrayInitedByItem(varrayLen, *(cgMod | varrayBuilder.GetItem()), *varrayType);
     }
+    auto autoEnvType = DeRef(*initFunc->GetType());
+    CJC_ASSERT(autoEnvType->IsAutoEnvBase());
+    return irBuilder.VArrayInitedByLambda(varrayLen, *(cgMod | initFunc), *varrayType);
 }
