@@ -1022,17 +1022,15 @@ Ptr<LocalVar> ClosureConversion::CreateAutoEnvImplObject(
     Expression* expr = builder.CreateExpression<Allocate>(refType, instantiateClassTy, &parent);
     auto obj = expr->GetResult();
     // Place Allocate as early as possible for recursive-lambda / default-arg visibility.
-    // Local AutoEnv must stay after StartRegion (inserted by SetMemRegion); heap AutoEnv can
-    // sit at the block head.
+    // Keep the allocation in its original block so loops create distinct environments.
+    // If that block starts a region, allocate after StartRegion.
     // Example that needs early placement:
     //   func foo1() {
     //       func foo2(a!: Int32 = 1) { foo2(); return 1}
     //       foo2()
     //   }
     auto placeAllocate = [&parent](Expression& alloc) {
-        auto entry = parent.GetParentBlockGroup()->GetEntryBlock();
-        CJC_NULLPTR_CHECK(entry);
-        for (auto e : entry->GetExpressions()) {
+        for (auto e : parent.GetExpressions()) {
             if (Is<StartRegion>(e)) {
                 alloc.MoveAfter(e);
                 return;
