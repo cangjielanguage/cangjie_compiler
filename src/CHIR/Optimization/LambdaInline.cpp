@@ -77,6 +77,10 @@ bool LambdaInline::IsLambdaPassToEasyFunc(const Lambda& lambda) const
     }
     // 2. judge lambda is only used in one callee apply.
     auto func = StaticCast<Function*>(apply->GetCallee());
+    if (func == apply->GetTopLevelFunc()) {
+        // Inlining a recursive call would copy the enclosing body and invalidate this lambda.
+        return false;
+    }
     CJC_ASSERT(index < func->GetParams().size());
     auto lambdaArg = func->GetParams()[index];
     auto lambdaArgUsers = GetNonDebugUsers(*lambdaArg);
