@@ -874,6 +874,17 @@ void SanitizerCoverage::InsertCoverageAheadBlock(Block& block)
         callList.insert(callList.end(), stackDepth.begin(), stackDepth.end());
     }
     auto firstExpr = block.GetExpressions()[0];
+    if (firstExpr->GetExprKind() == ExprKind::GET_EXCEPTION) {
+        // Preserve the exception prologue: capture the pending exception and begin
+        // the catch before making foreign coverage calls.
+        CJC_ASSERT(block.GetExpressions().size() > 1);
+        firstExpr = block.GetExpressions()[1];
+        if (auto intrinsic = DynamicCast<Intrinsic*>(firstExpr);
+            intrinsic && intrinsic->GetIntrinsicKind() == IntrinsicKind::BEGIN_CATCH) {
+            CJC_ASSERT(block.GetExpressions().size() > 2);
+            firstExpr = block.GetExpressions()[2];
+        }
+    }
     for (auto call : callList) {
         call->MoveBefore(firstExpr);
     }
