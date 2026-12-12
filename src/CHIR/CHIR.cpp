@@ -499,8 +499,8 @@ void ToCHIR::RunConstantPropagation()
     DeadCodeElimination dce(builder, diag, *chirPkg);
     if (threadNum == 1) {
         auto cp = CHIR::ConstPropagation(builder, &constAnalysisWrapper, opts);
-        MergeEffectMap(cp.GetEffectMap(), effectMap);
         cp.RunOnPackage(chirPkg, ci.isCJLint);
+        MergeEffectMap(cp.GetEffectMap(), effectMap);
         dce.UnreachableBlockElimination(cp.GetFuncsNeedRemoveBlocks(), opts.chirDebugOptimizer);
     } else {
         bool isCJLint = ci.isCJLint;
