@@ -117,14 +117,13 @@ inline std::unordered_map<DataTy, size_t> GetTyArgsIndexMap(const std::vector<Da
 }
 } // namespace
 
-bool TypeChecker::TypeCheckerImpl::CheckInstTyWithUpperbound(
-    const ASTContext& ctx, TypeSubst& typeMapping, const NameReferenceExpr& expr)
+bool TypeChecker::TypeCheckerImpl::CheckInstTyWithUpperbound(const ASTContext& ctx, TypeSubst& typeMapping,
+    const std::vector<Ptr<Ty>>& instTys, const std::vector<Ptr<Type>>& typeArgs, const Node& node)
 {
     if (typeMapping.empty()) {
         return true; // Errors must be reported before.
     }
-    std::unordered_map<DataTy, size_t> indexMap = GetTyArgsIndexMap(expr.instTys);
-    auto typeArgs = expr.GetTypeArgs();
+    std::unordered_map<DataTy, size_t> indexMap = GetTyArgsIndexMap(instTys);
     // If generic parameter is instantiated by a type that has unimplemented static function, including static funcion
     // in interface and abstract class.
     for (auto& it : typeMapping) {
@@ -161,7 +160,7 @@ bool TypeChecker::TypeCheckerImpl::CheckInstTyWithUpperbound(
         if (isInstByInterface || isInstByNothing) {
             std::string typeString =
                 isInstByNothing ? "'Nothing'" : "interface or abstract class '" + it.second->String() + "'";
-            auto builder = diag.Diagnose(typeArgs.empty() ? StaticCast<Node>(expr) : *typeArgs[indexMap[it.second]],
+            auto builder = diag.Diagnose(typeArgs.empty() ? node : *typeArgs[indexMap[it.second]],
                 DiagKind::sema_cannot_instantiated_by_incomplete_type, gTy->String(), typeString);
             if (isInstByNothing) {
                 builder.AddNote("'Nothing' type has no members");
@@ -180,18 +179,79 @@ bool TypeChecker::TypeCheckerImpl::CheckInstTypeCompleteness(const ASTContext& c
     if (!genericDecl) {
         return true; // Errors must be reported before.
     }
-    TypeSubst typeMapping = GenerateTypeMapping(*genericDecl, expr.instTys);
-    if (!CheckInstTyWithUpperbound(ctx, typeMapping, expr)) {
+    auto args = expr.GetTypeArgs();
+    if (!CheckInstTypeCompleteness(ctx, *genericDecl, expr.instTys, args, expr)) {
         return false;
     }
-    auto extends = typeManager.GetAllExtendsByTy(*genericDecl->GetTy());
-    for (auto extend : extends) {
-        TypeSubst extendMapping = GenerateTypeMapping(*extend, expr.instTys);
-        if (!CheckInstTyWithUpperbound(ctx, extendMapping, expr)) {
+    std::unordered_set<DataTy> seen;
+    for (size_t i = 0; i < expr.instTys.size(); ++i) {
+        auto syntax = i < args.size() && args[i] && args[i]->DataTy() == expr.instTys[i] ? args[i] : nullptr;
+        if (!CheckNestedTypeCompleteness(ctx, expr.instTys[i], syntax, expr, seen)) {
             return false;
         }
     }
     return true;
+}
+
+bool TypeChecker::TypeCheckerImpl::CheckInstTypeCompleteness(const ASTContext& ctx, const Decl& decl,
+    const std::vector<DataTy>& instTys, const std::vector<Ptr<Type>>& typeArgs, const Node& node)
+{
+    auto check = [&](const Decl& target) {
+        auto mapping = GenerateTypeMapping(target, instTys);
+        return CheckInstTyWithUpperbound(ctx, mapping, instTys, typeArgs, node);
+    };
+    if (!check(decl)) {
+        return false;
+    }
+    for (auto extend : typeManager.GetAllExtendsByTy(*decl.GetTy())) {
+        if (!check(*extend)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TypeChecker::TypeCheckerImpl::CheckNestedTypeCompleteness(const ASTContext& ctx, DataTy ty, Ptr<Type> syntax,
+    const Node& root, std::unordered_set<DataTy>& seen)
+{
+    if (!Ty::IsTyCorrect(ty) || ty->typeArgs.empty() || !seen.insert(ty).second) {
+        return true;
+    }
+    // Function arguments can carry modes; traverse their underlying types as well.
+    std::vector<Ptr<Ty>> instTys;
+    instTys.reserve(ty->typeArgs.size());
+    for (auto arg : ty->typeArgs) {
+        instTys.emplace_back(arg.Ty());
+    }
+    auto args = syntax ? syntax->GetTypeArgs() : std::vector<Ptr<Type>>{};
+    // Alias expansion can change the argument list; only use aligned source locations.
+    if (args.size() != instTys.size() || !std::equal(args.begin(), args.end(), instTys.begin(),
+        [](auto arg, auto instTy) { return arg && arg->DataTy() == instTy; })) {
+        args.clear();
+    }
+    auto target = Ty::GetDeclPtrOfTy<InheritableDecl>(ty);
+    if (target && target->GetTy().IsCorrect() &&
+        !CheckInstTypeCompleteness(ctx, *target, instTys, args, syntax ? *syntax : root)) {
+        return false;
+    }
+    // Nested instances have their own bounds even when the outer instance satisfies its bounds.
+    for (size_t i = 0; i < instTys.size(); ++i) {
+        if (!CheckNestedTypeCompleteness(ctx, instTys[i], args.empty() ? nullptr : args[i], root, seen)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void TypeChecker::TypeCheckerImpl::CheckInheritedTypeArgs(const ASTContext& ctx, const InheritableDecl& decl)
+{
+    for (const auto& type : decl.inheritedTypes) {
+        if (!type || !type->GetTy().IsCorrect()) {
+            continue;
+        }
+        std::unordered_set<DataTy> seen;
+        CheckNestedTypeCompleteness(ctx, type->DataTy(), type.get(), *type, seen);
+    }
 }
 
 bool TypeChecker::TypeCheckerImpl::CheckCallGenericDeclInstantiation(

@@ -961,6 +961,8 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfReference(unsigned id, ASTCont
             CheckMutationInStruct(ctx, *fa->expr);
         } else if (auto fd = DynamicCast<FuncDecl>(node); fd && IsInstanceConstructor(*fd)) {
             CheckMemberAccessInCtorParamOrCtorArg(ctx, *fd);
+        } else if (auto inheritable = DynamicCast<InheritableDecl>(node); inheritable) {
+            CheckInheritedTypeArgs(ctx, *inheritable);
         }
         return VisitAction::WALK_CHILDREN;
     };
