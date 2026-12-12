@@ -607,6 +607,9 @@ bool HandleFuncWithNothingParamter(CHIRBuilder& builder, const BlockGroup& funcB
         for (auto expr : entry->GetExpressions()) {
             if (auto debug = Cangjie::DynamicCast<Debug*>(expr);
                 debug && debug->GetValue()->IsParameter()) {
+                // The original uses disappear with the unreachable body. They do
+                // not imply an unused source parameter in this specialization.
+                debug->Set<SkipCheck>(SkipKind::SKIP_DCE_WARNING);
                 continue;
             }
             if (auto res = expr->GetResult(); res && res == GetReturnValue(funcBody)) {
