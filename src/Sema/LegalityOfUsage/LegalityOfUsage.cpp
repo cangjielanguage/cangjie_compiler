@@ -12,6 +12,8 @@
 
 #include "TypeCheckerImpl.h"
 
+#include <queue>
+
 #include "Diags.h"
 #include "InitializationChecker.h"
 #include "cangjie/AST/Node.h"
@@ -22,53 +24,120 @@ namespace Cangjie {
 using namespace AST;
 
 namespace {
-void SetFuncBodyCaptureKind(FuncBody& fb)
+bool IsImplicitDefaultArgument(const Node& node)
 {
-    if (!fb.body) {
+    return node.astKind == ASTKind::FUNC_ARG && node.TestAttr(Attribute::HAS_INITIAL);
+}
+
+void WalkCaptureNodes(Ptr<Node> root, const std::function<VisitAction(Ptr<Node>)>& visitor)
+{
+    if (!root) {
         return;
     }
-    // Collect mutable variables declared in the function `fb`.
-    std::unordered_set<Ptr<Decl>> mutVars;
-    Walker(fb.body.get(), [&mutVars](Ptr<Node> n) {
-        if (auto varDecl = DynamicCast<VarDecl*>(n); varDecl && varDecl->isVar) {
-            mutVars.emplace(varDecl);
+    Walker(root, [&visitor](Ptr<Node> node) {
+        // Call-site default arguments are clones of parameter defaults already analyzed at the declaration.
+        if (IsImplicitDefaultArgument(*node)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        return visitor(node);
+    }).Walk();
+}
+
+void WalkCaptureExpressions(FuncBody& fb, const std::function<VisitAction(Ptr<Node>)>& visitor)
+{
+    WalkCaptureNodes(fb.body.get(), visitor);
+    for (auto& paramList : fb.paramLists) {
+        if (!paramList) {
+            continue;
+        }
+        for (auto& param : paramList->params) {
+            if (param && param->assignment) {
+                WalkCaptureNodes(param->assignment.get(), visitor);
+            }
+        }
+    }
+}
+
+Ptr<FuncBody> GetCaptureCallee(const CallExpr& call)
+{
+    if (!call.baseFunc) {
+        return nullptr;
+    }
+    if (auto ref = DynamicCast<RefExpr*>(call.baseFunc.get())) {
+        if (auto target = DynamicCast<FuncDecl*>(ref->ref.target)) {
+            return target->funcBody.get();
+        }
+    }
+    if (auto lambda = DynamicCast<LambdaExpr*>(call.baseFunc.get())) {
+        return lambda->funcBody.get();
+    }
+    return nullptr;
+}
+
+struct CaptureDependencies {
+    std::unordered_set<Ptr<Decl>> locals;
+    std::unordered_set<Ptr<FuncBody>> callees;
+};
+
+CaptureDependencies CollectCaptureDependencies(FuncBody& body)
+{
+    CaptureDependencies dependencies;
+    // The function body and its default arguments share the same capture boundary.
+    WalkCaptureExpressions(body, [&](Ptr<Node> node) {
+        if (auto var = DynamicCast<VarDecl*>(node); var && var->isVar) {
+            dependencies.locals.insert(var);
+        }
+        if (auto call = DynamicCast<CallExpr*>(node)) {
+            if (auto callee = GetCaptureCallee(*call); callee && callee != &body) {
+                dependencies.callees.insert(callee);
+            }
         }
         return VisitAction::WALK_CHILDREN;
-    }).Walk();
-    auto visitor = [&fb, &mutVars](Ptr<const Node> n) {
-        if (n->astKind != ASTKind::CALL_EXPR) {
+    });
+    return dependencies;
+}
+
+void PropagateCaptures(Node& root)
+{
+    std::unordered_map<Ptr<FuncBody>, CaptureDependencies> dependencies;
+    std::unordered_map<Ptr<FuncBody>, std::vector<Ptr<FuncBody>>> callers;
+    std::queue<Ptr<FuncBody>> pending;
+    std::unordered_set<Ptr<FuncBody>> queued;
+    WalkCaptureNodes(&root, [&](Ptr<Node> node) {
+        auto body = DynamicCast<FuncBody*>(node);
+        if (!body || !body->body) {
             return VisitAction::WALK_CHILDREN;
         }
-        // In the function body `fb`, if it calls some function that has captured some mutable variables,
-        // we store the called function's body in `targetFuncBody`.
-        auto& ce = static_cast<const CallExpr&>(*n);
-        Ptr<FuncBody> targetFuncBody = nullptr;
-        if (auto refExpr = DynamicCast<RefExpr*>(ce.baseFunc.get()); refExpr) {
-            if (auto target = DynamicCast<FuncDecl*>(refExpr->ref.target);
-                target && target->funcBody && target->funcBody->captureKind != CaptureKind::NO_CAPTURE) {
-                targetFuncBody = target->funcBody.get();
-            }
-        } else if (auto lambdaExpr = DynamicCast<LambdaExpr*>(ce.baseFunc.get()); lambdaExpr) {
-            CJC_ASSERT(lambdaExpr->funcBody); // Parser guarantees.
-            if (lambdaExpr->funcBody->captureKind != CaptureKind::NO_CAPTURE) {
-                targetFuncBody = lambdaExpr->funcBody.get();
+        auto info = CollectCaptureDependencies(*body);
+        for (auto callee : info.callees) {
+            callers[callee].push_back(body);
+            if (!callee->capturedVars.empty() && queued.insert(callee).second) {
+                pending.push(callee);
             }
         }
-        // If the called function captures mutable variables, we check whether the variables are defined inside `fb`.
-        if (targetFuncBody) {
-            std::copy_if(targetFuncBody->capturedVars.begin(), targetFuncBody->capturedVars.end(),
-                std::inserter(fb.capturedVars, fb.capturedVars.begin()),
-                [&mutVars](
-                    Ptr<const NameReferenceExpr> varRe) { return mutVars.find(varRe->GetTarget()) == mutVars.cend(); });
-            if (!fb.capturedVars.empty()) {
-                fb.captureKind = CaptureKind::TRANSITIVE_CAPTURE;
-                return VisitAction::STOP_NOW;
-            }
-        }
+        dependencies.emplace(body, std::move(info));
         return VisitAction::WALK_CHILDREN;
-    };
-    Walker walker(fb.body.get(), visitor);
-    walker.Walk();
+    });
+    // Callers can filter different local variables, so propagate every external capture.
+    while (!pending.empty()) {
+        auto callee = pending.front();
+        pending.pop();
+        queued.erase(callee);
+        for (auto caller : callers.at(callee)) {
+            auto& locals = dependencies.at(caller).locals;
+            auto previousSize = caller->capturedVars.size();
+            std::copy_if(callee->capturedVars.begin(), callee->capturedVars.end(),
+                std::inserter(caller->capturedVars, caller->capturedVars.begin()),
+                [&locals](auto ref) { return locals.count(ref->GetTarget()) == 0; });
+            if (caller->capturedVars.size() == previousSize) {
+                continue;
+            }
+            caller->captureKind = CaptureKind::TRANSITIVE_CAPTURE;
+            if (callers.count(caller) != 0 && queued.insert(caller).second) {
+                pending.push(caller);
+            }
+        }
+    }
 }
 } // namespace
 
@@ -213,21 +282,16 @@ void TypeChecker::TypeCheckerImpl::CheckValueTypeRecursive(const Package& pkg)
 void TypeChecker::TypeCheckerImpl::CheckClosures(const ASTContext& ctx, Node& node) const
 {
     // 1. mark all reference capture status.
-    Walker(&node, [&ctx, this](auto node) {
+    WalkCaptureNodes(&node, [&ctx, this](Ptr<Node> node) {
         if (auto ma = DynamicCast<MemberAccess*>(node); ma && ma->baseExpr && IsThisOrSuper(*ma->baseExpr)) {
             MarkAndCheckRefExprVarCaptureStatus(ctx, *ma);
         } else if (auto re = DynamicCast<RefExpr*>(node); re) {
             MarkAndCheckRefExprVarCaptureStatus(ctx, *re);
         }
         return VisitAction::WALK_CHILDREN;
-    }).Walk();
-    // 2. set all funcBody capture status.
-    Walker(&node, nullptr, [](auto node) {
-        if (auto fb = DynamicCast<FuncBody*>(node); fb) {
-            SetFuncBodyCaptureKind(*fb);
-        }
-        return VisitAction::WALK_CHILDREN;
-    }).Walk();
+    });
+    // 2. Propagate mutable captures through calls before diagnosing closure use.
+    PropagateCaptures(node);
 
     // 3. diagnose for invalid capture.
 
