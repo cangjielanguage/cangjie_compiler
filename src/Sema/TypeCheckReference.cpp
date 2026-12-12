@@ -731,8 +731,9 @@ void TypeChecker::TypeCheckerImpl::CheckAccessLegalityOfRefExpr(const ASTContext
         CheckImplicitRefAccessMutableFunc(ctx, re, *decl);
         if (re.isAlone) {
             (void)CheckFuncAccessControl(ctx, re, re.ref.targets);
-            // The unsafe or intrinsic function can only be called rather than as name reference
-            if (decl->TestAnyAttr(Attribute::UNSAFE, Attribute::INTRINSIC) && !re.isInFlowExpr) {
+            // The unsafe or intrinsic function can only be called rather than as name reference.
+            // NOTE: operands of a composition expression (`f ~> g`) are name references as well.
+            if (decl->TestAnyAttr(Attribute::UNSAFE, Attribute::INTRINSIC)) {
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_func_can_only_be_called, re,
                     decl->TestAttr(Attribute::UNSAFE) ? "unsafe" : "intrinsic");
             }
@@ -773,8 +774,9 @@ void TypeChecker::TypeCheckerImpl::CheckAccessLegalityOfMemberAccess(const ASTCo
         if (ma.isAlone) {
             std::vector<Ptr<Decl>> targets{ma.target};
             (void)CheckFuncAccessControl(ctx, ma, targets);
-            // The unsafe or intrinsic function can only be called rather than as name reference
-            if (decl->TestAnyAttr(Attribute::UNSAFE, Attribute::INTRINSIC) && !ma.isInFlowExpr) {
+            // The unsafe or intrinsic function can only be called rather than as name reference.
+            // NOTE: operands of a composition expression (`f ~> g`) are name references as well.
+            if (decl->TestAnyAttr(Attribute::UNSAFE, Attribute::INTRINSIC)) {
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_func_can_only_be_called, ma,
                     decl->TestAttr(Attribute::UNSAFE) ? "unsafe" : "intrinsic");
             }
@@ -936,6 +938,11 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfReference(unsigned id, ASTCont
         }
         if (node->astKind == ASTKind::VAR_DECL) {
             ctx.currentCheckingNodes.push(node);
+        }
+        // The callee of a call is not a name reference alone. Mark it here since some calls are created after
+        // collecting, e.g. the right operand of a pipeline expression `x |> f` becomes the callee of `f(x)`.
+        if (auto ce = DynamicCast<CallExpr*>(node); ce && ce->baseFunc) {
+            SetIsNotAlone(*ce->baseFunc);
         }
         // Desugar static reference call to member access in C function lambda.
         // e.g: `let _: CFunc<()->Unit> = { => foo(); }`
