@@ -380,7 +380,6 @@ void SanitizerCoverage::InjectTraceForSwitch(MultiBranch& mb)
     auto parent = mb.GetParentBlock();
     // 2. generate lit value list from switch case list
     auto caseValList = CreateArrayForSwitchCaseList(mb);
-    caseValList->MoveBefore(&mb);
     // 3. create acquireRawData function
     auto rawDataAcquire = CreateRawDataAcquire(*caseValList, *u64Ty);
     rawDataAcquire->MoveBefore(&mb);
@@ -929,14 +928,19 @@ RawArrayAllocate* SanitizerCoverage::CreateArrayForSwitchCaseList(MultiBranch& m
         valExpr->MoveBefore(&multiBranch);
     });
 
-    // list size should be case size plus two
+    // The switch table starts with case count and condition bit width, then the case values.
+    constexpr size_t SWITCH_TABLE_HEADER_SIZE = 2;
     auto listSize = builder.CreateConstantExpression<IntLiteral>(
-        loc, builder.GetInt64Ty(), multiBranch.GetParentBlock(), cases.size() + 2U);
+        loc, builder.GetInt64Ty(), multiBranch.GetParentBlock(), cases.size() + SWITCH_TABLE_HEADER_SIZE);
     listSize->MoveBefore(&multiBranch);
     // create raw literal array
     auto arrayTy = builder.GetType<RefType>(builder.GetType<RawArrayType>(builder.GetUInt64Ty(), 1U));
     auto rawArrayExpr = builder.CreateExpression<RawArrayAllocate>(
         arrayTy, builder.GetUInt64Ty(), listSize->GetResult(), multiBranch.GetParentBlock());
+    rawArrayExpr->MoveBefore(&multiBranch);
+    auto init = builder.CreateExpression<RawArrayLiteralInit>(
+        builder.GetUnitTy(), rawArrayExpr->GetResult(), caseVals, multiBranch.GetParentBlock());
+    init->MoveBefore(&multiBranch);
     return rawArrayExpr;
 }
 
