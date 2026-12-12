@@ -722,7 +722,8 @@ bool CompilerInstance::PerformDesugarAfterSema()
     if (!srcPkgs.empty() && invocation.globalOptions.NeedDumpASTToFile()) {
         DumpAST(GetSourcePackages(), invocation.globalOptions.output, "desugar");
     }
-    return true;
+    // Incremental builds skip the diagnostic check in generic instantiation.
+    return diag.GetErrorCount() == 0;
 }
 
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
