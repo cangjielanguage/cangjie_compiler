@@ -397,6 +397,13 @@ void SanitizerCoverage::InjectTraceForSwitch(MultiBranch& mb)
         std::vector<Value*>{switchVal, rawDataAcquire->GetResult()}, parent, builder, mb.GetDebugLocation());
 
     syscall->MoveBefore(&mb);
+    auto releaseContext = IntrisicCallContext{
+        .kind = IntrinsicKind::ARRAY_RELEASE_RAW_DATA,
+        .args = {caseValList->GetResult(), rawDataAcquire->GetResult()}
+    };
+    auto release = builder.CreateExpression<Intrinsic>(
+        mb.GetDebugLocation(), builder.GetUnitTy(), releaseContext, parent);
+    release->MoveBefore(&mb);
 }
 
 std::vector<Value*> SanitizerCoverage::GenerateCStringMemCmp(
