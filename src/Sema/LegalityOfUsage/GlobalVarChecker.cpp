@@ -229,6 +229,23 @@ struct DefUseGraph {
         return *rawPtr;
     }
 
+    void RegisterPatternDecl(const Decl& decl)
+    {
+        if (auto vpd = DynamicCast<const VarWithPatternDecl*>(&decl); vpd && IsGlobalOrStaticOrConstVar(*vpd)) {
+            vpdMap.Add(*vpd);
+        }
+    }
+
+    void RegisterPatterns(const Decl& decl)
+    {
+        RegisterPatternDecl(decl);
+        if (decl.astKind == ASTKind::CLASS_DECL || decl.astKind == ASTKind::STRUCT_DECL) {
+            for (auto member : decl.GetMemberDeclPtrs()) {
+                RegisterPatternDecl(*member);
+            }
+        }
+    }
+
     void AddEdge(const Decl& user, const VarDeclAbstract& used, const Expr& refExpr)
     {
         auto& userNode = GetOrBuildNode(user);
@@ -297,6 +314,18 @@ private:
 
 void GlobalVarChecker::DoCollect(const Package& package)
 {
+    // Register all global and static pattern declarations (e.g. `let (a, b) = ...`) first,
+    // so that a variable bound by a pattern is mapped to its pattern declaration
+    // even when it is used before the pattern declaration is visited.
+    for (auto& file : package.files) {
+        if (file == nullptr) {
+            continue;
+        }
+        for (auto& decl : file->decls) {
+            CJC_ASSERT(decl);
+            graph.RegisterPatterns(*decl);
+        }
+    }
     for (auto& file : package.files) {
         if (file == nullptr) {
             continue;
