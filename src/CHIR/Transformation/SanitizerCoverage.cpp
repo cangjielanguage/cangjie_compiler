@@ -164,7 +164,7 @@ Type::TypeKind GetTraceCompareType(Type::TypeKind kind)
     return Type::TypeKind::TYPE_UNIT;
 }
 
-std::string GetTraceCompareSyscallName(const BinaryExpression& binaryOp)
+std::string GetTraceCompareSyscallName(const BinaryExpression& binaryOp, bool hasArgsConst)
 {
     static const std::unordered_map<Type::TypeKind, std::string> COMPARE_MAP = {
         {Type::TypeKind::TYPE_UINT8, SanCovTraceCmp1},
@@ -181,8 +181,6 @@ std::string GetTraceCompareSyscallName(const BinaryExpression& binaryOp)
     Type::TypeKind curSize = GetTraceCompareType(binaryOp.GetLHSOperand()->GetType()->GetTypeKind());
 
     std::string syscallName;
-    bool hasArgsConst =
-        binaryOp.GetLHSOperand()->GetType()->IsConstant() || binaryOp.GetRHSOperand()->GetType()->IsConstant();
     if (hasArgsConst) {
         syscallName = COMPARE_CONST_MAP.at(curSize);
     } else {
@@ -308,9 +306,18 @@ void SanitizerCoverage::InjectTraceForCmp(BinaryExpression& binary)
     if (curSize == Type::TypeKind::TYPE_UNIT) {
         return;
     }
+    auto isConstantOperand = [](const Value* operand) {
+        auto local = DynamicCast<const LocalVar*>(operand);
+        return operand->IsLiteral() || (local != nullptr && Is<Constant>(local->GetExpr()));
+    };
+    bool lhsIsConst = isConstantOperand(lhs);
+    bool rhsIsConst = isConstantOperand(rhs);
+    if (lhsIsConst && rhsIsConst) {
+        return;
+    }
 
     /*
-        Add __sanitizer_cov_trace_const_cmp() function to cmp expression
+        Add a comparison trace hook to the comparison expression.
         before:
         %0 = APPLY()
         %1 = APPLY()
@@ -319,7 +326,7 @@ void SanitizerCoverage::InjectTraceForCmp(BinaryExpression& binary)
         after
         %0 = APPLY()
         %1 = APPLY()
-        %n = __sanitizer_cov_trace_const_cmpsize(arg1, arg2) // add function here
+        %n = __sanitizer_cov_trace_cmpsize(arg1, arg2) // add function here
         %2 = Equal(%0, %1)
     */
     auto parent = binary.GetParentBlock();
@@ -336,7 +343,11 @@ void SanitizerCoverage::InjectTraceForCmp(BinaryExpression& binary)
         rhsCast->MoveBefore(&binary);
     }
 
-    auto callName = GetTraceCompareSyscallName(binary);
+    auto callName = GetTraceCompareSyscallName(binary, lhsIsConst || rhsIsConst);
+    if (rhsIsConst) {
+        // const_cmp requires the compile-time constant as its first argument.
+        std::swap(lhs, rhs);
+    }
     auto funcTy = builder.GetType<FuncType>(std::vector<Type*>{lhs->GetType(), rhs->GetType()}, builder.GetUnitTy(),
         /* hasVarLenParam = */ false, /* isCFunc = */ true);
     auto callee = GenerateForeignFunc(callName, binary.GetDebugLocation(), *funcTy, packageName);
