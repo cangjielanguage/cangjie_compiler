@@ -3443,6 +3443,20 @@ bool CheckCallPostfixModal(DiagnosticEngine& diag, CallExpr& ce, Ptr<const Decl>
     ce.callKind = CallKind::CALL_INVALID;
     return false;
 }
+
+// Report an error for every 'inout' argument when the call is not a CFunc call.
+bool CheckInoutArgsForNonCFuncCall(DiagnosticEngine& diag, const CallExpr& ce)
+{
+    bool valid = true;
+    for (const auto& fa : ce.args) {
+        if (!fa->withInout) {
+            continue;
+        }
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_can_only_used_in_cfunc_calling, *fa);
+        valid = false;
+    }
+    return valid;
+}
 }
 
 bool TypeChecker::TypeCheckerImpl::PostCheckCallExpr(
@@ -3485,14 +3499,7 @@ bool TypeChecker::TypeCheckerImpl::PostCheckCallExpr(
     UpdateCallTargetsForLSP(ce, func);
     DynamicBindingThisType(*ce.baseFunc, func, typeMapping);
     if (!IsExternalForeign(func) && !func.TestAttr(Attribute::C)) {
-        bool valid = true;
-        for (auto& fa : ce.args) {
-            if (fa->withInout) {
-                diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_can_only_used_in_cfunc_calling, *fa);
-                valid = false;
-            }
-        }
-        if (!valid) {
+        if (!CheckInoutArgsForNonCFuncCall(diag, ce)) {
             return false;
         }
     } else {
@@ -3546,6 +3553,22 @@ Ptr<FuncTy> TryCastingToFuncTy(ModalTy ty, size_t arity, TypeManager& tyMgr)
     }
     return nullptr;
 };
+
+// Check 'inout' rules of a call through a function value: 'inout' arguments are only allowed when the callee type is
+// CFunc, and a VArray argument of a CFunc call must be passed with 'inout'.
+bool CheckFuncValueInoutArgs(DiagnosticEngine& diag, const FuncTy& funcTy, const CallExpr& ce)
+{
+    if (!funcTy.IsCFunc()) {
+        return CheckInoutArgsForNonCFuncCall(diag, ce);
+    }
+    auto fa = std::find_if(
+        ce.args.begin(), ce.args.end(), [](auto& fa) { return Is<VArrayTy>(fa->DataTy()) && !fa->withInout; });
+    if (fa == ce.args.end()) {
+        return true;
+    }
+    (void)diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_mismatch, *fa->get(), VARRAY_NAME);
+    return false;
+}
 }
 
 bool TypeChecker::TypeCheckerImpl::CheckNonNormalCall(ASTContext& ctx, ModalTy target, CallExpr& ce)
@@ -3582,14 +3605,8 @@ bool TypeChecker::TypeCheckerImpl::CheckNonNormalCall(ASTContext& ctx, ModalTy t
                 res = false;
             }
         }
-        // VArray must modify by 'inout' in CFunc lambda call.
-        if (funcTy->IsCFunc()) {
-            auto fa = std::find_if(
-                ce.args.begin(), ce.args.end(), [](auto& fa) { return Is<VArrayTy>(fa->DataTy()) && !fa->withInout; });
-            if (fa != ce.args.end()) {
-                (void)diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_mismatch, *fa->get(), VARRAY_NAME);
-                res = false;
-            }
+        if (!CheckFuncValueInoutArgs(diag, *funcTy, ce)) {
+            res = false;
         }
         if (funcTy->isC && !ce.TestAttr(Attribute::UNSAFE) && !IsValidCFuncConstructorCall(ce)) {
             diag.Diagnose(ce, DiagKind::sema_unsafe_function_invoke_failed);
