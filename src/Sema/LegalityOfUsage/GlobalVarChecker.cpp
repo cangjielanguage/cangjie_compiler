@@ -101,9 +101,14 @@ Ptr<Decl> GetGetterIfShouldCollect(const Expr& leftValue)
     return getter && getter->astKind == ASTKind::FUNC_DECL ? getter : nullptr;
 }
 
+/**
+ * Only functions whose bodies are not available here can be ignored: imported ones and foreign (FFI) ones.
+ * An `unsafe` function implemented in Cangjie is analyzed like any other function,
+ * since calling it during the initialization may read uninitialized global variables as well.
+ */
 inline bool CanBeIgnored(const Decl& decl)
 {
-    return decl.TestAttr(Attribute::UNSAFE) || decl.TestAttr(Attribute::IMPORTED) || IsExternalForeign(decl);
+    return decl.TestAttr(Attribute::IMPORTED) || IsExternalForeign(decl);
 }
 
 bool IsInSameFile(const Node& n1, const Node& n2)
