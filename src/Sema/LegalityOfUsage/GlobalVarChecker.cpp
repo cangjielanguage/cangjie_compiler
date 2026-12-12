@@ -474,6 +474,12 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
                 if (auto target = ae.leftValue ? GetTargetIfShouldCollect(*ae.leftValue) : nullptr) {
                     worklist.push(target);
                 }
+                // Assigning to a member reads the object it belongs to, e.g. `g.x = 1` uses `g`.
+                // Only a variable that is assigned as a whole (`g = ...`) is not a use of it.
+                if (auto ma = ae.leftValue ? DynamicCast<const MemberAccess*>(ae.leftValue.get()) : nullptr;
+                    ma && ma->baseExpr) {
+                    worklist.push(ma->baseExpr.get());
+                }
                 return VisitAction::SKIP_CHILDREN;
             }
             case ASTKind::MEMBER_ACCESS: {
