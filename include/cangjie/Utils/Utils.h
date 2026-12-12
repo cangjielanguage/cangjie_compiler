@@ -276,6 +276,7 @@ std::vector<std::string> StringifyArgumentVector(int argc, const char** argv);
 std::unordered_map<std::string, std::string> StringifyEnvironmentPointer(const char** envp);
 
 std::string GetRootPackageName(const std::string& fullPackageName);
+bool IsSameRootPackage(const std::string& lhs, const std::string& rhs);
 
 #ifdef _WIN32
 std::optional<std::string> GetApplicationPath();
