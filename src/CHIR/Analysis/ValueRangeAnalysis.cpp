@@ -436,6 +436,14 @@ SIntDomain RangeAnalysis::ComputeTypeCast(RangeDomain& state, PtrSymbol oldSymbo
 void RangeAnalysis::HandleOthersExpr(RangeDomain& state, const Expression* expression)
 {
     switch (expression->GetExprKind()) {
+        case ExprKind::CLASS_STATIC_CAST: {
+            auto cast = StaticCast<const ClassStaticCast*>(expression);
+            if (cast->GetSourceType()->IsRef() && cast->GetTargetType()->IsRef()) {
+                state.Propagate(cast->GetSourceValue(), cast->GetResult());
+                return;
+            }
+            return state.SetToTopOrTopRef(cast->GetResult(), cast->GetTargetType()->IsRef());
+        }
         case ExprKind::NUMERIC_CAST: {
             HandleTypeCast(state, StaticCast<const NumericCast*>(expression));
             break;
