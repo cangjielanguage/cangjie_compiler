@@ -1108,6 +1108,7 @@ GlobalVar* SanitizerCoverage::GenerateGlobalVar(
     }
     auto globalVar = builder.CreateGlobalVar(
         builder.GetType<RefType>(&globalType), globalVarName, globalVarName, "", packageName);
+    globalVar->Set<LinkTypeInfo>(Linkage::INTERNAL);
     globalVar->SetDebugLocation(loc);
     globalVar->EnableAttr(Attribute::READONLY);
     globalVar->EnableAttr(Attribute::COMPILER_ADD);
