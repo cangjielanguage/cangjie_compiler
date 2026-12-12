@@ -923,8 +923,9 @@ ClassType* InstantiateAutoEnvGenericBaseType(ClassType& closureType, const Expre
     std::unordered_map<const GenericType*, Type*> replaceTable;
     CJC_ASSERT(autoEnvTypeArgs.size() == funcTypeArgs.size());
     for (size_t i = 0; i < funcTypeArgs.size(); ++i) {
-        if (autoEnvTypeArgs[i]->IsGeneric() && !funcTypeArgs[i]->IsGeneric()) {
-            replaceTable.emplace(Cangjie::StaticCast<GenericType*>(autoEnvTypeArgs[i]), funcTypeArgs[i]);
+        auto mapping = autoEnvTypeArgs[i]->CalculateGenericTyMapping(*funcTypeArgs[i]);
+        if (mapping.first) {
+            replaceTable.merge(mapping.second);
         }
     }
     return StaticCast<ClassType*>(ReplaceRawGenericArgType(closureType, replaceTable, builder));
