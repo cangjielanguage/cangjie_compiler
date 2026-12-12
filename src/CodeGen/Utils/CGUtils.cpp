@@ -639,20 +639,7 @@ bool IsSizeTrustedInCompileUnit(CGModule& cgMod, const CHIR::Type& chirTy)
     }
     auto typePackageName = StaticCast<const CHIR::ClassType&>(chirTy).GetClassDef()->GetPackageName();
     auto compileUnitPkgName = cgMod.GetCGContext().GetCHIRPackage().GetName();
-    CJC_ASSERT(!typePackageName.empty() && !compileUnitPkgName.empty() && "Invalid package name.");
-    size_t pos = 0;
-    char ch = typePackageName[pos];
-    while (ch == compileUnitPkgName[pos]) {
-        if (ch == '.') {
-            return true;
-        }
-        ++pos;
-        if (pos == typePackageName.size() || pos == compileUnitPkgName.size()) {
-            return true;
-        }
-        ch = typePackageName[pos];
-    }
-    return false;
+    return Utils::IsSameRootPackage(typePackageName, compileUnitPkgName);
 }
 
 void ReplaceDelimiterAfterOrgName(std::string& packageName) {
