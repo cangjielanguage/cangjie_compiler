@@ -453,8 +453,12 @@ std::vector<Value*> SanitizerCoverage::GenerateCStringMemCmp(
         auto sizeN = CreateMemberApply(
             builder.GetInt64Ty(), getSize, oper1.GetType(), {&oper1}, parent, builder, loc);
         sizeN->MoveBefore(&apply);
+        auto otherSize = CreateMemberApply(
+            builder.GetInt64Ty(), getSize, oper2.GetType(), {&oper2}, parent, builder, loc);
+        otherSize->MoveBefore(&apply);
+        auto length = CreateMinimumLength(*sizeN->GetResult(), *otherSize->GetResult(), apply);
         auto sizeNCasted = builder.CreateExpression<NumericCast>(
-            loc, builder.GetUInt32Ty(), sizeN->GetResult(), OverflowStrategy::NA, parent);
+            loc, builder.GetUInt32Ty(), length, OverflowStrategy::NA, apply.GetParentBlock());
         sizeNCasted->MoveBefore(&apply);
         res.push_back(sizeNCasted->GetResult());
     }
