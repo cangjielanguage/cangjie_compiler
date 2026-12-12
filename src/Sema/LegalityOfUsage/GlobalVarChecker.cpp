@@ -87,6 +87,20 @@ Ptr<Decl> GetTargetIfShouldCollect(const Expr& expr)
     return target && target->astKind == ASTKind::FUNC_DECL ? target : nullptr;
 }
 
+/**
+ * A compound assignment (including the desugared `++` and `--`) reads its left value before writing it,
+ * so for a property both the setter (see `GetTargetIfShouldCollect`) and the getter are used.
+ */
+Ptr<Decl> GetGetterIfShouldCollect(const Expr& leftValue)
+{
+    auto target = leftValue.GetTarget();
+    if (target == nullptr || target->astKind != ASTKind::PROP_DECL) {
+        return nullptr;
+    }
+    auto getter = GetUsedMemberDecl(*target, true);
+    return getter && getter->astKind == ASTKind::FUNC_DECL ? getter : nullptr;
+}
+
 inline bool CanBeIgnored(const Decl& decl)
 {
     return decl.TestAttr(Attribute::UNSAFE) || decl.TestAttr(Attribute::IMPORTED) || IsExternalForeign(decl);
@@ -473,6 +487,9 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
                 // Left value of assignExpr may be property which should be collected.
                 if (auto target = ae.leftValue ? GetTargetIfShouldCollect(*ae.leftValue) : nullptr) {
                     worklist.push(target);
+                }
+                if (auto getter = ae.isCompound && ae.leftValue ? GetGetterIfShouldCollect(*ae.leftValue) : nullptr) {
+                    worklist.push(getter);
                 }
                 // Assigning to a member reads the object it belongs to, e.g. `g.x = 1` uses `g`.
                 // Only a variable that is assigned as a whole (`g = ...`) is not a use of it.
