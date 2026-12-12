@@ -10,6 +10,7 @@
  * This file implements initialization checking for global variables.
  */
 
+#include "OverrideFunctionResolver.h"
 #include "TypeCheckerImpl.h"
 
 #include <map>
@@ -333,9 +334,10 @@ struct DefUseGraph {
 
 class GlobalVarChecker {
 public:
-    explicit GlobalVarChecker(DiagnosticEngine& d) : diag(d)
+    GlobalVarChecker(DiagnosticEngine& d, TypeManager& tm) : diag(d), typeManager(tm), resolver(tm)
     {
     }
+    void CollectOverridingMembers(const Package& package);
     void DoCollect(const Package& package);
     void RegisterLambdaAssignments(const Package& package);
     void RegisterLambdaNode(Ptr<const Node> node);
@@ -362,6 +364,43 @@ private:
     std::vector<Ptr<VarDecl>> GetDefaultInitVariables(Decl& outerDecl) const;
     template <ASTKind Kind> std::vector<Ptr<VarDecl>> GetDefaultInitVariablesInStruct(Decl& structDecl) const;
     void CollectInRefExpr(const AST::RefExpr& re);
+    VisitAction CollectFunction(const FuncDecl& fd, std::queue<Ptr<const Node>>& worklist);
+    void CollectInitializer(const Node& node, std::queue<Ptr<const Node>>& worklist);
+    void CollectDispatchTargets(Ptr<const Node> node, std::queue<Ptr<const Node>>& worklist) const;
+    void AddOverride(InheritableDecl& receiver, Decl& base, Decl& member);
+    void AddOverrideForInstances(Decl& base, Decl& member, const std::set<DataTy>& instances);
+    bool GetBaseInstances(InheritableDecl& receiver, Decl& base, std::set<DataTy>& instances);
+    bool MatchOverrides(InheritableDecl& receiver, Decl& base, const std::vector<Ptr<Decl>>& members);
+    void CollectInterfaceImpl(InheritableDecl& receiver, Decl& base, const std::vector<Ptr<ClassLikeDecl>>& supers,
+        const std::vector<Ptr<Decl>>& members);
+    bool MatchInheritedMembers(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base,
+        const std::vector<Ptr<Decl>>& members, std::set<DataTy>& unresolved);
+    bool MatchInheritedMembersFirst(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base);
+    bool MatchFirstInType(InheritableDecl& receiver, Ptr<InheritableDecl> type, Decl& base);
+    void MatchInheritedInstances(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base,
+        std::set<DataTy>& unresolved, bool& found);
+    void MatchInstancesInType(InheritableDecl& receiver, Ptr<InheritableDecl> type, Decl& base,
+        std::set<DataTy>& unresolved, bool& found);
+    void MatchInstancesInExtensions(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base,
+        std::set<DataTy>& unresolved, bool& found, std::unordered_set<Ptr<InheritableDecl>>& seen);
+    std::set<DataTy> GetMatchingInstances(
+        InheritableDecl& receiver, Decl& member, Decl& base, const std::set<DataTy>& instances);
+    bool IsOverriddenDefault(InheritableDecl& receiver, Decl& member, const std::vector<Ptr<Decl>>& defaults);
+    void MatchInterfaceDefault(InheritableDecl& receiver, Decl& base, const std::vector<Ptr<ClassLikeDecl>>& supers,
+        const std::set<DataTy>* unresolved);
+    void CollectInterfaceDefaults(InheritableDecl& receiver, Decl& base, const ClassLikeDecl& super,
+        const std::set<DataTy>* unresolved, std::vector<Ptr<Decl>>& defaults,
+        std::unordered_map<Ptr<Decl>, std::set<DataTy>>& defaultInstances);
+    bool MatchesInheritedMember(InheritableDecl& receiver, Decl& member, Decl& base);
+    bool MatchesInheritedProperty(
+        InheritableDecl& receiver, const PropDecl& member, const PropDecl& base, DataTy baseInstance);
+    bool MatchesInheritedProperty(InheritableDecl& receiver, const PropDecl& member, const PropDecl& base);
+    bool MatchesInheritedSignature(
+        InheritableDecl& receiver, FuncDecl& member, FuncDecl& base, DataTy baseInstance);
+    bool MatchesInheritedSignature(InheritableDecl& receiver, FuncDecl& member, FuncDecl& base);
+    bool MatchesOverrideInstance(InheritableDecl& receiver, Decl& member, Decl& base, DataTy baseInstance);
+    void CollectOverrides(InheritableDecl& type);
+    void CollectOverridingImpls(const Expr& expr, std::queue<Ptr<const Node>>& worklist, bool compound = false) const;
     void CollectInMemberAccessExpr(const MemberAccess& ma);
     bool CheckInSameFile() const;
     bool CheckVarUsageForDefNode(const DefNode& defNode) const;
@@ -371,6 +410,8 @@ private:
     bool ToposortDFS(DefNode& node);
 
     DiagnosticEngine& diag;
+    TypeManager& typeManager;
+    OverrideFunctionResolver resolver;
     DefUseGraph graph;
     Ptr<DefNode> currentNode{nullptr};
     int visitOrder = 0;
@@ -378,6 +419,13 @@ private:
     std::unordered_map<Ptr<const Decl>, std::vector<Ptr<const LambdaExpr>>> lambdaAssignments;
     /** For a variable initialized or assigned from another function value variable, maps to the source. */
     std::unordered_map<Ptr<const Decl>, std::vector<Ptr<const Decl>>> lambdaAliases;
+    struct OverrideCandidate {
+        Ptr<Decl> member;
+        // Empty if no instance restriction is available. Otherwise, instances may contain type parameters.
+        std::vector<DataTy> ownerInstances;
+    };
+    // Members of the package that may override or implement a member of a super type.
+    std::unordered_map<Ptr<const Decl>, std::vector<OverrideCandidate>> overridingMembers;
 };
 
 void GlobalVarChecker::DoCollect(const Package& package)
@@ -716,24 +764,10 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
             Walker(expr->desugarExpr.get(), visitor).Walk();
             return VisitAction::SKIP_CHILDREN;
         }
+        CollectDispatchTargets(n, worklist);
         switch (n->astKind) {
-            case ASTKind::FUNC_DECL: {
-                const auto& fd = StaticCast<const FuncDecl&>(*n);
-                if (CanBeIgnored(fd)) {
-                    return VisitAction::SKIP_CHILDREN;
-                } else if (!fd.outerDecl || !IsInstanceConstructor(fd)) {
-                    return VisitAction::WALK_CHILDREN;
-                }
-                // If the function is a constructor, we add member variables with
-                // default initializations into the worklist because
-                // initializers will not be inlined into the constructor (in the AST).
-                // For the example code: `var g = 3; def-class A { let a = g; init(){} } `
-                // When the function is `init`, we should add `a = g` into the worklist as well.
-                for (auto varDecl : GetDefaultInitVariables(*fd.outerDecl)) {
-                    worklist.push(varDecl);
-                }
-                return VisitAction::WALK_CHILDREN;
-            }
+            case ASTKind::FUNC_DECL:
+                return CollectFunction(StaticCast<const FuncDecl&>(*n), worklist);
             // Since a lambda expression may capture a global/static variable but not called immediately,
             // there is no need to analyze the lambda expr.
             // E.g., if a lambda expr is assigned: `a = { global_x }`,
@@ -743,18 +777,9 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
             // since the lambda may be called right away or escape the function and be called later.
             // If a lambda is passed as an argument, it's hard to analyze whether it is called or not,
             // so we treat lambda exprs (as arguments) called conservatively.
-            case ASTKind::VAR_DECL: {
-                const auto& varDecl = StaticCast<const VarDecl&>(*n);
-                if (varDecl.initializer && varDecl.initializer->astKind != ASTKind::LAMBDA_EXPR) {
-                    worklist.push(varDecl.initializer.get());
-                }
-                return VisitAction::SKIP_CHILDREN;
-            }
+            case ASTKind::VAR_DECL:
             case ASTKind::VAR_WITH_PATTERN_DECL: {
-                const auto& vpd = StaticCast<const VarWithPatternDecl&>(*n);
-                if (vpd.initializer) {
-                    worklist.emplace(vpd.initializer.get());
-                }
+                CollectInitializer(*n, worklist);
                 return VisitAction::SKIP_CHILDREN;
             }
             case ASTKind::ASSIGN_EXPR:
@@ -769,6 +794,504 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
     };
     ConstWalker walker(&node, visitor);
     walker.Walk();
+}
+
+/**
+ * A call to an interface function, an open or abstract function, or a static function of an interface via a generic
+ * type (`T.f()`) is dispatched dynamically, so the function that is actually executed may be any member overriding or
+ * implementing it. Collect all such members in the package conservatively.
+ */
+void GlobalVarChecker::CollectOverridingMembers(const Package& package)
+{
+    for (auto& file : package.files) {
+        if (!file) {
+            continue;
+        }
+        for (auto& decl : file->decls) {
+            if (auto type = DynamicCast<InheritableDecl*>(decl.get())) {
+                CollectOverrides(*type);
+            }
+        }
+    }
+}
+
+void GlobalVarChecker::CollectOverrides(InheritableDecl& type)
+{
+    auto members = type.GetMemberDeclPtrs();
+    for (auto member : members) {
+        if (auto nested = DynamicCast<InheritableDecl*>(member)) {
+            CollectOverrides(*nested);
+        }
+    }
+    auto supers = type.GetAllSuperDecls();
+    for (auto super : supers) {
+        if (super == &type) {
+            continue;
+        }
+        for (auto base : super->GetMemberDeclPtrs()) {
+            if (!base->IsFuncOrProp() || base->TestAttr(Attribute::PRIVATE) || !IsVirtualMember(*base)) {
+                continue;
+            }
+            if (!Is<InterfaceDecl>(super) || Is<InterfaceDecl>(&type)) {
+                MatchOverrides(type, *base, members);
+                continue;
+            }
+            CollectInterfaceImpl(type, *base, supers, members);
+        }
+    }
+}
+
+void GlobalVarChecker::CollectInitializer(const Node& node, std::queue<Ptr<const Node>>& worklist)
+{
+    if (auto var = DynamicCast<const VarDecl*>(&node)) {
+        if (var->initializer && var->initializer->astKind != ASTKind::LAMBDA_EXPR) {
+            worklist.push(var->initializer.get());
+        }
+    } else {
+        const auto& pattern = StaticCast<const VarWithPatternDecl&>(node);
+        if (pattern.initializer) {
+            worklist.push(pattern.initializer.get());
+        }
+    }
+}
+
+VisitAction GlobalVarChecker::CollectFunction(const FuncDecl& fd,
+    std::queue<Ptr<const Node>>& worklist)
+{
+    if (CanBeIgnored(fd)) {
+        return VisitAction::SKIP_CHILDREN;
+    } else if (!fd.outerDecl || !IsInstanceConstructor(fd)) {
+        return VisitAction::WALK_CHILDREN;
+    }
+    // If the function is a constructor, we add member variables with
+    // default initializations into the worklist because
+    // initializers will not be inlined into the constructor (in the AST).
+    // For the example code: `var g = 3; def-class A { let a = g; init(){} } `
+    // When the function is `init`, we should add `a = g` into the worklist as well.
+    for (auto varDecl : GetDefaultInitVariables(*fd.outerDecl)) {
+        worklist.push(varDecl);
+    }
+    return VisitAction::WALK_CHILDREN;
+}
+
+void GlobalVarChecker::CollectDispatchTargets(Ptr<const Node> node, std::queue<Ptr<const Node>>& worklist) const
+{
+    if (auto ae = DynamicCast<const AssignExpr*>(node); ae && ae->leftValue) {
+        CollectOverridingImpls(*ae->leftValue, worklist, ae->isCompound);
+    } else if (auto ref = DynamicCast<const NameReferenceExpr*>(node)) {
+        CollectOverridingImpls(*ref, worklist);
+    }
+}
+
+bool IsOverrideCandidate(const Decl& base, const Decl& member)
+{
+    return member.astKind == base.astKind && member.identifier == base.identifier &&
+        !member.TestAttr(Attribute::PRIVATE) && member.TestAttr(Attribute::STATIC) == base.TestAttr(Attribute::STATIC);
+}
+
+bool IsClosedType(DataTy ty)
+{
+    return Ty::IsTyCorrect(ty) && !ty->HasGeneric() && !ty->HasPlaceholder();
+}
+
+bool GlobalVarChecker::GetBaseInstances(InheritableDecl& receiver, Decl& base, std::set<DataTy>& instances)
+{
+    instances.clear();
+    if (!Is<ClassLikeDecl>(base.outerDecl) || base.outerDecl->DataTy()->typeArgs.empty()) {
+        return false;
+    }
+    // Project the receiver's declared parents, including an extension's own interface list.
+    for (auto& parent : receiver.inheritedTypes) {
+        auto projected = Promotion(typeManager).Promote(parent->DataTy(), base.outerDecl->DataTy());
+        // Match each projection independently, even if it still contains type parameters.
+        for (auto instance : projected) {
+            if (Ty::IsTyCorrect(instance) && !instance->HasPlaceholder()) {
+                instances.insert(instance);
+            }
+        }
+    }
+    return !instances.empty();
+}
+
+void GlobalVarChecker::AddOverrideForInstances(Decl& base, Decl& member, const std::set<DataTy>& instances)
+{
+    auto& candidate = overridingMembers[&base].emplace_back(OverrideCandidate{&member, {}});
+    candidate.ownerInstances.assign(instances.begin(), instances.end());
+}
+
+void GlobalVarChecker::AddOverride(InheritableDecl& receiver, Decl& base, Decl& member)
+{
+    auto& candidate = overridingMembers[&base].emplace_back(OverrideCandidate{&member, {}});
+    std::set<DataTy> instances;
+    if (!GetBaseInstances(receiver, base, instances)) {
+        return;
+    }
+    // Keep only instances whose member signature matches this candidate.
+    for (auto& instance : instances) {
+        if (MatchesOverrideInstance(receiver, member, base, instance)) {
+            candidate.ownerInstances.push_back(instance);
+        }
+    }
+}
+
+bool GlobalVarChecker::MatchOverrides(InheritableDecl& receiver, Decl& base, const std::vector<Ptr<Decl>>& members)
+{
+    bool matched = false;
+    for (auto member : members) {
+        if (!IsOverrideCandidate(base, *member)) {
+            continue;
+        }
+        // Properties cannot be overloaded. For functions compare instantiated signatures.
+        if (base.astKind == ASTKind::PROP_DECL ||
+            resolver.IsImplementationFunc(*StaticCast<FuncDecl*>(member), StaticCast<FuncDecl&>(base))) {
+            AddOverride(receiver, base, *member);
+            matched = true;
+        }
+    }
+    return matched;
+}
+
+bool GlobalVarChecker::MatchesInheritedSignature(
+    InheritableDecl& receiver, FuncDecl& member, FuncDecl& base, DataTy baseInstance)
+{
+    if (!member.outerDecl || !base.outerDecl || !member.GetTy()->IsFunc() || !base.GetTy()->IsFunc() ||
+        member.TestAttr(Attribute::GENERIC) != base.TestAttr(Attribute::GENERIC)) {
+        return false;
+    }
+    // The interface can be introduced by a subclass or extension rather than the method's declaring type.
+    auto mapping = Promotion(typeManager).GetPromoteTypeMapping(receiver.DataTy(), member.outerDecl->DataTy());
+    MemberFuncWithInstTys candidate{&member, {}};
+    for (auto ty : typeManager.GetInstantiatedTys(member.DataTy(), mapping)) {
+        if (auto func = DynamicCast<FuncTy*>(ty)) {
+            candidate.second.insert(func);
+        }
+    }
+    return Ty::IsTyCorrect(resolver.GetMatchedFuncInstTyByGivenTarget(candidate, base, baseInstance));
+}
+
+bool GlobalVarChecker::MatchesInheritedSignature(InheritableDecl& receiver, FuncDecl& member, FuncDecl& base)
+{
+    return MatchesInheritedSignature(receiver, member, base, receiver.DataTy());
+}
+
+bool GlobalVarChecker::MatchesInheritedProperty(
+    InheritableDecl& receiver, const PropDecl& member, const PropDecl& base, DataTy baseInstance)
+{
+    if (!member.outerDecl || !base.outerDecl || !base.GetTy().IsCorrect() || member.isVar != base.isVar ||
+        GetThisParamModal(member) != GetThisParamModal(base)) {
+        return false;
+    }
+    Promotion promotion(typeManager);
+    auto memberMapping = promotion.GetPromoteTypeMapping(receiver.DataTy(), member.outerDecl->DataTy());
+    auto baseMapping = promotion.GetPromoteTypeMapping(baseInstance, base.outerDecl->DataTy());
+    auto memberTypes = typeManager.GetInstantiatedTys(member.DataTy(), memberMapping);
+    auto baseTypes = typeManager.GetInstantiatedTys(base.DataTy(), baseMapping);
+    for (auto memberTy : memberTypes) {
+        if (std::any_of(baseTypes.begin(), baseTypes.end(),
+            [&](auto baseTy) { return typeManager.IsTyEqual(memberTy, baseTy); })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool GlobalVarChecker::MatchesInheritedProperty(
+    InheritableDecl& receiver, const PropDecl& member, const PropDecl& base)
+{
+    return MatchesInheritedProperty(receiver, member, base, receiver.DataTy());
+}
+
+bool GlobalVarChecker::MatchesOverrideInstance(
+    InheritableDecl& receiver, Decl& member, Decl& base, DataTy baseInstance)
+{
+    if (&member == &base || !IsOverrideCandidate(base, member) || !member.GetTy().IsCorrect()) {
+        return false;
+    }
+    if (auto baseFunc = DynamicCast<FuncDecl*>(&base)) {
+        auto memberFunc = DynamicCast<FuncDecl*>(&member);
+        return memberFunc && MatchesInheritedSignature(receiver, *memberFunc, *baseFunc, baseInstance);
+    }
+    if (auto baseProp = DynamicCast<PropDecl*>(&base)) {
+        auto memberProp = DynamicCast<PropDecl*>(&member);
+        return memberProp && MatchesInheritedProperty(receiver, *memberProp, *baseProp, baseInstance);
+    }
+    return true;
+}
+
+bool GlobalVarChecker::MatchesInheritedMember(InheritableDecl& receiver, Decl& member, Decl& base)
+{
+    if (&member == &base || !IsOverrideCandidate(base, member) || !member.GetTy().IsCorrect()) {
+        return false;
+    }
+    if (base.IsFunc()) {
+        return MatchesInheritedSignature(receiver, StaticCast<FuncDecl&>(member), StaticCast<FuncDecl&>(base));
+    }
+    return MatchesInheritedProperty(receiver, StaticCast<PropDecl&>(member), StaticCast<PropDecl&>(base));
+}
+
+bool GlobalVarChecker::MatchFirstInType(InheritableDecl& receiver, Ptr<InheritableDecl> type, Decl& base)
+{
+    if (!type) {
+        return false;
+    }
+    for (auto member : type->GetMemberDeclPtrs()) {
+        if (!MatchesInheritedMember(receiver, *member, base)) {
+            continue;
+        }
+        AddOverride(receiver, base, *member);
+        return true;
+    }
+    return false;
+}
+
+bool GlobalVarChecker::MatchInheritedMembersFirst(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base)
+{
+    // Start at the extended type for an extension, or at the superclass for a class.
+    std::unordered_set<Ptr<InheritableDecl>> seen{&receiver};
+    while (owner && seen.insert(owner).second) {
+        if (MatchFirstInType(receiver, owner, base)) {
+            return true;
+        }
+        // Extensions can provide members that implement an interface declared by another extension.
+        for (auto extend : typeManager.GetDeclExtends(*owner)) {
+            if (!extend || extend->TestAttr(Attribute::IMPORTED) || !seen.insert(extend).second) {
+                continue;
+            }
+            if (MatchFirstInType(receiver, extend, base)) {
+                return true;
+            }
+        }
+        auto cls = DynamicCast<ClassDecl*>(owner);
+        owner = cls ? cls->GetSuperClassDecl() : nullptr;
+    }
+    return false;
+}
+
+std::set<DataTy> GlobalVarChecker::GetMatchingInstances(
+    InheritableDecl& receiver, Decl& member, Decl& base, const std::set<DataTy>& instances)
+{
+    std::set<DataTy> matched;
+    for (auto& instance : instances) {
+        if (MatchesOverrideInstance(receiver, member, base, instance)) {
+            matched.insert(instance);
+        }
+    }
+    return matched;
+}
+
+void GlobalVarChecker::MatchInstancesInType(InheritableDecl& receiver, Ptr<InheritableDecl> type, Decl& base,
+    std::set<DataTy>& unresolved, bool& found)
+{
+    if (!type) {
+        return;
+    }
+    for (auto member : type->GetMemberDeclPtrs()) {
+        auto matched = GetMatchingInstances(receiver, *member, base, unresolved);
+        if (matched.empty()) {
+            continue;
+        }
+        AddOverrideForInstances(base, *member, matched);
+        found = true;
+        for (auto& instance : matched) {
+            unresolved.erase(instance);
+        }
+        if (unresolved.empty()) {
+            return;
+        }
+    }
+}
+
+void GlobalVarChecker::MatchInstancesInExtensions(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base,
+    std::set<DataTy>& unresolved, bool& found, std::unordered_set<Ptr<InheritableDecl>>& seen)
+{
+    if (!owner) {
+        return;
+    }
+    // Extensions can provide members that implement an interface declared by another extension.
+    for (auto extend : typeManager.GetDeclExtends(*owner)) {
+        if (!extend || extend->TestAttr(Attribute::IMPORTED) || !seen.insert(extend).second) {
+            continue;
+        }
+        MatchInstancesInType(receiver, extend, base, unresolved, found);
+        if (unresolved.empty()) {
+            return;
+        }
+    }
+}
+
+void GlobalVarChecker::MatchInheritedInstances(InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base,
+    std::set<DataTy>& unresolved, bool& found)
+{
+    std::unordered_set<Ptr<InheritableDecl>> seen{&receiver};
+    while (owner && seen.insert(owner).second && !unresolved.empty()) {
+        MatchInstancesInType(receiver, owner, base, unresolved, found);
+        if (unresolved.empty()) {
+            return;
+        }
+        MatchInstancesInExtensions(receiver, owner, base, unresolved, found, seen);
+        auto cls = DynamicCast<ClassDecl*>(owner);
+        owner = cls ? cls->GetSuperClassDecl() : nullptr;
+    }
+}
+
+bool GlobalVarChecker::MatchInheritedMembers(
+    InheritableDecl& receiver, Ptr<InheritableDecl> owner, Decl& base,
+    const std::vector<Ptr<Decl>>& members, std::set<DataTy>& unresolved)
+{
+    if (!GetBaseInstances(receiver, base, unresolved)) {
+        return MatchOverrides(receiver, base, members) || MatchInheritedMembersFirst(receiver, owner, base);
+    }
+    // A member declared on the receiver only resolves the instances it implements.
+    bool found = false;
+    MatchInstancesInType(receiver, &receiver, base, unresolved, found);
+    MatchInheritedInstances(receiver, owner, base, unresolved, found);
+    return unresolved.empty();
+}
+
+bool GlobalVarChecker::IsOverriddenDefault(
+    InheritableDecl& receiver, Decl& member, const std::vector<Ptr<Decl>>& defaults)
+{
+    return std::any_of(defaults.begin(), defaults.end(), [&](auto other) {
+        if (other->outerDecl == member.outerDecl || !MatchesInheritedMember(receiver, *other, member)) {
+            return false;
+        }
+        auto owner = StaticCast<InterfaceDecl*>(other->outerDecl);
+        auto ancestors = owner->GetAllSuperDecls();
+        return std::find(ancestors.begin(), ancestors.end(), member.outerDecl) != ancestors.end();
+    });
+}
+
+void GlobalVarChecker::CollectInterfaceDefaults(InheritableDecl& receiver, Decl& base, const ClassLikeDecl& super,
+    const std::set<DataTy>* unresolved, std::vector<Ptr<Decl>>& defaults,
+    std::unordered_map<Ptr<Decl>, std::set<DataTy>>& defaultInstances)
+{
+    for (auto member : super.GetMemberDeclPtrs()) {
+        if (!member->TestAttr(Attribute::DEFAULT)) {
+            continue;
+        }
+        if (!unresolved) {
+            if (MatchesInheritedMember(receiver, *member, base)) {
+                defaults.emplace_back(member);
+            }
+            continue;
+        }
+        auto matched = GetMatchingInstances(receiver, *member, base, *unresolved);
+        if (matched.empty()) {
+            continue;
+        }
+        defaults.emplace_back(member);
+        defaultInstances.emplace(member, std::move(matched));
+    }
+}
+
+void GlobalVarChecker::MatchInterfaceDefault(InheritableDecl& receiver, Decl& base,
+    const std::vector<Ptr<ClassLikeDecl>>& supers, const std::set<DataTy>* unresolved)
+{
+    // Instance defaults are selected on the concrete receiver, not its abstract superclass.
+    if (!base.TestAttr(Attribute::ABSTRACT) || (receiver.IsAbstractClass() && !base.TestAttr(Attribute::STATIC))) {
+        return;
+    }
+    std::vector<Ptr<Decl>> defaults;
+    std::unordered_map<Ptr<Decl>, std::set<DataTy>> defaultInstances;
+    for (auto super : supers) {
+        if (super == &receiver || super == base.outerDecl || !Is<InterfaceDecl>(super)) {
+            continue;
+        }
+        CollectInterfaceDefaults(receiver, base, *super, unresolved, defaults, defaultInstances);
+    }
+    for (auto member : defaults) {
+        if (IsOverriddenDefault(receiver, *member, defaults)) {
+            continue;
+        }
+        if (!unresolved) {
+            AddOverride(receiver, base, *member);
+        } else {
+            AddOverrideForInstances(base, *member, defaultInstances.at(member));
+        }
+    }
+}
+
+void GlobalVarChecker::CollectInterfaceImpl(
+    InheritableDecl& receiver, Decl& base, const std::vector<Ptr<ClassLikeDecl>>& supers,
+    const std::vector<Ptr<Decl>>& members)
+{
+    Ptr<InheritableDecl> owner;
+    if (auto cls = DynamicCast<ClassDecl*>(&receiver)) {
+        owner = cls->GetSuperClassDecl();
+    } else if (auto ext = DynamicCast<ExtendDecl*>(&receiver); ext && ext->extendedType) {
+        owner = Ty::GetDeclPtrOfTy<InheritableDecl>(ext->extendedType->GetTy());
+    }
+    // A matching implementation on the type or its superclass takes precedence over defaults.
+    std::set<DataTy> unresolved;
+    if (!MatchInheritedMembers(receiver, owner, base, members, unresolved)) {
+        MatchInterfaceDefault(receiver, base, supers, unresolved.empty() ? nullptr : &unresolved);
+    }
+}
+
+std::set<DataTy> GetDispatchOwnerInstances(const MemberAccess* access, const Decl& target, TypeManager& typeManager)
+{
+    if (!access || !access->baseExpr || !Is<ClassLikeDecl>(target.outerDecl) ||
+        target.outerDecl->DataTy()->typeArgs.empty()) {
+        return {};
+    }
+    auto receiver = access->baseExpr->DataTy();
+    // Without a closed class or interface receiver, keep all candidates.
+    if (!IsClosedType(receiver) || !receiver->IsClassLike()) {
+        return {};
+    }
+    auto instances = Promotion(typeManager).Promote(receiver, target.outerDecl->DataTy());
+    if (!std::all_of(instances.begin(), instances.end(), IsClosedType)) {
+        return {};
+    }
+    return instances;
+}
+
+bool MayDispatchTo(const std::set<DataTy>& instances, const std::vector<DataTy>& candidateTypes, TypeManager& tm)
+{
+    if (instances.empty() || candidateTypes.empty()) {
+        return true;
+    }
+    for (auto dispatchTy : instances) {
+        if (std::any_of(candidateTypes.begin(), candidateTypes.end(),
+            [&](auto candidateTy) { return !IsClosedType(candidateTy) || tm.IsTyEqual(dispatchTy, candidateTy); })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void GlobalVarChecker::CollectOverridingImpls(
+    const Expr& expr, std::queue<Ptr<const Node>>& worklist, bool compound) const
+{
+    auto access = DynamicCast<const MemberAccess*>(&TypeCheckUtil::UnwrapParenExpr(expr));
+    if (access && access->baseExpr) {
+        auto base = DynamicCast<const RefExpr*>(&TypeCheckUtil::UnwrapParenExpr(*access->baseExpr));
+        // A super access still visits its resolved member, but cannot dispatch to an override.
+        if (base && base->isSuper) {
+            return;
+        }
+    }
+    auto target = expr.GetTarget();
+    auto iter = overridingMembers.find(target);
+    if (iter == overridingMembers.cend()) {
+        return;
+    }
+    auto instances = GetDispatchOwnerInstances(access, *target, typeManager);
+    for (const auto& candidate : iter->second) {
+        if (!MayDispatchTo(instances, candidate.ownerInstances, typeManager)) {
+            continue;
+        }
+        auto member = candidate.member;
+        auto used = GetUsedMemberDecl(*member, !expr.TestAttr(Attribute::LEFT_VALUE));
+        if (used && used->astKind == ASTKind::FUNC_DECL) {
+            worklist.push(used);
+        }
+        if (compound && member->astKind == ASTKind::PROP_DECL) {
+            if (auto getter = GetUsedMemberDecl(*member, true)) {
+                worklist.push(getter);
+            }
+        }
+    }
 }
 
 void GlobalVarChecker::CollectInRefExpr(const RefExpr& re)
@@ -941,7 +1464,8 @@ void GlobalVarChecker::DoCheck(const Package& package)
 
 void TypeChecker::TypeCheckerImpl::CheckGlobalVarInitialization([[maybe_unused]]ASTContext& ctx, const Package& package)
 {
-    GlobalVarChecker checker(diag);
+    GlobalVarChecker checker(diag, typeManager);
+    checker.CollectOverridingMembers(package);
     checker.DoCollect(package);
     checker.DoCheck(package);
 }
