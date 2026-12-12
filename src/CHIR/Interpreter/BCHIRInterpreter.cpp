@@ -1334,8 +1334,8 @@ template <typename Type, typename T, typename S, OpCode op> bool BCHIRInterprete
             return true;
         }
     }
-    auto shiftValue = static_cast<int64_t>(a2.content);
-    if (shiftValue >= static_cast<int64_t>(IValUtils::SizeOf<T>())) {
+    auto shiftValue = static_cast<uint64_t>(a2.content);
+    if (shiftValue >= static_cast<uint64_t>(IValUtils::SizeOf<T>())) {
         const std::string msg =
             "Overshift: Value of right operand is greater than or equal to the width of left operand!";
         // pc is already pointing to the next instruction,
