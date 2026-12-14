@@ -33,8 +33,7 @@ public:
         Ptr<AST::ClassDecl> classDecl;
         bool generated;
     };
-    GeneratedClassResult GenerateMockClassIfNeededAndGet(
-        AST::ClassLikeDecl& originalDecl, AST::Package& curPkg, MockKind mockKind);
+    GeneratedClassResult GenerateMockClassIfNeededAndGet(AST::ClassLikeDecl& originalDecl, AST::Package& curPkg);
     void HandleMockAnnotatedLambdaValue(AST::Expr& expr);
     void WrapWithRequireMockObject(AST::Expr& receiverExpr);
 
@@ -105,9 +104,7 @@ private:
         AST::FuncDecl& originalFunc, const Ptr<AST::FuncDecl> mockedFunc, AST::Decl& enumConstructor);
     OwnedPtr<AST::FuncDecl> CreateEmptyConstructorDecl(
         AST::ClassDecl& mockedClass, std::vector<OwnedPtr<AST::FuncParam>> params, AST::File& curFile) const;
-    OwnedPtr<AST::FuncDecl> CreateConstructorDecl(
-        AST::ClassDecl& mockedClass, std::set<std::string> membersToAssign, MockKind mockKind, AST::File& curFile
-    ) const;
+    OwnedPtr<AST::FuncDecl> CreateConstructorDecl(AST::ClassDecl& mockedClass, MockKind kind, AST::File& curFile) const;
     void AddAssignmentsForSuperFields(const AST::FuncDecl& constructorOfMockedDecl) const;
     OwnedPtr<AST::CallExpr> CreateDeclId(const AST::Decl& decl, AST::File& curFile) const;
     OwnedPtr<AST::CallExpr> CreateParamInfo(const AST::FuncParam& param, int position, AST::File& curFile

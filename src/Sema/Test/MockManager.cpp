@@ -165,7 +165,7 @@ void MockManager::AddObjectSuperTypeIfNeeded(
 }
 
 MockManager::GeneratedClassResult MockManager::GenerateMockClassIfNeededAndGet(
-    ClassLikeDecl& originalDecl, Package& curPkg, MockKind mockKind)
+    ClassLikeDecl& originalDecl, Package& curPkg)
 {
     CJC_ASSERT(originalDecl.astKind == ASTKind::CLASS_DECL ||
         originalDecl.astKind == ASTKind::INTERFACE_DECL);
@@ -213,10 +213,8 @@ MockManager::GeneratedClassResult MockManager::GenerateMockClassIfNeededAndGet(
     mockedDecl->body->decls.emplace_back(std::move(handlerField));
     mockedDecl->body->decls.emplace_back(
         CreateFieldDecl(*mockedDecl, FIELD_NAME_TO_STORE_OBJ_TO_SPY, substitutedOriginalTy, curPkg));
-    mockedDecl->body->decls.emplace_back(CreateConstructorDecl(
-        *mockedDecl, { FIELD_NAME_TO_STORE_HANDLER, FIELD_NAME_TO_STORE_OBJ_TO_SPY }, mockKind, *curFile));
-    mockedDecl->body->decls.emplace_back(CreateConstructorDecl(
-        *mockedDecl, { FIELD_NAME_TO_STORE_HANDLER }, mockKind, *curFile));
+    mockedDecl->body->decls.emplace_back(CreateConstructorDecl(*mockedDecl, MockKind::SPY, *curFile));
+    mockedDecl->body->decls.emplace_back(CreateConstructorDecl(*mockedDecl, MockKind::PLAIN_MOCK, *curFile));
 
     AddObjectSuperTypeIfNeeded(originalDecl, *mockedDecl);
     AddMockedMembers(originalDecl, *mockedDecl, genericSubsts);
@@ -786,10 +784,22 @@ OwnedPtr<FuncDecl> MockManager::CreateEmptyConstructorDecl(
     return constructorDecl;
 }
 
-OwnedPtr<FuncDecl> MockManager::CreateConstructorDecl(
-    ClassDecl& mockedClass, std::set<std::string> membersToAssign,
-    MockKind mockKind, File& curFile) const
+namespace {
+
+const std::set<std::string>& GetConstructorArgsByKind(MockKind mockKind)
 {
+    static const std::set<std::string> mockArgs = {FIELD_NAME_TO_STORE_HANDLER};
+    static const std::set<std::string> spyArgs = {FIELD_NAME_TO_STORE_HANDLER, FIELD_NAME_TO_STORE_OBJ_TO_SPY};
+    CJC_ASSERT(mockKind == MockKind::SPY || mockKind == MockKind::PLAIN_MOCK);
+    return mockKind == MockKind::SPY ? spyArgs : mockArgs;
+}
+
+} // namespace
+
+OwnedPtr<FuncDecl> MockManager::CreateConstructorDecl(ClassDecl& mockedClass, MockKind mockKind, File& curFile) const
+{
+    const auto& membersToAssign = GetConstructorArgsByKind(mockKind);
+
     std::vector<OwnedPtr<Node>> constructorBody;
     std::vector<OwnedPtr<FuncParam>> constructorParams;
 
