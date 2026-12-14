@@ -100,15 +100,18 @@ void GenIRToUnboxResult(IRBuilder2& irBuilder, const CHIRInvokeWrapper& invoke)
 
     auto [handleBoxedBB, handleEndBB] =
         Vec2Tuple<2>(irBuilder.CreateAndInsertBasicBlocks({"handle_boxed", "handle_end"}));
-    auto thisValueTI = irBuilder.GetTypeInfoFromObject(thisValue,
-        DeRef(*invoke.GetThisParam()->GetType())->IsLocalRegion(chirBuilder));
+    // The boxed `this` and the location it is written back to belong to the same region, so one
+    // modal drives both the type-info mask and the write-back barrier: a region-resident
+    // destination must register region->heap edges for the reference slots.
+    const bool boxInLocalRegion = DeRef(*invoke.GetThisParam()->GetType())->IsLocalRegion(chirBuilder);
+    auto thisValueTI = irBuilder.GetTypeInfoFromObject(thisValue, boxInLocalRegion);
     irBuilder.CreateCondBr(irBuilder.CreateTypeInfoIsReferenceCall(thisValueTI), handleEndBB, handleBoxedBB);
 
     irBuilder.SetInsertPoint(handleBoxedBB);
     auto basePtr = cgCtx.GetBasePtrOf(originalNonRefVal);
     auto sizeOfTI = irBuilder.GetSizeFromTypeInfo(thisValueTI);
     std::vector<llvm::Value*> copyGenericParams{basePtr, originalNonRefVal, thisValue, sizeOfTI};
-    irBuilder.CallIntrinsicGCWriteGeneric(copyGenericParams);
+    irBuilder.CallIntrinsicGCWriteGeneric(copyGenericParams, boxInLocalRegion);
     irBuilder.CreateBr(handleEndBB);
 
     irBuilder.SetInsertPoint(handleEndBB);
