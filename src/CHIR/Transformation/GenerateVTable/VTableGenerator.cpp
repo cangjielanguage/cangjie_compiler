@@ -40,15 +40,13 @@ std::unordered_map<const GenericType*, Type*> GetInstMapFromDefAndExtends(const 
     }
 
     for (auto exDef : def->GetExtends()) {
-        auto genericParamsInExtendTy = exDef->GetExtendedType()->GetTypeArgs();
-        CJC_ASSERT(genericParamsInExtendTy.size() == instantiatedArgs.size());
-        for (size_t i = 0; i < genericParamsInExtendTy.size(); ++i) {
-            if (auto genericTy = DynamicCast<GenericType*>(genericParamsInExtendTy[i])) {
-                replaceTable.emplace(genericTy, instantiatedArgs[i]);
-            }
+        // Recursively match the extended type, including arguments such as
+        // Box<Option<X>>, rather than inspecting only immediate GenericTypes.
+        auto [matched, mapping] = exDef->GetExtendedType()->CalculateGenericTyMapping(type);
+        if (matched) {
+            replaceTable.insert(mapping.begin(), mapping.end());
         }
     }
-
     return replaceTable;
 }
 
