@@ -1377,6 +1377,12 @@ private:
         //      var a = CA()    a |-> Ref1      a |-> Ref       ...stable :-D
         //  }
         auto dest = allocate->GetResult();
+        if (ReferenceEscapesThroughInout(*dest)) {
+            // Unknown pointer writes can occur after any subsequent Store. Keep
+            // the location untracked in constant and range analyses as well.
+            state.SetToTopOrTopRef(dest, true);
+            return nullptr;
+        }
         auto allocatedTy = allocate->GetType();
         if (allocatedTy->IsRef()) {
             // %0 : Class-CA&& = Allocate(Class-CA&)

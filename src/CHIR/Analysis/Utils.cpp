@@ -8,6 +8,7 @@
 
 #include <mutex>
 #include <queue>
+#include <unordered_set>
 
 #include "cangjie/CHIR/Utils/CHIRCasting.h"
 #include "cangjie/CHIR/Utils/Utils.h"
@@ -49,6 +50,32 @@ std::vector<ClassType*> GetAllFathers(ClassType* clsTy, CHIRBuilder* builder)
     return fathers;
 }
 } // namespace
+
+bool ReferenceEscapesThroughInout(const Value& value)
+{
+    std::vector<const Value*> worklist{&value};
+    std::unordered_set<const Value*> visited;
+    while (!worklist.empty()) {
+        auto current = worklist.back();
+        worklist.pop_back();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        for (auto user : current->GetUsers()) {
+            if (auto intrinsic = DynamicCast<const IntrinsicBase*>(user);
+                intrinsic && intrinsic->GetIntrinsicKind() == IntrinsicKind::INOUT_PARAM) {
+                return true;
+            }
+            if (auto store = DynamicCast<const Store*>(user); store && store->GetValue() == current) {
+                worklist.push_back(store->GetLocation());
+            }
+            if (auto result = user->GetResult(); result && result->GetType()->IsRef()) {
+                worklist.push_back(result);
+            }
+        }
+    }
+    return false;
+}
 
 bool IsUnsignedArithmetic(const BinaryExpressionBase& expr)
 {

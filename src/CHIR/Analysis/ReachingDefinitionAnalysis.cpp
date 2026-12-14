@@ -170,7 +170,8 @@ ReachingDefinitionAnalysis::ReachingDefinitionAnalysis(const Function* func) : A
                 }
                 return true;
             };
-            if (allocatedTy && canBeTracked(allocatedTy)) {
+            if (allocatedTy && canBeTracked(allocatedTy) && !ReferenceEscapesThroughInout(*expr->GetResult())) {
+                // Escaped addresses remain aliased even after later local stores.
                 allocateIdxMap.emplace(expr->GetResult(), allocateIdx++);
             }
         }
