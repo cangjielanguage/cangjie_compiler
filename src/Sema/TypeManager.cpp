@@ -30,14 +30,33 @@ using namespace AST;
 using namespace TypeCheckUtil;
 
 namespace {
-bool NeedsFunctionCastNormalization(const Ty& ty)
+// Shared type nodes (a type argument may be referenced from several places)
+// require a visited set, otherwise walking a deep shared graph takes
+// exponential time.
+bool NeedsTypeArgNormalizationImpl(const Ty& ty, std::unordered_set<const Ty*>& visited)
 {
+    if (!visited.emplace(&ty).second) {
+        return false;
+    }
+    if (ty.IsUnion() || ty.IsIntersection()) {
+        return true;
+    }
     if (auto function = DynamicCast<FuncTy>(&ty); function && function->noCast) {
         return true;
     }
-    return std::any_of(ty.typeArgs.begin(), ty.typeArgs.end(), [](ModalTy argument) {
-        return NeedsFunctionCastNormalization(*argument);
+    return std::any_of(ty.typeArgs.begin(), ty.typeArgs.end(), [&visited](ModalTy argument) {
+        return NeedsTypeArgNormalizationImpl(*argument, visited);
     });
+}
+
+// Concrete types normally need no substitution, except when they may still hold
+// inference-only function types or union/intersection components. UnionTy and
+// IntersectionTy keep their components in `tys` and deliberately do not maintain
+// the generic flag, so they are found here even when nested in another type.
+bool NeedsTypeArgNormalization(const Ty& ty)
+{
+    std::unordered_set<const Ty*> visited;
+    return NeedsTypeArgNormalizationImpl(ty, visited);
 }
 } // namespace
 
@@ -408,9 +427,9 @@ DataTy TypeManager::TyInstantiator::Instantiate(Ty& ty)
     // Concrete types do not change under substitution. Keep the existing
     // normalization of inference-only function types, including nested ones.
     // Union/intersection types store their components in `tys` and deliberately
-    // do not maintain HasGeneric(). They must still substitute those components.
-    if (typeMapping.empty() || (!ty.IsUnion() && !ty.IsIntersection() &&
-        !ty.HasGeneric() && !NeedsFunctionCastNormalization(ty))) {
+    // do not maintain HasGeneric(); the recursive check also covers them when
+    // they are nested inside another type.
+    if (typeMapping.empty() || (!ty.HasGeneric() && !NeedsTypeArgNormalization(ty))) {
         return &ty;
     }
     switch (ty.kind) {
@@ -500,6 +519,19 @@ std::set<ModalTy> TypeManager::GetInstantiatedTys(ModalTy ty, const MultiTypeSub
     MultiTypeSubst reducedMs = ReduceMultiTypeSubst(*this, tyVarsForInst, mts);
     if (reducedMs.empty()) {
         return {ty};
+    }
+    // The first reduction can still leave partial self-bindings when root
+    // parameters reference each other (e.g. A -> {B}, B -> {A, Int64}).
+    // ExpandMultiTypeSubst(tyMgr, ...) used to reduce a second time before
+    // enumerating; repeat that reduction here to reach the same fixed point.
+    if (std::any_of(reducedMs.begin(), reducedMs.end(), [](const auto& entry) {
+            return std::any_of(entry.second.begin(), entry.second.end(),
+                [](DataTy target) { return target->HasGeneric(); });
+        })) {
+        reducedMs = ReduceMultiTypeSubst(*this, tyVarsForInst, reducedMs);
+        if (reducedMs.empty()) {
+            return {ty};
+        }
     }
     if (std::all_of(reducedMs.begin(), reducedMs.end(), [](const auto& entry) {
             return entry.second.size() == 1;

@@ -191,6 +191,64 @@ TEST_F(MultiTypeSubstitutionTest, SubstitutesIntersectionAndUnionComponents)
         typeManager.GetUnionTy({floatTy, intTy}));
 }
 
+TEST_F(MultiTypeSubstitutionTest, MutualRootBindingsDoNotLeakPartialSelfMaps)
+{
+    DataTy input = typeManager.GetTupleTy({first, second});
+    DataTy expected = typeManager.GetTupleTy({intTy, intTy});
+    MultiTypeSubst mapping{{first, {second}}, {second, {first, intTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(input, mapping), (std::set<DataTy>{expected}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, SubstitutesNestedIntersectionInsideTuple)
+{
+    auto component = typeManager.GetIntersectionTy({first, intTy});
+    DataTy input = typeManager.GetTupleTy({component, intTy});
+    DataTy expected = typeManager.GetTupleTy({typeManager.GetIntersectionTy({floatTy, intTy}), intTy});
+    TypeSubst mapping{{first, floatTy}};
+    EXPECT_EQ(typeManager.GetInstantiatedTy(input, mapping), expected);
+    // The MultiTypeSubst path collects generics from typeArgs only, so as on
+    // base it does not descend into union/intersection components.
+    MultiTypeSubst multiMapping{{first, {floatTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(input, multiMapping), (std::set<DataTy>{input}));
+}
+
+TEST_F(MultiTypeSubstitutionTest, SubstitutesNestedUnionInsideFunctionType)
+{
+    auto component = typeManager.GetUnionTy({first, intTy});
+    DataTy input = typeManager.GetFunctionTy({component}, intTy);
+    DataTy expected = typeManager.GetFunctionTy({typeManager.GetUnionTy({floatTy, intTy})}, intTy);
+    TypeSubst mapping{{first, floatTy}};
+    EXPECT_EQ(typeManager.GetInstantiatedTy(input, mapping), expected);
+}
+
+TEST_F(MultiTypeSubstitutionTest, KeepsBaseBehaviorForGenericMappedToNestedUnionContainer)
+{
+    auto component = typeManager.GetUnionTy({second, intTy});
+    DataTy target = typeManager.GetTupleTy({component, intTy});
+    // Union/intersection types do not maintain the generic flag, and on base
+    // both paths check HasGeneric() on the mapped target, so the nested union
+    // component is left unsubstituted.
+    MultiTypeSubst mapping{{first, {target}}, {second, {floatTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(DataTy{first}, mapping), (std::set<DataTy>{target}));
+    TypeSubst typeMapping{{first, target}, {second, floatTy}};
+    EXPECT_EQ(typeManager.GetInstantiatedTy(DataTy{first}, typeMapping), target);
+}
+
+TEST_F(MultiTypeSubstitutionTest, SharedTypeGraphShortcutsTerminate)
+{
+    // Each function type references the same previous node from both its
+    // parameter and return place, so a naive recursive check visits 2^depth
+    // nodes. The shortcuts must deduplicate shared type nodes.
+    DataTy input = intTy;
+    for (size_t depth = 0; depth < 14; ++depth) {
+        input = typeManager.GetFunctionTy({input}, input);
+    }
+    MultiTypeSubst multiMapping{{first, {floatTy}}};
+    EXPECT_EQ(typeManager.GetInstantiatedTys(input, multiMapping), (std::set<DataTy>{input}));
+    TypeSubst mapping{{first, floatTy}};
+    EXPECT_EQ(typeManager.GetInstantiatedTy(input, mapping), input);
+}
+
 TEST(ManglerContextTest, PreservesLocalIndexesAndNestedScopeBoundaries)
 {
     auto makeFunction = []() {
