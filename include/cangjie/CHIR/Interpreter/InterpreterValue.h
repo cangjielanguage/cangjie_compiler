@@ -184,7 +184,7 @@ struct IArray {
     std::vector<IVal> content;
 };
 struct IObject {
-    std::uint32_t classId;
+    std::uint32_t typeId; // Index in the linked Bchir type table, retaining generic arguments.
     std::vector<IVal> content;
 };
 struct ITuplePtr {
@@ -194,7 +194,7 @@ struct IArrayPtr {
     std::vector<IVal>* contentPtr;
 };
 struct IObjectPtr {
-    std::uint32_t classId;
+    std::uint32_t typeId; // Index in the linked Bchir type table, retaining generic arguments.
     std::vector<IVal>* contentPtr;
 };
 struct IFunc {

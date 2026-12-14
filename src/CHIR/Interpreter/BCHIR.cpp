@@ -326,6 +326,13 @@ const Bchir::ClassInfo& Bchir::GetClass(ByteCodeContent id) const
     return it->second;
 }
 
+Bchir::ByteCodeContent Bchir::GetClassId(ByteCodeContent typeId) const
+{
+    auto it = typeClassIds.find(typeId);
+    CJC_ASSERT(it != typeClassIds.end());
+    return it->second;
+}
+
 bool Bchir::ClassExists(ByteCodeContent id) const
 {
     return classTable.find(id) != classTable.end();

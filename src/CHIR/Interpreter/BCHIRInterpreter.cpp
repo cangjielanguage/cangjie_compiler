@@ -11,6 +11,9 @@
  */
 
 #include "cangjie/CHIR/Interpreter/BCHIRInterpreter.h"
+#include "cangjie/CHIR/IR/Type/ClassDef.h"
+#include "cangjie/CHIR/Utils/CHIRCasting.h"
+#include "cangjie/CHIR/Utils/Utils.h"
 #include <securec.h>
 
 using namespace Cangjie::CHIR::Interpreter;
@@ -164,14 +167,14 @@ void BCHIRInterpreter::Interpret()
                 // intended missing break
                 // for the time being allocate never raises exception
             case OpCode::ALLOCATE_CLASS: {
-                auto classId = bchir.Get(pc + 1);
+                auto typeId = bchir.Get(pc + 1);
                 auto numField = bchir.Get(pc + Bchir::FLAG_TWO);
                 std::vector<IVal> content;
                 for (size_t i = 0; i < numField; i++) {
                     content.emplace_back(INullptr());
                 }
                 auto ptr = IPointer();
-                ptr.content = AllocateValue(IObject{classId, std::move(content)});
+                ptr.content = AllocateValue(IObject{typeId, std::move(content)});
                 interpStack.ArgsPush(ptr);
                 pc += Bchir::FLAG_THREE + pcExcOffset;
                 continue;
@@ -590,18 +593,17 @@ void BCHIRInterpreter::Interpret()
             case OpCode::INSTANCEOF: {
                 auto ptr = interpStack.ArgsPop<IPointer>();
                 auto& obj = IValUtils::Get<IObject>(*ptr.content);
-                auto lhs = obj.classId;
-                auto rhs = bchir.Get(pc + 1);
-                interpStack.ArgsPush(IBool{IsSubclass(lhs, rhs)});
+                auto actual = IsInstanceOf(obj.typeId, bchir.Get(pc + 1));
+                interpStack.ArgsPush(IBool{actual});
                 pc += Bchir::FLAG_TWO;
                 continue;
             }
             case OpCode::BOX: {
-                auto classId = bchir.Get(pc + 1);
+                auto typeId = bchir.Get(pc + 1);
                 std::vector<IVal> content;
                 interpStack.ArgsPop(1, content);
                 auto ptr = IPointer();
-                ptr.content = AllocateValue(IObject{classId, std::move(content)});
+                ptr.content = AllocateValue(IObject{typeId, std::move(content)});
                 interpStack.ArgsPush(std::move(ptr));
                 pc += Bchir::FLAG_TWO;
                 continue;
@@ -1156,6 +1158,25 @@ Bchir::ByteCodeIndex BCHIRInterpreter::FindMethod(Bchir::ByteCodeContent classId
     return methodIt->second;
 }
 
+bool BCHIRInterpreter::IsInstanceOf(Bchir::ByteCodeContent sourceTypeId, Bchir::ByteCodeContent targetTypeId)
+{
+    auto fallback = IsSubclass(bchir.GetClassId(sourceTypeId), bchir.GetClassId(targetTypeId));
+    if (!typeBuilder) {
+        return fallback;
+    }
+    auto source = bchir.GetTypeAt(sourceTypeId)->StripAllRefs();
+    auto target = bchir.GetTypeAt(targetTypeId)->StripAllRefs();
+    if (source->IsGenericRelated() || target->IsGenericRelated()) {
+        return fallback;
+    }
+    // The bytecode class table contains the superclass chain. Concrete CHIR
+    // types also retain implemented interfaces, including those from extends.
+    if (target->IsClass() && StaticCast<const ClassType*>(target)->GetClassDef()->IsInterface()) {
+        return source->IsEqualOrSubTypeOf(*target, *typeBuilder);
+    }
+    return fallback;
+}
+
 bool BCHIRInterpreter::IsSubclass(Bchir::ByteCodeContent lhs, Bchir::ByteCodeContent rhs)
 {
     if (lhs == rhs) {
@@ -1178,7 +1199,7 @@ template <OpCode op> void BCHIRInterpreter::InterpretInvoke()
     // argStack = ... :: DUMMY :: PTR :: ARG_1 :: ... :: ARG_N
     auto ptr = IValUtils::Get<IPointer>(interpStack.ArgsGet(numberArgs, 0));
     auto& object = IValUtils::Get<IObject>(*ptr.content);
-    auto classId = object.classId;
+    auto classId = bchir.GetClassId(object.typeId);
 
     auto funcThunkIdx = FindMethod(classId, static_cast<unsigned>(nameId));
 
@@ -1776,7 +1797,7 @@ IVal* BCHIRInterpreter::AllocateValue(IVal&& value)
     if (objectVal == nullptr) {
         return ptr;
     }
-    auto finalizerIdx = bchir.GetClassFinalizer(objectVal->classId);
+    auto finalizerIdx = bchir.GetClassFinalizer(bchir.GetClassId(objectVal->typeId));
     if (finalizerIdx != 0) {
         (void)arena.finalizingObjects.emplace_back(ptr);
     }

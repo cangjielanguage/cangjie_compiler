@@ -78,6 +78,8 @@ public:
 
     /** @brief access the Bchir being evaluated */
     const Bchir& GetBchir() const;
+    void SetTypeBuilder(CHIRBuilder& builder) { typeBuilder = &builder; }
+
 
     /** @brief Moves a value to the arena, and returns the pointer */
     IPointer ToArena(IVal&& value);
@@ -174,6 +176,8 @@ private:
     std::fstream debugFile;
 #endif
 
+    CHIRBuilder* typeBuilder{nullptr};
+    bool IsInstanceOf(Bchir::ByteCodeContent sourceTypeId, Bchir::ByteCodeContent targetTypeId);
     void Interpret();
     void InterpretString();
     template <OpCode op = OpCode::APPLY> void InterpretApply();

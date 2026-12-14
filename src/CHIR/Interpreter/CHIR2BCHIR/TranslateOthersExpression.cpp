@@ -185,8 +185,7 @@ void CHIR2BCHIR::TranslateInstanceOf(Context& ctx, const InstanceOf& expr)
 {
     auto opIdx = ctx.def.Size();
     CJC_ASSERT(opIdx <= static_cast<size_t>(Bchir::BYTECODE_CONTENT_MAX));
-    PushOpCodeWithAnnotations<false>(ctx, OpCode::INSTANCEOF, expr);
-    ctx.def.Push(0); // dummy value, this will be resolved during linking
+    PushOpCodeWithAnnotations<false>(ctx, OpCode::INSTANCEOF, expr, GetTypeIdx(*expr.GetType()));
     if (expr.GetType()->IsRef()) {
         auto refTy = StaticCast<const RefType*>(expr.GetType());
         auto classTy = StaticCast<const ClassType*>(refTy->GetBaseType());
@@ -207,7 +206,7 @@ void CHIR2BCHIR::TranslateBox(Context& ctx, const Box& expr)
 {
     auto opIdx = ctx.def.Size();
     CJC_ASSERT(opIdx <= static_cast<size_t>(Bchir::BYTECODE_CONTENT_MAX));
-    PushOpCodeWithAnnotations<false>(ctx, OpCode::BOX, expr, 0u);
+    PushOpCodeWithAnnotations<false>(ctx, OpCode::BOX, expr, GetTypeIdx(*expr.GetSourceType()));
     auto ty = expr.GetSourceType();
     if (ty->IsStruct()) {
         auto structTy = StaticCast<const StructType*>(ty);

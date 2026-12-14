@@ -399,36 +399,25 @@ Cangjie::CHIR::Value* IVal2CHIR::ConvertClassRefToChir(
     if (obj == nullptr) {
         return nullptr;
     }
-    auto classIt = bchir.GetClassTable().find(obj->classId);
-    if (classIt == bchir.GetClassTable().end()) {
+    if (obj->typeId >= bchir.GetTypes().size()) {
         return nullptr;
     }
-
-    // This is only partially implemeneted:
-    // If a constant references another constant, then it should not create a deep copy of that constant.
-    auto classType = StaticCast<ClassType*>(referencedType);
-    auto& valClassName = classIt->second.mangledName;
-    auto refType = &ty;
-    auto needCast = false;
-
-    if (valClassName != classType->GetClassDef()->GetIdentifierWithoutPrefix()) {
-        needCast = true;
-        classType = FindClassType(valClassName);
-        if (classType == nullptr) {
-            return nullptr;
-        }
-        refType = chirBuilder.GetType<RefType>(classType);
+    auto classType = DynamicCast<ClassType*>(bchir.GetTypes()[obj->typeId]->StripAllRefs());
+    if (!classType || classType->IsGenericRelated()) {
+        return nullptr;
     }
+    auto refType = chirBuilder.GetType<RefType>(classType);
+    auto needCast = classType != referencedType;
 
     auto allocExpr = chirBuilder.CreateExpression<Allocate>(refType, classType, &parent);
     insertExpr(allocExpr);
     auto classVal = allocExpr->GetResult();
-    auto members = classType->GetClassDef()->GetAllInstanceVars();
-    if (members.size() != obj->content.size()) {
+    auto memberTypes = classType->GetInstantiatedMemberTys(chirBuilder);
+    if (memberTypes.size() != obj->content.size()) {
         return nullptr;
     }
-    for (std::uint64_t idx = 0; idx < members.size(); idx++) {
-        auto memberTy = members[idx].type;
+    for (std::uint64_t idx = 0; idx < memberTypes.size(); idx++) {
+        auto memberTy = memberTypes[idx];
         auto memberVal = ConvertToChir(*memberTy, obj->content[idx], insertExpr, parent);
         if (!memberVal) {
             return nullptr;
@@ -468,30 +457,6 @@ Cangjie::CHIR::Value* IVal2CHIR::ConvertRefToChir(
             return nullptr;
         }
     }
-}
-
-Cangjie::CHIR::ClassType* IVal2CHIR::FindClassType(const std::string& mangledName)
-{
-    // Object was upcast, try to locate the dynamic type.
-    auto classes = package.GetClasses();
-    auto result = std::find_if(classes.begin(), classes.end(),
-        [&mangledName](const ClassDef* classDef) { return mangledName == classDef->GetIdentifierWithoutPrefix(); });
-    ClassDef* resultClassDef;
-    if (result != classes.end()) {
-        resultClassDef = *result;
-    } else {
-        auto imports = package.GetImportedClasses();
-        auto importResult = std::find_if(imports.begin(), imports.end(),
-            [&mangledName](const ClassDef* classDef) { return mangledName == classDef->GetIdentifierWithoutPrefix(); });
-        if (importResult == imports.end()) {
-            return nullptr;
-        }
-        resultClassDef = *importResult;
-    }
-    if (resultClassDef->GetGenericTypeParams().size() != 0) {
-        return nullptr;
-    }
-    return chirBuilder.GetType<ClassType>(resultClassDef);
 }
 
 Cangjie::CHIR::Value* IVal2CHIR::ConvertArrayToChir(
@@ -555,6 +520,7 @@ void ConstEvalPass::RunInterpreter(Package& package, std::vector<Bchir>& bchirPa
 #ifndef NDEBUG
     interpreter.PrepareRuntimeDebug(opts);
 #endif
+    interpreter.SetTypeBuilder(builder);
     interpreter.SetGlobalVars(std::move(gVarInitIVals));
     gVarInitIVals = {};
 
@@ -579,7 +545,7 @@ void ConstEvalPass::ReplaceGlobalConstantInitializers(
             ++it;
             continue;
         }
-        auto optNewBody = CreateNewInitializer(**it, interpreter, linker, package);
+        auto optNewBody = CreateNewInitializer(**it, interpreter, linker);
         if (opts.chirDebugOptimizer) {
             auto& pos = (*it)->GetDebugLocation();
             PrintDebugMessage(pos, **it, optNewBody);
@@ -607,7 +573,7 @@ void ConstEvalPass::ReplaceGlobalConstantInitializers(
 }
 
 std::optional<Cangjie::CHIR::BlockGroup*> ConstEvalPass::CreateNewInitializer(
-    Function& oldInitializer, const BCHIRInterpreter& interpreter, const BCHIRLinker& linker, const Package& package)
+    Function& oldInitializer, const BCHIRInterpreter& interpreter, const BCHIRLinker& linker)
 {
     BlockGroup* newBody = nullptr;
     if (ci.invocation.globalOptions.enIncrementalCompilation) {
@@ -628,7 +594,7 @@ std::optional<Cangjie::CHIR::BlockGroup*> ConstEvalPass::CreateNewInitializer(
             auto varId = linker.GetGVARId(global->GetIdentifierWithoutPrefix());
             CJC_ASSERT(varId != -1);
             auto& val = interpreter.PeekValueOfGlobal(static_cast<unsigned>(varId));
-            IVal2CHIR val2chir(builder, interpreter.GetBchir(), package);
+            IVal2CHIR val2chir(builder, interpreter.GetBchir());
             auto varRefType = global->GetType();
             CJC_ASSERT(varRefType->IsRef());
             auto varType = varRefType->GetTypeArgs()[0];
