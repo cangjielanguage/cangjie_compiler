@@ -154,6 +154,8 @@ private:
     std::unordered_set<std::pair<AST::ModalTy, std::string>, HashPair> extendGenerated;
     /** Store the source imported decls which are checked with instantiation status. */
     std::unordered_set<Ptr<const AST::Decl>> usedSrcImportedDecls;
+    /** Generic decls (with their instantiated types) whose instantiation is currently in progress. */
+    std::vector<GenericInfo> instantiatingGenericInfos;
     /** Used for incremental compilation, decide whether new created instantiation need to be compiled. */
     bool needCompile = true;
 
@@ -173,6 +175,11 @@ private:
     void RecoverDesugarForBuiltIn() const;
     /** Build type mapping from instantiated decl. */
     TypeSubst BuildTypeMapping(const AST::Decl& instantiatedDecl) const;
+    /**
+     * Detect cyclic substitutions or repeated growth of a type argument along the active
+     * instantiation path. A single change to a fixed containing type is allowed.
+     */
+    bool IsRecursiveInstantiation(const GenericInfo& genericInfo) const;
     /**
      * Check whether the genericInfo is found in the declInstantiationByTypeMap
      * and the decl is instantiated in dependent package of current package.

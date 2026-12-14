@@ -74,6 +74,23 @@ GIM::GenericInstantiationManagerImpl::GenericInstantiationManagerImpl(CompilerIn
 }
 
 namespace {
+class InstantiationGuard {
+public:
+    InstantiationGuard(std::vector<GenericInfo>& stack, const GenericInfo& info) : stack(stack)
+    {
+        stack.push_back(info);
+    }
+    ~InstantiationGuard()
+    {
+        stack.pop_back();
+    }
+    InstantiationGuard(const InstantiationGuard&) = delete;
+    InstantiationGuard& operator=(const InstantiationGuard&) = delete;
+
+private:
+    std::vector<GenericInfo>& stack;
+};
+
 void UpdateInstantiatedDeclsLinkage(const Package& pkg)
 {
     // All instantiated decls should be marked as internal for cjnative backend.
@@ -501,6 +518,57 @@ void GIM::GenericInstantiationManagerImpl::PerformUpdateAttrDuringClone(Node& ge
     }
 }
 
+bool GIM::GenericInstantiationManagerImpl::IsRecursiveInstantiation(const GenericInfo& genericInfo) const
+{
+    // Borrowed from Sema's infinite instantiation check, see
+    // StructInheritanceChecker::WillCauseInfiniteInstantiation.
+    if (HaveCyclicSubstitution(typeManager, genericInfo.gTyToTyMap)) {
+        return true;
+    }
+    // A fixed argument such as (Bool, Bool) contains Bool but does not depend on it.
+    // Let that specialization enter the cache. Look for repeated strict growth along
+    // the active path, allowing intervening calls that permute the parameters.
+    for (const auto& [param, argument] : genericInfo.gTyToTyMap) {
+        auto larger = argument;
+        for (auto it = instantiatingGenericInfos.rbegin(); it != instantiatingGenericInfos.rend(); ++it) {
+            if (it->decl != genericInfo.decl) {
+                continue;
+            }
+            auto found = it->gTyToTyMap.find(param);
+            if (found == it->gTyToTyMap.end() || !found->second || !larger || larger == found->second ||
+                !larger->Contains(found->second)) {
+                continue;
+            }
+            if (larger != argument) {
+                return true;
+            }
+            larger = found->second;
+        }
+    }
+    return false;
+}
+
+static void PrepareInstantiatedMembers(Decl& clonedDecl)
+{
+    // NOTE: Remove primary ctor decl from cloned decl to get stable member index for rearrangement.
+    //       This is related to the usage of 'membersIndexMap'.
+    auto& members = clonedDecl.GetMemberDecls();
+    Utils::EraseIf(members, [](auto& it) { return it->astKind == ASTKind::PRIMARY_CTOR_DECL; });
+    for (auto& member : members) {
+        member->EnableAttr(Attribute::NO_REFLECT_INFO);
+        auto property = DynamicCast<PropDecl*>(member.get());
+        if (!property) {
+            continue;
+        }
+        for (auto& getter : property->getters) {
+            getter->EnableAttr(Attribute::NO_REFLECT_INFO);
+        }
+        for (auto& setter : property->setters) {
+            setter->EnableAttr(Attribute::NO_REFLECT_INFO);
+        }
+    }
+}
+
 Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedDeclWithGenericInfo(const GenericInfo& genericInfo)
 {
     auto genericDecl = genericInfo.decl;
@@ -510,6 +578,11 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedDeclWithGenericIn
         // 'toBeCompiled' need be updated, since unchanged cache also may be created during incremental stage.
         instantiatedDecl->toBeCompiled = instantiatedDecl->toBeCompiled || needCompile;
         return instantiatedDecl;
+    }
+    if (IsRecursiveInstantiation(genericInfo)) {
+        // Recursive instantiation (e.g. `extend<T> Box<T>` referencing `Box<(T, T)>`).
+        // Abandon instantiating this declaration and leave the references to be handled at runtime.
+        return nullptr;
     }
     TypeSubst g2gTyMap = {};
     if (IsGenericFuncWithDefaultParam(*genericDecl)) {
@@ -535,21 +608,7 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedDeclWithGenericIn
     clonedDecl->EnableAttr(Attribute::GENERIC_INSTANTIATED);
     clonedDecl->EnableAttr(Attribute::NO_REFLECT_INFO);
     clonedDecl->DisableAttr(Attribute::GENERIC, Attribute::IMPORTED);
-    // NOTE: Remove primary ctor decl from cloned decl to get stable member index for rearrangement.
-    //       This is related to the usage of 'membersIndexMap'.
-    auto& members = clonedDecl->GetMemberDecls();
-    Utils::EraseIf(members, [](auto& it) { return it->astKind == ASTKind::PRIMARY_CTOR_DECL; });
-    for (auto& ptr : members) {
-        ptr->EnableAttr(Attribute::NO_REFLECT_INFO);
-        if (ptr->astKind == ASTKind::PROP_DECL) {
-            for (auto& g : StaticCast<PropDecl*>(ptr.get())->getters) {
-                g->EnableAttr(Attribute::NO_REFLECT_INFO);
-            }
-            for (auto& s : StaticCast<PropDecl*>(ptr.get())->setters) {
-                s->EnableAttr(Attribute::NO_REFLECT_INFO);
-            }
-        }
-    }
+    PrepareInstantiatedMembers(*clonedDecl);
 
     instantiatedDecl = clonedDecl.get();
     CJC_ASSERT(curPkg != nullptr);
@@ -564,6 +623,7 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedDeclWithGenericIn
     }
     // Collect extend decls by usage.
     RecordExtend(*instantiatedDecl);
+    InstantiationGuard guard(instantiatingGenericInfos, genericInfo);
     Walker(instantiatedDecl, instantiationWalkerID, instantiator, contextReset).Walk();
     return instantiatedDecl;
 }
@@ -573,6 +633,9 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedDeclWithGenericIn
 {
     curPkg = &pkg;
     auto instantiatedDecl = GetInstantiatedDeclWithGenericInfo(genericInfo);
+    if (!instantiatedDecl) {
+        return nullptr;
+    }
     Walker(instantiatedDecl, rearrangeWalkerID, rearranger, contextReset).Walk();
     return instantiatedDecl;
 }
@@ -820,6 +883,7 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::InstantiateMemberInContext(
     // cloned later has to record them itself, before its body is walked.
     RecordExtend(*clonedPtr);
     // Instantiate the demands inside the new member body right away.
+    InstantiationGuard guard(instantiatingGenericInfos, parentInfo);
     Walker(clonedPtr, instantiationWalkerID, instantiator, contextReset).Walk();
     if (pushContext) {
         structContext.pop_back();
@@ -881,18 +945,20 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::FinalizeInstantiatedMember(const
     return GetUsedMemberDecl(*resultDecl, isGetter);
 }
 
+static ModalTy GetPromotedOuterType(Promotion& promotion, ModalTy baseTy, const Decl& outerDecl)
+{
+    auto declTy = GetDeclTy(outerDecl);
+    if (!outerDecl.generic || !outerDecl.TestAttr(Attribute::GENERIC) || !Ty::IsTyCorrect(declTy)) {
+        return ModalTy{TypeManager::GetInvalidTy()};
+    }
+    auto promotedTys = promotion.Promote(baseTy, declTy);
+    return promotedTys.empty() ? ModalTy{TypeManager::GetInvalidTy()} : *promotedTys.begin();
+}
+
 Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedMemberTarget(
     ModalTy baseTy, Decl& target, bool inRearrange)
 {
-    auto declTy = GetDeclTy(*target.outerDecl);
-    bool ignore =
-        !target.outerDecl->generic || !target.outerDecl->TestAttr(Attribute::GENERIC) || !Ty::IsTyCorrect(declTy);
-    if (ignore) {
-        // Same non-generic judging condition with 'BuildAbstractFuncMap'.
-        return &target;
-    }
-    auto promotedTys = promotion.Promote(baseTy, declTy);
-    ModalTy realStructTy = promotedTys.empty() ? ModalTy{TypeManager::GetInvalidTy()} : *promotedTys.begin();
+    auto realStructTy = GetPromotedOuterType(promotion, baseTy, *target.outerDecl);
     if (realStructTy->HasInvalidTy() || realStructTy->HasGeneric()) {
         // Shall we really return here if realStructTy->HasGeneric()?
         return &target;
@@ -901,6 +967,10 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedMemberTarget(
     auto structDecl = FindInCache(genericInfo);
     // If current in instantiation step, instantiate structure declaration if not found.
     if (!structDecl && curTriggerNode && curTriggerNode->visitedByWalkerID == instantiationWalkerID) {
+        if (IsRecursiveInstantiation(genericInfo)) {
+            // Recursive instantiation: abandon instantiating the structure declaration and let runtime handle it.
+            return &target;
+        }
         structDecl = GetInstantiatedDeclWithGenericInfo(genericInfo);
     }
     auto [isGetter, targetToFind] = GetRealMemberDecl(target);
@@ -921,7 +991,8 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedMemberTarget(
     auto found = std::find_if(members.begin(), members.end(),
         [tmpTarget](auto& member) { return PartialInstantiation::GetGeneralDecl(*member) == tmpTarget; });
     if (found == members.end()) {
-        if (ShouldInstantiateMemberOnDemand(*targetToFind, inRearrange, *structDecl)) {
+        if (ShouldInstantiateMemberOnDemand(*targetToFind, inRearrange, *structDecl) &&
+            !IsRecursiveInstantiation(genericInfo)) {
             auto created = InstantiateMemberInContext(
                 genericInfo, *StaticCast<InheritableDecl*>(structDecl), *targetToFind);
             if (created) {
@@ -1309,10 +1380,9 @@ Ptr<Decl> GIM::GenericInstantiationManagerImpl::GetInstantiatedTarget(
             return genericDecl;
         }
         Ptr<Decl> instantiatedDecl = FindInCache(ConstructGenericInfo(*genericDecl, instTys));
-        if (!instantiatedDecl) {
-            return &target;
-        }
-        return instantiatedDecl;
+        // A cloned self-reference may still point at the caller's specialization. On a
+        // cache miss retain the generic declaration and the callee's actual type arguments.
+        return instantiatedDecl ? instantiatedDecl : genericDecl;
     }
     ModalTy targetBase = Ty::IsTyCorrect(upperTy) && !upperTy->HasGeneric() ? upperTy : baseTy;
     auto decl = GetInstantiatedMemberTarget(targetBase, *genericDecl, true);

@@ -41,6 +41,7 @@ void GIM::GenericInstantiationManagerImpl::ClearCache()
     instantiatedDeclsMap.clear();
     contextualMembers.clear();
     pendingContextualMembers.clear();
+    instantiatingGenericInfos.clear();
     membersIndexMap.clear();
     typeManager.GetOverrideResolver().ClearCache();
 }
