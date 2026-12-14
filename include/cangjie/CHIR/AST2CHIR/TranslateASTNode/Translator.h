@@ -591,6 +591,9 @@ private:
      *   }
      */
     std::stack<FinallyControlVal> finallyContext;
+    std::unordered_set<Ptr<Block>> rethrowFinallyBlocks;
+    // Exclaves belonging to ReturnExpr desugarings in an exception-finally clone.
+    std::unordered_set<Ptr<const AST::ExclaveExpr>> rethrowReturnExclaves;
 
     // Record nesting scope info, it is used for 1. debug info; 2. compare scope of try-finally and control flow expr.
     std::vector<int> scopeInfo{0};
@@ -770,6 +773,7 @@ private:
     Ptr<Value> Visit(const AST::DoWhileExpr& doWhileExpr);
     Ptr<Value> Visit(const AST::EnumDecl& decl);
     Ptr<Value> Visit(const AST::ExclaveExpr& exclaveExpr);
+    std::vector<Expression*> TranslateExclaveBeforeFinally(const AST::ExclaveExpr& exclaveExpr);
     Ptr<Value> Visit(const AST::ExtendDecl& decl);
     Ptr<Value> Visit(const AST::FuncArg& arg);
     Ptr<Value> Visit(const AST::FuncBody& funcBody);
@@ -1157,6 +1161,7 @@ private:
     Ptr<Block> TranslateFinally(const AST::Block& finally, Ptr<Block> exceptionBlock);
     void TranslateFinallyNormalFlows(const AST::Block& finally, const FinallyControlVal& finallyControlInfo);
     void TranslateFinallyRethrowFlows(const AST::Block& finally);
+    void RedirectFinallyRethrowFlows(const FinallyControlVal& controlInfo, Ptr<Block> rethrowBlock);
     std::pair<Ptr<Block>, Ptr<Block>> TranslateExceptionPattern(const AST::Pattern& pattern, Ptr<Value> eVal);
     
     // Helper to intrinsic translate.

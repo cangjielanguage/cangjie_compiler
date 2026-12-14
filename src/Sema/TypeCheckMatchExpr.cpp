@@ -59,10 +59,13 @@ void CheckMatchExprSetTy(MatchExpr& me, ModalTy target, TypeManager& typeManager
 namespace Cangjie {
 ModalTy TypeChecker::TypeCheckerImpl::SynMatchExpr(ASTContext& ctx, MatchExpr& me)
 {
-    if (me.selector) {
-        return SynMatchExprHasSelector(ctx, me);
+    auto ty = me.selector ? SynMatchExprHasSelector(ctx, me) : SynMatchExprNoSelector(ctx, me);
+    if (ty.Mode().local == Mode::FULL &&
+        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, me)) {
+        ty = ty.With(ModalInfo{Mode::HALF});
     }
-    return SynMatchExprNoSelector(ctx, me);
+    me.SetTy(ty);
+    return ty;
 }
 
 bool TypeChecker::TypeCheckerImpl::ChkMatchExpr(ASTContext& ctx, ModalTy target, MatchExpr& me)

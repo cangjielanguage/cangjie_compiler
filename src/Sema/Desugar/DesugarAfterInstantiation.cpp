@@ -330,6 +330,10 @@ void AutoBoxing::AddOptionBox(Package& pkg)
             [this](const IfExpr& ie) { return AddOptionBoxHandleIfExpr(ie); },
             [this](TryExpr& te) { return AddOptionBoxHandleTryExpr(te); },
             [this](const ReturnExpr& re) { return AddOptionBoxHandleReturnExpr(re); },
+            [this](ExclaveExpr& ee) {
+                AddOptionBoxHandleBlock(*ee.body, ee.body->GetTy());
+                return VisitAction::WALK_CHILDREN;
+            },
             [this](ArrayLit& lit) { return AddOptionBoxHandleArrayLit(lit); },
             [this](MatchExpr& me) { return AddOptionBoxHandleMatchExpr(me); },
             [this](const TupleLit& tl) { return AddOptionBoxHandleTupleList(tl); },
@@ -520,8 +524,8 @@ VisitAction AutoBoxing::AddOptionBoxHandleReturnExpr(const ReturnExpr& re)
 {
     if (re.expr && re.refFuncBody && re.refFuncBody->GetTy() && re.refFuncBody->TyKind() == TypeKind::TYPE_FUNC) {
         auto funcTy = RawStaticCast<FuncTy*>(re.refFuncBody->DataTy());
-        if (re.expr->GetTy() && funcTy->retTy && NeedBoxOption(re.expr->GetTy(), funcTy->retTy)) {
-            auto expr = re.desugarExpr ? re.desugarExpr.get() : re.expr.get();
+        auto expr = re.desugarExpr ? re.desugarExpr.get() : re.expr.get();
+        if (expr->GetTy() && funcTy->retTy && NeedBoxOption(expr->GetTy(), funcTy->retTy)) {
             TryOptionBox(funcTy->retTy, *expr);
         }
     }
