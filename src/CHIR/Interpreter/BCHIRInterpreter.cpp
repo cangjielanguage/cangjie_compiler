@@ -1171,7 +1171,7 @@ bool BCHIRInterpreter::IsInstanceOf(Bchir::ByteCodeContent sourceTypeId, Bchir::
     }
     // The bytecode class table contains the superclass chain. Concrete CHIR
     // types also retain implemented interfaces, including those from extends.
-    if (target->IsClass() && StaticCast<const ClassType*>(target)->GetClassDef()->IsInterface()) {
+    if (!target->IsAutoEnvBase()) {
         return source->IsEqualOrSubTypeOf(*target, *typeBuilder);
     }
     return fallback;
