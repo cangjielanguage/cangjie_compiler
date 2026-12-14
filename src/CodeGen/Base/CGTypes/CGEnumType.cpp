@@ -6,6 +6,9 @@
 
 #include "Base/CGTypes/CGEnumType.h"
 
+#include <algorithm>
+#include <iterator>
+
 #include "CGContext.h"
 #include "CGModule.h"
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
@@ -143,7 +146,7 @@ std::tuple<bool, std::optional<std::size_t>> ObtainingAuxiliaryInformation(
     }
     return std::make_tuple(hasRefTypeAssociatedValue, sizeOfConstructorUnion);
 }
-}
+} // namespace
 
 llvm::StructType* CGEnumType::GetAndroidArm32AssociatedNonRefLayoutType(
     CGModule& cgMod, const std::vector<CHIR::Type*>& fieldTypes)
@@ -579,6 +582,18 @@ llvm::Constant* CGEnumType::GenFieldsFnsOfTypeTemplateForOptionLikeT(CGModule& c
     auto typeInfoPtrType = CGType::GetOrCreateTypeInfoPtrType(llvmCtx);
     std::vector<llvm::Type*> argTypes{llvm::Type::getInt32Ty(llvmCtx), typeInfoPtrType->getPointerTo()};
     auto fieldFnType = llvm::FunctionType::get(p0i8, argTypes, false);
+    // Use the declaration before substitution: different type parameters may have the same type argument.
+    auto enumDef = chirEnumType.GetEnumDef();
+    const auto& ctors = enumDef->GetCtors();
+    const auto& ctor = ctors[IsAntiOptionLike() ? 1U : 0U];
+    auto paramType = ctor.funcType->GetParamTypes()[0]->GetDataType(cgCtx.GetCHIRBuilder());
+    const auto& params = enumDef->GetGenericTypeParams();
+    auto it = std::find(params.cbegin(), params.cend(), paramType);
+    if (it == params.cend()) {
+        CJC_ABORT_WITH_MSG("Expected an enum type parameter as the associated value of OptionLikeT.");
+        return nullptr;
+    }
+    const auto associatedTypeArgIdx = static_cast<std::size_t>(std::distance(params.cbegin(), it));
 
     // 1. create fieldTiFn 0
     auto getTiFn1 = llvm::Function::Create(
@@ -588,7 +603,7 @@ llvm::Constant* CGEnumType::GenFieldsFnsOfTypeTemplateForOptionLikeT(CGModule& c
     CodeGen::IRBuilder2 irBuilder(cgMod);
     auto entryBB = irBuilder.CreateEntryBasicBlock(getTiFn1, "entry");
     irBuilder.SetInsertPoint(entryBB);
-    auto ti = irBuilder.LLVMIRBuilder2::CreateLoad(typeInfoPtrType, getTiFn1->getArg(1));
+    auto ti = irBuilder.GetTypeInfoFromTiArray(getTiFn1->getArg(1), associatedTypeArgIdx, "ti");
     auto isRef = irBuilder.CreateTypeInfoIsReferenceCall(ti);
     auto [refBB, nonRefBB] = Vec2Tuple<2>(irBuilder.CreateAndInsertBasicBlocks({"ref", "nonRef"}));
     irBuilder.CreateCondBr(isRef, refBB, nonRefBB);
@@ -605,7 +620,7 @@ llvm::Constant* CGEnumType::GenFieldsFnsOfTypeTemplateForOptionLikeT(CGModule& c
     getTiFn2->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
     entryBB = irBuilder.CreateEntryBasicBlock(getTiFn2, "entry");
     irBuilder.SetInsertPoint(entryBB);
-    ti = irBuilder.LLVMIRBuilder2::CreateLoad(typeInfoPtrType, getTiFn2->getArg(1));
+    ti = irBuilder.GetTypeInfoFromTiArray(getTiFn2->getArg(1), associatedTypeArgIdx, "ti");
     irBuilder.CreateRet(irBuilder.CreateBitCast(ti, p0i8));
 
     return CGTypeInfo::GenFieldsFnsOfTypeTemplate(cgMod, funcPrefixName, {getTiFn1, getTiFn2});

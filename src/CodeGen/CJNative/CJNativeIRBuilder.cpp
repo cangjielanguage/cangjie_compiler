@@ -1902,7 +1902,7 @@ llvm::Value* IRBuilder2::GetEnumTag(const CHIR::Field& field)
             auto i1Ty = getInt1Ty();
             auto payload = GetPayloadFromObject(enumVal);
             auto [refBB, nonRefBB, endBB] = Vec2Tuple<3>(CreateAndInsertBasicBlocks({"ref", "nonRef", "end"}));
-            auto isRef = CreateTypeInfoIsReferenceCall(*chirType->GetTypeArgs()[0]);
+            auto isRef = CreateTypeInfoIsReferenceCall(*cgEnumType->GetAssociatedValueTypeOfOptionLike());
             CreateCondBr(isRef, refBB, nonRefBB);
 
             SetInsertPoint(refBB);
@@ -2091,7 +2091,7 @@ llvm::Value* IRBuilder2::GetEnumAssociatedValue(const CHIR::Field& field)
             CJC_ASSERT(index == 1);
             auto i8PtrTy = getInt8PtrTy(1U);
             auto [refBB, nonRefBB, endBB] = Vec2Tuple<3>(CreateAndInsertBasicBlocks({"ref", "nonRef", "end"}));
-            auto isRef = CreateTypeInfoIsReferenceCall(*cgEnumType->GetOriginal().GetTypeArgs()[0]);
+            auto isRef = CreateTypeInfoIsReferenceCall(*cgEnumType->GetAssociatedValueTypeOfOptionLike());
             CreateCondBr(isRef, refBB, nonRefBB);
 
             SetInsertPoint(refBB);

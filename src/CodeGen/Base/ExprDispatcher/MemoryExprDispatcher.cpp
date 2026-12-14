@@ -176,18 +176,18 @@ llvm::Value* HandleStoreExpr(IRBuilder2& irBuilder, const CHIR::Store& store)
         ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), irBuilder.GetCGModule(), store));
 }
 
-llvm::Value* GetElementRefOfOptionLikeT(
-    IRBuilder2& irBuilder, const CHIR::EnumType& chirEnumType, bool isAntiOptionLike, llvm::Value* enumValue)
+llvm::Value* GetElementRefOfOptionLikeT(IRBuilder2& irBuilder, const CGEnumType& cgEnumType, llvm::Value* enumValue)
 {
     auto ret = irBuilder.CreateEntryAlloca(irBuilder.getInt1Ty());
     auto payload = irBuilder.GetPayloadFromObject(enumValue);
-    auto isRef = irBuilder.CreateTypeInfoIsReferenceCall(*chirEnumType.GetTypeArgs()[0]);
+    auto isRef = irBuilder.CreateTypeInfoIsReferenceCall(*cgEnumType.GetAssociatedValueTypeOfOptionLike());
     auto [refBB, nonRefBB, endBB] = Vec2Tuple<3>(irBuilder.CreateAndInsertBasicBlocks({"ref", "nonRef", "end"}));
     irBuilder.CreateCondBr(isRef, refBB, nonRefBB);
 
     irBuilder.SetInsertPoint(refBB);
-    auto refResult = isAntiOptionLike ? irBuilder.CallIntrinsicIsNonNull(irBuilder.CallGCRead({enumValue, payload}))
-                                      : irBuilder.CallIntrinsicIsNull(irBuilder.CallGCRead({enumValue, payload}));
+    auto refResult = cgEnumType.IsAntiOptionLike()
+        ? irBuilder.CallIntrinsicIsNonNull(irBuilder.CallGCRead({enumValue, payload}))
+        : irBuilder.CallIntrinsicIsNull(irBuilder.CallGCRead({enumValue, payload}));
     irBuilder.CreateStore(refResult, ret);
     irBuilder.CreateBr(endBB);
 
@@ -230,7 +230,7 @@ llvm::Value* HandleGetElementRef(IRBuilder2& irBuilder, const CHIR::GetElementRe
                                                       : irBuilder.CallIntrinsicIsNull(value);
             irBuilder.CreateStore(tmp, retValue);
         } else if (cgEnumType->IsOptionLikeT()) {
-            retValue = GetElementRefOfOptionLikeT(irBuilder, *enumType, cgEnumType->IsAntiOptionLike(), value);
+            retValue = GetElementRefOfOptionLikeT(irBuilder, *cgEnumType, value);
         } else if (cgEnumType->IsAllAssociatedValuesAreNonRef()) {
             retValue = irBuilder.CreateBitCast(value, llvm::Type::getInt32PtrTy(cgMod.GetLLVMContext()));
         } else if (cgEnumType->IsZeroSizeEnum()) {
