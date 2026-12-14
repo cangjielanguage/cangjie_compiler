@@ -193,11 +193,12 @@ void BlockGroupCopyHelper::GetInstMapFromApply(const Apply& apply, const Functio
         // 4. set this type if needed
         auto outerDef = newBodyOuterFunction ? newBodyOuterFunction->GetParentCustomTypeDef()
             : apply.GetTopLevelFunc()->GetParentCustomTypeDef();
-        if (customDef && outerDef && outerDef == customDef) {
-            // keep this type if same custom type between callee and caller
+        auto callThisType = apply.GetThisType();
+        if (customDef && outerDef && outerDef == customDef && callThisType &&
+            callThisType->StripAllRefs()->IsThis()) {
             thisType = builder.GetType<ThisType>();
         } else {
-            thisType = apply.GetThisType();
+            thisType = callThisType;
         }
     }
 }
