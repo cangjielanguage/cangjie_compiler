@@ -55,6 +55,39 @@ float RoundToFloat16(double value)
     }
     return static_cast<float>(std::copysign(integral * step, value));
 }
+template <OpCode op, typename S> S ComputeFloatArithmetic(S lhs, S rhs)
+{
+    if constexpr (op == OpCode::BIN_ADD) {
+        return lhs + rhs;
+    } else if constexpr (op == OpCode::BIN_SUB) {
+        return lhs - rhs;
+    } else if constexpr (op == OpCode::BIN_MUL) {
+        return lhs * rhs;
+    } else {
+        static_assert(op == OpCode::BIN_DIV);
+        // Only floating-point operands reach this helper; rhs may be +0.0 or -0.0.
+        // IEEE 754 then yields infinity or NaN, so an integer-style zero check is unnecessary.
+        return lhs / rhs;
+    }
+}
+
+double ComputeFloat64Power(double base, IVal exponent)
+{
+    if (auto integer = IValUtils::GetIf<IInt64>(&exponent)) {
+        // For integral n, (-x)^n = (-1)^n * x^n, so compute the magnitude using |base|.
+        // Converting Int64 to double can lose parity beyond 2^53: 9007199254740993 rounds
+        // to 9007199254740992, which would give (-1.0)^n the wrong sign.
+        auto magnitude = std::pow(std::fabs(base), static_cast<double>(integer->content));
+        // Taking the remainder modulo 2 tests parity: a nonzero remainder means an odd
+        // exponent, including negative odd exponents. Use the original Int64 so odd powers
+        // keep the base's sign and even powers use a positive sign. signbit also detects
+        // -0.0 and negative infinity, preserving their signs for odd powers.
+        return std::signbit(base) && integer->content % 2 != 0 ? -magnitude : magnitude;
+    }
+    CJC_ASSERT(std::holds_alternative<IFloat64>(exponent));
+    auto floating = IValUtils::Get<IFloat64>(std::move(exponent));
+    return std::pow(base, floating.content);
+}
 } // namespace
 
 const IVal& BCHIRInterpreter::PeekValueOfGlobal(Bchir::VarIdx id) const
@@ -1401,16 +1434,8 @@ template <OpCode op, typename T, typename S> bool BCHIRInterpreter::BinOpFloat()
 
         if constexpr (std::is_same_v<T, IFloat64>) {
             CJC_ASSERT(typeid(S) == typeid(double));
-            if (auto a2 = IValUtils::GetIf<IInt64>(&rhs)) {
-                interpStack.ArgsPush(
-                    IValUtils::PrimitiveValue<T, S>(pow(a1.content, static_cast<double>(a2->content))));
-                return false;
-            } else {
-                CJC_ASSERT(std::holds_alternative<IFloat64>(rhs));
-                auto ea2 = IValUtils::Get<IFloat64>(std::move(rhs));
-                interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(pow(a1.content, ea2.content)));
-                return false;
-            }
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(ComputeFloat64Power(a1.content, std::move(rhs))));
+            return false;
         }
         auto a2 = IValUtils::Get<T>(std::move(rhs));
         interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(static_cast<S>(pow(a1.content, a2.content))));
@@ -1422,33 +1447,13 @@ template <OpCode op, typename T, typename S> bool BCHIRInterpreter::BinOpFloat()
         return false;
     }
     auto a1 = interpStack.ArgsPop<T>();
-    if constexpr (op == OpCode::BIN_ADD) {
+    if constexpr (op == OpCode::BIN_ADD || op == OpCode::BIN_SUB ||
+        op == OpCode::BIN_MUL || op == OpCode::BIN_DIV) {
         if constexpr (std::is_same_v<IFloat16, T>) {
             interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
-                static_cast<double>(a1.content) + static_cast<double>(a2.content))));
+                ComputeFloatArithmetic<op>(static_cast<double>(a1.content), static_cast<double>(a2.content)))));
         } else {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content + a2.content));
-        }
-    } else if constexpr (op == OpCode::BIN_SUB) {
-        if constexpr (std::is_same_v<IFloat16, T>) {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
-                static_cast<double>(a1.content) - static_cast<double>(a2.content))));
-        } else {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content - a2.content));
-        }
-    } else if constexpr (op == OpCode::BIN_MUL) {
-        if constexpr (std::is_same_v<IFloat16, T>) {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
-                static_cast<double>(a1.content) * static_cast<double>(a2.content))));
-        } else {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content * a2.content));
-        }
-    } else if constexpr (op == OpCode::BIN_DIV) {
-        if constexpr (std::is_same_v<IFloat16, T>) {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
-                static_cast<double>(a1.content) / static_cast<double>(a2.content))));
-        } else {
-            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content / a2.content));
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(ComputeFloatArithmetic<op>(a1.content, a2.content)));
         }
     } else if constexpr (op == OpCode::BIN_EQUAL || op == OpCode::BIN_NOTEQ || op == OpCode::BIN_LT ||
         op == OpCode::BIN_GT || op == OpCode::BIN_LE || op == OpCode::BIN_GE) {
