@@ -56,6 +56,28 @@ size_t GetRuntimeFuncTypeArgIndex(size_t chirArgIdx, size_t chirArgNum)
 }
 
 /**
+ * The source-generic comparison only proves that the runtime type uses the same type template,
+ * it does not prove that the number of type arguments is the same: function types of different
+ * arities all use Closure.tt/CFunc.tt. Validate TYPEINFO_TYPE_ARGS_NUM before indexing the
+ * signature slots, otherwise a mismatched closure arity reads past the type-args array or
+ * wrongly satisfies the extension where-condition.
+ */
+void CheckFunctionTypeArgNum(IRBuilder2& irBuilder, llvm::Value* typeInfo, llvm::Value* typeArgs,
+    const CHIR::Type& chirType, const std::string& prefix)
+{
+    auto derefType = DeRef(chirType);
+    CJC_ASSERT(derefType->IsFunc() || derefType->IsAutoEnvGenericBase());
+    auto funcTi = derefType->IsAutoEnvGenericBase()
+        ? irBuilder.GetTypeInfoFromTiArray(typeArgs, 0U, prefix + "_fnTi")
+        : typeInfo;
+    auto typeInfoType = CGType::GetOrCreateTypeInfoType(irBuilder.GetLLVMContext());
+    auto argNumPtr = irBuilder.CreateStructGEP(typeInfoType, funcTi, static_cast<size_t>(TYPEINFO_TYPE_ARGS_NUM));
+    auto runtimeArgNum = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8Ty(), argNumPtr, prefix + "_argNum");
+    auto expectedArgNum = irBuilder.getInt8(static_cast<uint64_t>(derefType->GetTypeArgs().size()));
+    HandleShortcutBranch(irBuilder, irBuilder.CreateICmpEQ(runtimeArgNum, expectedArgNum), prefix + "_arity");
+}
+
+/**
  * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType`.
  * `typeArgs` is the runtime TYPEINFO_TYPE_ARGS array of `parentType`.
  *
@@ -138,6 +160,9 @@ llvm::Value* CGExtensionDef::CreateTypeComparison(
         auto typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, static_cast<size_t>(TYPEINFO_TYPE_ARGS));
         llvm::Value* typeInfos = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8PtrTy(), typeInfosPtr);
         typeInfos = irBuilder.CreateBitCast(typeInfos, typeInfoType->getPointerTo()->getPointerTo());
+        if (derefType->IsFunc() || derefType->IsAutoEnvGenericBase()) {
+            CheckFunctionTypeArgNum(irBuilder, typeInfo, typeInfos, *derefType, prefix);
+        }
         return CreateCompareArgs(irBuilder, typeInfos, *derefType, derefType->GetTypeArgs(), prefix);
     }
 }
