@@ -409,6 +409,12 @@ Cangjie::CHIR::Value* IVal2CHIR::ConvertClassRefToChir(
     auto refType = chirBuilder.GetType<RefType>(classType);
     auto needCast = classType != referencedType;
 
+    // Rebuilding a shared object as independent trees changes observable
+    // reference identity. Keep the original initializer for these graphs until
+    // the materializer supports shared global object storage.
+    if (sharedObjects && sharedObjects->count(&valContent) != 0) {
+        return nullptr;
+    }
     auto allocExpr = chirBuilder.CreateExpression<Allocate>(refType, classType, &parent);
     insertExpr(allocExpr);
     auto classVal = allocExpr->GetResult();
@@ -534,10 +540,55 @@ void ConstEvalPass::RunInterpreter(Package& package, std::vector<Bchir>& bchirPa
     }
 }
 
+namespace {
+void CollectSharedConstObjects(const Cangjie::CHIR::Interpreter::IVal& root,
+    std::unordered_set<const Cangjie::CHIR::Interpreter::IVal*>& visitedObjects,
+    std::unordered_set<const Cangjie::CHIR::Interpreter::IVal*>& sharedConstObjects)
+{
+    using namespace Cangjie::CHIR::Interpreter;
+    std::vector<const IVal*> worklist{&root};
+    while (!worklist.empty()) {
+        auto value = worklist.back();
+        worklist.pop_back();
+        if (auto pointer = IValUtils::GetIf<IPointer>(value); pointer && pointer->content) {
+            if (!visitedObjects.insert(pointer->content).second) {
+                sharedConstObjects.insert(pointer->content);
+                continue;
+            }
+            worklist.push_back(pointer->content);
+        } else if (auto object = IValUtils::GetIf<IObject>(value)) {
+            for (const auto& member : object->content) {
+                worklist.push_back(&member);
+            }
+        } else if (auto tuple = IValUtils::GetIf<ITuple>(value)) {
+            for (const auto& element : tuple->content) {
+                worklist.push_back(&element);
+            }
+        } else if (auto array = IValUtils::GetIf<IArray>(value)) {
+            for (const auto& element : array->content) {
+                worklist.push_back(&element);
+            }
+        }
+    }
+}
+} // namespace
+
 void ConstEvalPass::ReplaceGlobalConstantInitializers(
     Package& package, BCHIRInterpreter& interpreter, BCHIRLinker& linker)
 {
     Utils::ProfileRecorder recorder("Constant Evaluation", "Replace Global Constants");
+    sharedConstObjects.clear();
+    std::unordered_set<const IVal*> visitedObjects;
+    for (auto global : package.GetGlobalVarsWithInit()) {
+        if (!global->IsCompileTimeValue()) {
+            continue;
+        }
+        auto varId = linker.GetGVARId(global->GetIdentifierWithoutPrefix());
+        if (varId != -1) {
+            CollectSharedConstObjects(
+                interpreter.PeekValueOfGlobal(static_cast<unsigned>(varId)), visitedObjects, sharedConstObjects);
+        }
+    }
     auto allFuncs = package.GetGlobalFunctions();
     auto it = allFuncs.begin();
     while (it != allFuncs.end()) {
@@ -594,7 +645,7 @@ std::optional<Cangjie::CHIR::BlockGroup*> ConstEvalPass::CreateNewInitializer(
             auto varId = linker.GetGVARId(global->GetIdentifierWithoutPrefix());
             CJC_ASSERT(varId != -1);
             auto& val = interpreter.PeekValueOfGlobal(static_cast<unsigned>(varId));
-            IVal2CHIR val2chir(builder, interpreter.GetBchir());
+            IVal2CHIR val2chir(builder, interpreter.GetBchir(), &sharedConstObjects);
             auto varRefType = global->GetType();
             CJC_ASSERT(varRefType->IsRef());
             auto varType = varRefType->GetTypeArgs()[0];

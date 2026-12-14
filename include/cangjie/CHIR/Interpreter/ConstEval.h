@@ -29,8 +29,9 @@ namespace Cangjie::CHIR::Interpreter {
 
 class IVal2CHIR {
 public:
-    IVal2CHIR(CHIRBuilder& chirBuilder, const Bchir& bchir)
-        : chirBuilder(chirBuilder), bchir(bchir)
+    IVal2CHIR(CHIRBuilder& chirBuilder, const Bchir& bchir,
+        const std::unordered_set<const IVal*>* sharedObjects = nullptr)
+        : sharedObjects(sharedObjects), chirBuilder(chirBuilder), bchir(bchir)
     {
     }
     IVal2CHIR(const IVal2CHIR&) = delete;
@@ -72,6 +73,8 @@ private:
     Value* ConvertArrayToChir(
         VArrayType& ty, const IArray& val, std::function<void(Expression*)>& insertExpr, Block& parent);
 
+    // A repeated interpreter object must retain reference identity when materialized into CHIR.
+    const std::unordered_set<const IVal*>* sharedObjects;
     CHIRBuilder& chirBuilder;
     const Bchir& bchir;
 };
@@ -103,6 +106,7 @@ private:
     void PrintDebugMessage(
         const DebugLocation& loc, const Function& oldInit, const std::optional<BlockGroup*>& newInit) const;
 
+    std::unordered_set<const IVal*> sharedConstObjects{};
     CompilerInstance& ci;
     CHIRBuilder& builder;
     SourceManager& sourceManager;
