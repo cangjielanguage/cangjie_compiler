@@ -1423,13 +1423,33 @@ template <OpCode op, typename T, typename S> bool BCHIRInterpreter::BinOpFloat()
     }
     auto a1 = interpStack.ArgsPop<T>();
     if constexpr (op == OpCode::BIN_ADD) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content + a2.content));
+        if constexpr (std::is_same_v<IFloat16, T>) {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
+                static_cast<double>(a1.content) + static_cast<double>(a2.content))));
+        } else {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content + a2.content));
+        }
     } else if constexpr (op == OpCode::BIN_SUB) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content - a2.content));
+        if constexpr (std::is_same_v<IFloat16, T>) {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
+                static_cast<double>(a1.content) - static_cast<double>(a2.content))));
+        } else {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content - a2.content));
+        }
     } else if constexpr (op == OpCode::BIN_MUL) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content * a2.content));
+        if constexpr (std::is_same_v<IFloat16, T>) {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
+                static_cast<double>(a1.content) * static_cast<double>(a2.content))));
+        } else {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content * a2.content));
+        }
     } else if constexpr (op == OpCode::BIN_DIV) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content / a2.content));
+        if constexpr (std::is_same_v<IFloat16, T>) {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
+                static_cast<double>(a1.content) / static_cast<double>(a2.content))));
+        } else {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content / a2.content));
+        }
     } else if constexpr (op == OpCode::BIN_EQUAL || op == OpCode::BIN_NOTEQ || op == OpCode::BIN_LT ||
         op == OpCode::BIN_GT || op == OpCode::BIN_LE || op == OpCode::BIN_GE) {
         return BinOpCompare<op, decltype(a1.content)>(a1.content, a2.content);
