@@ -382,8 +382,7 @@ Ptr<ClassDecl> TestManager::GenerateMockClassIfNeededAndGet(const CallExpr& call
     auto declToMock =
         RawStaticCast<ClassLikeDecl*>(Ty::GetDeclOfTy(DynamicCast<const ClassLikeTy*>(typeArgument.get())));
     if (MockSupportManager::DoesClassLikeSupportMocking(*declToMock)) {
-        auto [classDecl, generated] = mockManager->GenerateMockClassIfNeededAndGet(
-            *declToMock, pkg, MockManager::GetMockKind(callExpr));
+        auto [classDecl, generated] = mockManager->GenerateMockClassIfNeededAndGet(*declToMock, pkg);
         if (generated) {
             CJC_ASSERT(classDecl);
             if (auto ifaceDecl = DynamicCast<InterfaceDecl>(declToMock)) {
