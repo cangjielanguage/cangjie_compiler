@@ -246,6 +246,9 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND) # i.e. "--compile-backend" option
                 -DLLVM_USE_SANITIZER=${LLVM_SANITIZER}
                 -DCMAKE_SKIP_RPATH:BOOL=${CMAKE_SKIP_RPATH})
         endif()
+        if(NOT CANGJIE_ENABLE_WERROR)
+            set(LLVM_CMAKE_CXX_FLAGS "${LLVM_CMAKE_CXX_FLAGS} -Wno-c2y-extensions")
+        endif()
         list(APPEND LLVM_CMAKE_ARGS
             -DCMAKE_C_FLAGS=${LLVM_CMAKE_C_FLAGS}
             -DCMAKE_CXX_FLAGS=${LLVM_CMAKE_CXX_FLAGS})

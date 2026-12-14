@@ -154,6 +154,7 @@ def generate_cmake_defs(args):
     result = [
         "-DCMAKE_BUILD_TYPE=" + args.build_type.value,
         "-DCMAKE_ENABLE_ASSERT=" + bool_to_opt(args.enable_assert),
+        "-DCANGJIE_ENABLE_WERROR=" + bool_to_opt(args.werror),
         "-DCMAKE_INSTALL_PREFIX=" + install_prefix,
         "-DCMAKE_TOOLCHAIN_FILE=" + os.path.join(HOME_DIR, "cmake/" + toolchain_file),
         "-DCMAKE_PREFIX_PATH=" + (args.target_toolchain + "/../x86_64-w64-mingw32" if args.target_toolchain else ""),
@@ -533,6 +534,10 @@ def main():
     )
     parser_build.add_argument(
         "--no-tests", action="store_true", help="build without unittests"
+    )
+    parser_build.add_argument(
+        "-W", dest="werror", action="store_false",
+        help="build without -Werror -Wall, for compilers reporting more warnings than the pinned clang"
     )
     # cjnative BE supports stack grow feature and cjc enables stack grow feature by default. However, the feature is
     # supported at a cost of code-size and performance. In code-size and performance sensitive scenario, the feature
