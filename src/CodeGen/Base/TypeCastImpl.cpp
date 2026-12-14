@@ -571,14 +571,16 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
         if (srcCGType->GetSize()) {
             // 1. Allocate memory for boxing srcValue.
             auto typeInfoOfSrc = irBuilder.CreateTypeInfo(srcTy);
+            const bool boxInLocalRegion = targetTy.IsLocalRegion(chirBuilder);
             llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric(
-                {typeInfoOfSrc, irBuilder.GetLayoutSize_32(srcTy)}, targetTy.IsLocalRegion(chirBuilder));
+                {typeInfoOfSrc, irBuilder.GetLayoutSize_32(srcTy)}, boxInLocalRegion);
             // 2. store srcValue to temp
             auto payloadPtr = irBuilder.GetPayloadFromObject(temp);
             auto addr = irBuilder.CreateBitCast(payloadPtr, srcCGType->GetLLVMType()->getPointerTo(1));
             auto addrType = CGType::GetOrCreate(
                 cgMod, CGType::GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), srcTy), CGType::TypeExtraInfo(1U));
-            (void)irBuilder.CreateStore(cgSrcValue, CGValue(addr, addrType));
+            const auto payloadWriteKind = boxInLocalRegion ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
+            (void)irBuilder.CreateStore(cgSrcValue, CGValue(addr, addrType), nullptr, payloadWriteKind);
             return temp;
         }
         return srcValue;
@@ -625,8 +627,11 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
         IsDynamicStruct(targetTy)) { // struct<Int64> -> struct<T1>
         auto ti = irBuilder.CreateTypeInfo(srcTy);
         auto size = irBuilder.GetLayoutSize_32(srcTy);
-        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion(chirBuilder));
-        irBuilder.CallGCWriteGenericPayload({temp, srcValue, size});
+        const bool boxInLocalRegion = targetTy.IsLocalRegion(chirBuilder);
+        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, boxInLocalRegion);
+        const auto payloadWriteKind = boxInLocalRegion ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
+        irBuilder.CallGCWriteAgg(srcCGType->GetLayoutType(),
+            {temp, irBuilder.GetPayloadFromObject(temp), srcValue, size}, payloadWriteKind);
         return temp;
     } else if (IsDynamicStruct(srcTy) &&
         IsStaticStruct(targetTy)) { // struct<T1> -> struct<Int64>
@@ -640,13 +645,6 @@ llvm::Value* GenerateGenericTypeCast(IRBuilder2& irBuilder, const CGValue& cgSrc
             irBuilder.CreateMemCpy(tmp, align, dataPtr, align, irBuilder.GetLayoutSize_32(targetTy));
         }
         return tmp;
-    } else if (IsStaticStruct(srcTy) &&
-        IsDynamicStruct(targetTy)) { // struct<Int64> -> struct<T1>
-        auto ti = irBuilder.CreateTypeInfo(srcTy);
-        auto size = irBuilder.GetLayoutSize_32(srcTy);
-        llvm::Value* temp = irBuilder.CallIntrinsicAllocaGeneric({ti, size}, targetTy.IsLocalRegion(chirBuilder));
-        irBuilder.CallGCWriteGenericPayload({temp, srcValue, size});
-        return temp;
     } else if (IsDynamicClass(srcTy) && IsStaticClass(targetTy)) { // class<T1> -> class<Int64>: do nothing
         return srcValue;
     } else if (IsStaticClass(srcTy) && IsDynamicClass(targetTy)) { // class<Int64> -> class<T1>: do nothing

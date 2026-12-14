@@ -135,21 +135,29 @@ llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destT
         // Note: in this branch, we should realize the dest must begin with TypeInfo*.
         auto srcDerefType = DeRef(srcValue.GetCGType()->GetOriginal());
         // 1. Allocate a stack memory for storing srcValue.
+        const bool boxInLocalRegion = srcDerefType->IsLocalRegion(chirBuilder);
         auto temp = CallIntrinsicAllocaGeneric(
-            {CreateTypeInfo(*srcDerefType), GetLayoutSize_32(*srcDerefType)}, srcDerefType->IsLocalRegion(chirBuilder));
-        // 2. store srcValue to temp
+            {CreateTypeInfo(*srcDerefType), GetLayoutSize_32(*srcDerefType)}, boxInLocalRegion);
+        // 2. store srcValue to temp. A region-resident box holds the value's reference slots in
+        // the region, so they take the modal-aware barrier (mirrors HandleBoxExpr).
         auto payloadPtr = GetPayloadFromObject(temp);
         const CGType* srcDerefCGType = CGType::GetOrCreate(cgMod, srcDerefType);
+        const auto payloadWriteKind = boxInLocalRegion ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
         if (srcDerefType->IsStruct()) {
             // Note: in this branch, it means:
             // - we are assigning a "struct" that doesn't begin with TypeInfo* to an address
             //   that should begin with TypeInfo*.
             // - we are in the scope of a struct instance method(without "$withTI" postfix),
             //   the "struct" mentioned above is the `this` parameter of the method.
+            // The barrier choice below reads the ref slots off the LLVM type, which is only sound
+            // for a statically known layout: a struct whose layout follows run-time type info is
+            // passed as a boxed object pointer (address space 1) and never reaches the value check
+            // above, so only statically laid out structs can be here.
+            CJC_ASSERT(CGType::GetCGGenericKind(*srcDerefType) != CGType::CGGenericKind::DYNAMIC_GI);
             auto size = GetLayoutSize_64(*srcDerefType);
             if (IsTypeContainsRef(srcDerefCGType->GetLLVMType())) {
                 CallGCWriteAgg(
-                    srcDerefCGType->GetLayoutType(), {temp, payloadPtr, &srcRawVal, size});
+                    srcDerefCGType->GetLayoutType(), {temp, payloadPtr, &srcRawVal, size}, payloadWriteKind);
             } else {
                 CreateMemCpy(payloadPtr, llvm::MaybeAlign(), &srcRawVal, llvm::MaybeAlign(), size);
             }
@@ -158,7 +166,8 @@ llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destT
                 CGValue(CreateBitCast(payloadPtr, srcDerefCGType->GetLLVMType()->getPointerTo(1)),
                     CGType::GetOrCreate(cgMod,
                         CGType::GetRefTypeOf(cgMod.GetCGContext().GetCHIRBuilder(), *srcDerefType),
-                        CGType::TypeExtraInfo{1U})));
+                        CGType::TypeExtraInfo{1U})),
+                nullptr, payloadWriteKind);
         }
         return temp;
     }
