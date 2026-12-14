@@ -494,9 +494,23 @@ private:
             }
             return;
         }
-        if (IsInstanceOfValue<ValueStatePool, ActiveStatePool> && state->Find(src) == state->End()) {
-            // It is possible that state can not find src in active state mode.
-            // state is gone normally because oversize of state pool, skip propagation.
+        if (IsInstanceOfValue<ValueStatePool, ActiveStatePool> && programState.Find(src) == programState.End()) {
+            // An evicted source is unknown. Overwrite any previous destination fact,
+            // including when propagating into another state (e.g. global state).
+            auto it = state->Find(dest);
+            auto type = src->GetType() ? src->GetType() : dest->GetType();
+            if (!type && it == state->End()) {
+                // Synthetic field objects have no type. An absent destination
+                // is already unknown, and there is no reference kind to retain.
+                return;
+            }
+            auto isRef = type ? type->IsRef() : it->second.GetKind() == ValueDomain::ValueKind::REF;
+            auto unknown = isRef ? ValueDomain(Ref::GetTopRefInstance()) : ValueDomain(true);
+            if (it != state->End()) {
+                it->second = std::move(unknown);
+            } else {
+                state->emplace(dest, std::move(unknown));
+            }
             return;
         }
         if (auto it = state->Find(dest); it != state->End()) {
