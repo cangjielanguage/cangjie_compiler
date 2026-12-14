@@ -15,6 +15,7 @@
 #include "cangjie/CHIR/Utils/CHIRCasting.h"
 #include "cangjie/CHIR/Utils/Utils.h"
 #include <securec.h>
+#include <unordered_set>
 
 using namespace Cangjie::CHIR::Interpreter;
 
@@ -1171,6 +1172,32 @@ bool BCHIRInterpreter::IsInstanceOf(Bchir::ByteCodeContent sourceTypeId, Bchir::
     }
     // The bytecode class table contains the superclass chain. Concrete CHIR
     // types also retain implemented interfaces, including those from extends.
+    if (target->IsAutoEnvBase() && source->IsClass()) {
+        auto sourceEnv = StaticCast<ClassType*>(source);
+        std::unordered_set<const ClassType*> visited;
+        while (sourceEnv && !sourceEnv->IsAutoEnvBase()) {
+            if (!visited.insert(sourceEnv).second) {
+                return fallback;
+            }
+            sourceEnv = sourceEnv->GetSuperClassTy(typeBuilder);
+        }
+        if (!sourceEnv) {
+            return false;
+        }
+        auto [sourceParams, sourceRet] = GetFuncTypeWithoutThisPtrFromAutoEnvBaseType(*sourceEnv);
+        auto [targetParams, targetRet] =
+            GetFuncTypeWithoutThisPtrFromAutoEnvBaseType(*StaticCast<const ClassType*>(target));
+        if (sourceParams.size() != targetParams.size() ||
+            !sourceRet->IsEqualOrSubTypeOf(*targetRet, *typeBuilder)) {
+            return false;
+        }
+        for (size_t i = 0; i < sourceParams.size(); ++i) {
+            if (!targetParams[i]->IsEqualOrSubTypeOf(*sourceParams[i], *typeBuilder)) {
+                return false;
+            }
+        }
+        return true;
+    }
     if (!target->IsAutoEnvBase()) {
         return source->IsEqualOrSubTypeOf(*target, *typeBuilder);
     }

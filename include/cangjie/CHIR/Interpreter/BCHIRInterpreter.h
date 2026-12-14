@@ -80,7 +80,6 @@ public:
     const Bchir& GetBchir() const;
     void SetTypeBuilder(CHIRBuilder& builder) { typeBuilder = &builder; }
 
-
     /** @brief Moves a value to the arena, and returns the pointer */
     IPointer ToArena(IVal&& value);
 
