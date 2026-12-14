@@ -208,6 +208,28 @@ TEST_F(ConstRangeTest, SDiv_UDiv)
     EXPECT_EQ(num2.SDiv(den2).GetSingleElement(), SInt(IntWidth::I16, 0));
 }
 
+TEST_F(ConstRangeTest, SDivSat_PreservesSaturatedOverflow)
+{
+    for (auto width : {IntWidth::I8, IntWidth::I16, IntWidth::I32, IntWidth::I64}) {
+        SCOPED_TRACE(static_cast<unsigned>(width));
+        auto min = SInt::SMinValue(width);
+        auto max = SInt::SMaxValue(width);
+        auto negOne = SInt::AllOnes(width);
+        auto negTwo = negOne - 1;
+        ConstantRange divisors{negTwo, SInt::Zero(width)};
+        // Exercise both a singleton dividend and a range crossing the signed boundary.
+        for (const auto& dividend : {ConstantRange{min}, ConstantRange{max, min + 1}}) {
+            auto result = dividend.SDivSat(divisors);
+            EXPECT_TRUE(result.Contains(max));
+            EXPECT_TRUE(result.Contains(min.SDivSat(negTwo)));
+        }
+        EXPECT_EQ(ConstantRange{min}.SDivSat(ConstantRange{negOne}), ConstantRange{max});
+        EXPECT_EQ(ConstantRange{min}.SDivSat(ConstantRange{negTwo}), ConstantRange{min.SDivSat(negTwo)});
+        // Ordinary signed division still excludes the overflowing pair.
+        EXPECT_EQ(ConstantRange{min}.SDiv(divisors), ConstantRange{min.SDiv(negTwo)});
+    }
+}
+
 TEST_F(ConstRangeTest, URem_SRem)
 {
     ConstantRange num(SInt(IntWidth::I16, 10));
