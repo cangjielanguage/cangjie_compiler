@@ -291,6 +291,10 @@ public:
 
 private:
     template <typename DeclType> void CollectForStaticVar(const Decl& structDecl);
+    VisitAction CollectAssignment(const AssignExpr& ae, std::queue<Ptr<const Node>>& worklist);
+    void CollectLeftValueUsage(const AssignExpr& ae, std::queue<Ptr<const Node>>& worklist);
+    VisitAction CollectReference(const RefExpr& re, std::queue<Ptr<const Node>>& worklist);
+    VisitAction CollectMember(const MemberAccess& ma, std::queue<Ptr<const Node>>& worklist);
     void CollectForVar(const Decl& decl);
     void CollectVarUsageBFS(const Node& node);
     void CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<const Node>>& worklist);
@@ -467,6 +471,78 @@ void GlobalVarChecker::CollectVarUsageBFS(const Node& node)
     }
 }
 
+VisitAction GlobalVarChecker::CollectAssignment(const AssignExpr& ae,
+    std::queue<Ptr<const Node>>& worklist)
+{
+    if (ae.rightExpr && ae.rightExpr->astKind != ASTKind::LAMBDA_EXPR) {
+        worklist.push(ae.rightExpr.get());
+    }
+    // Left value of assignExpr may be property which should be collected.
+    if (auto target = ae.leftValue ? GetTargetIfShouldCollect(*ae.leftValue) : nullptr) {
+        worklist.push(target);
+    }
+    if (auto getter = ae.isCompound && ae.leftValue ? GetGetterIfShouldCollect(*ae.leftValue) : nullptr) {
+        worklist.push(getter);
+    }
+    CollectLeftValueUsage(ae, worklist);
+    return VisitAction::SKIP_CHILDREN;
+}
+
+void GlobalVarChecker::CollectLeftValueUsage(const AssignExpr& ae,
+    std::queue<Ptr<const Node>>& worklist)
+{
+    if (!ae.leftValue) {
+        return;
+    }
+    // A compound assignment reads its left value before writing it.
+    if (ae.isCompound) {
+        worklist.push(ae.leftValue.get());
+        return;
+    }
+    // A member left value reads the object it belongs to even for a simple assignment.
+    // Assigning to a variable as a whole is not a use of it.
+    if (auto ma = DynamicCast<const MemberAccess*>(ae.leftValue.get()); ma) {
+        if (ma->baseExpr) {
+            worklist.push(ma->baseExpr.get());
+        }
+        return;
+    }
+    // A subscript left value reads its base expression and its indices.
+    auto se = DynamicCast<const SubscriptExpr*>(ae.leftValue.get());
+    if (!se) {
+        return;
+    }
+    if (se->baseExpr) {
+        worklist.push(se->baseExpr.get());
+    }
+    for (auto& index : se->indexExprs) {
+        if (index) {
+            worklist.push(index.get());
+        }
+    }
+}
+
+VisitAction GlobalVarChecker::CollectReference(const RefExpr& re,
+    std::queue<Ptr<const Node>>& worklist)
+{
+    CollectInRefExpr(re);
+    // If referring a function or property, collect recursively.
+    if (auto target = GetTargetIfShouldCollect(re)) {
+        worklist.push(target);
+    }
+    return VisitAction::SKIP_CHILDREN;
+}
+
+VisitAction GlobalVarChecker::CollectMember(const MemberAccess& ma,
+    std::queue<Ptr<const Node>>& worklist)
+{
+    if (auto target = GetTargetIfShouldCollect(ma)) {
+        worklist.push(target);
+    }
+    CollectInMemberAccessExpr(ma);
+    return VisitAction::WALK_CHILDREN;
+}
+
 void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<const Node>>& worklist)
 {
     std::function<VisitAction(Ptr<const Node>)> visitor = [this, &worklist, &visitor](Ptr<const Node> n) {
@@ -513,43 +589,12 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
                 }
                 return VisitAction::SKIP_CHILDREN;
             }
-            case ASTKind::ASSIGN_EXPR: {
-                const auto& ae = StaticCast<const AssignExpr&>(*n);
-                if (ae.rightExpr && ae.rightExpr->astKind != ASTKind::LAMBDA_EXPR) {
-                    worklist.push(ae.rightExpr.get());
-                }
-                // Left value of assignExpr may be property which should be collected.
-                if (auto target = ae.leftValue ? GetTargetIfShouldCollect(*ae.leftValue) : nullptr) {
-                    worklist.push(target);
-                }
-                if (auto getter = ae.isCompound && ae.leftValue ? GetGetterIfShouldCollect(*ae.leftValue) : nullptr) {
-                    worklist.push(getter);
-                }
-                // Assigning to a member reads the object it belongs to, e.g. `g.x = 1` uses `g`.
-                // Only a variable that is assigned as a whole (`g = ...`) is not a use of it.
-                if (auto ma = ae.leftValue ? DynamicCast<const MemberAccess*>(ae.leftValue.get()) : nullptr;
-                    ma && ma->baseExpr) {
-                    worklist.push(ma->baseExpr.get());
-                }
-                return VisitAction::SKIP_CHILDREN;
-            }
-            case ASTKind::MEMBER_ACCESS: {
-                const auto& ma = StaticCast<const MemberAccess&>(*n);
-                if (auto target = GetTargetIfShouldCollect(ma)) {
-                    worklist.push(target);
-                }
-                CollectInMemberAccessExpr(ma);
-                return VisitAction::WALK_CHILDREN;
-            }
-            case ASTKind::REF_EXPR: {
-                const auto& re = StaticCast<const RefExpr&>(*n);
-                CollectInRefExpr(re);
-                // If referring a function or property, collect recursively.
-                if (auto target = GetTargetIfShouldCollect(re)) {
-                    worklist.push(target);
-                }
-                return VisitAction::SKIP_CHILDREN;
-            }
+            case ASTKind::ASSIGN_EXPR:
+                return CollectAssignment(StaticCast<const AssignExpr&>(*n), worklist);
+            case ASTKind::MEMBER_ACCESS:
+                return CollectMember(StaticCast<const MemberAccess&>(*n), worklist);
+            case ASTKind::REF_EXPR:
+                return CollectReference(StaticCast<const RefExpr&>(*n), worklist);
             default:
                 return VisitAction::WALK_CHILDREN;
         }
