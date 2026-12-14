@@ -44,6 +44,43 @@ inline void HandleShortcutBranch(IRBuilder2& irBuilder, llvm::Value* condition, 
     irBuilder.CreateRet(irBuilder.getInt1(false));
     irBuilder.SetInsertPoint(trueBB);
 }
+
+/**
+ * Runtime TypeInfo of a function type stores [return type, parameter types...], while CHIR stores
+ * [parameter types..., return type]. The last CHIR argument therefore maps to runtime slot 0.
+ */
+size_t GetRuntimeFuncTypeArgIndex(size_t chirArgIdx, size_t chirArgNum)
+{
+    CJC_ASSERT(chirArgIdx < chirArgNum);
+    return chirArgIdx + 1U == chirArgNum ? 0U : chirArgIdx + 1U;
+}
+
+/**
+ * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType`.
+ * `typeArgs` is the runtime TYPEINFO_TYPE_ARGS array of `parentType`.
+ *
+ * A closure class TypeInfo only records the function TypeInfo at typeArgs[0]
+ * (see CGCustomType::GenTypeArgsOfTypeInfo), so the CHIR arguments of a closure type
+ * are stored one level deeper, in the type args of that function TypeInfo.
+ */
+llvm::Value* LoadRuntimeTypeArgInfo(IRBuilder2& irBuilder, const CHIR::Type& parentType, llvm::Value* typeArgs,
+    size_t chirArgIdx, const std::string& prefix)
+{
+    auto derefType = DeRef(parentType);
+    auto argNum = derefType->GetTypeArgs().size();
+    CJC_ASSERT(chirArgIdx < argNum);
+    if (derefType->IsAutoEnvGenericBase()) {
+        auto funcTi = irBuilder.GetTypeInfoFromTiArray(typeArgs, 0U, prefix + "_fnTi");
+        auto funcTypeArgs = irBuilder.GetTypeArgsFromTypeInfo(funcTi);
+        return irBuilder.GetTypeInfoFromTiArray(
+            funcTypeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum), prefix + "_ti");
+    }
+    if (derefType->IsFunc()) {
+        return irBuilder.GetTypeInfoFromTiArray(
+            typeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum), prefix + "_ti");
+    }
+    return irBuilder.GetTypeInfoFromTiArray(typeArgs, chirArgIdx, prefix + "_ti");
+}
 } // namespace
 
 llvm::Constant* CGExtensionDef::GetTargetType(CGModule& cgModule, const CHIR::Type& type)
@@ -101,22 +138,20 @@ llvm::Value* CGExtensionDef::CreateTypeComparison(
         auto typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, static_cast<size_t>(TYPEINFO_TYPE_ARGS));
         llvm::Value* typeInfos = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8PtrTy(), typeInfosPtr);
         typeInfos = irBuilder.CreateBitCast(typeInfos, typeInfoType->getPointerTo()->getPointerTo());
-        return CreateCompareArgs(irBuilder, typeInfos, derefType->GetTypeArgs(), prefix);
+        return CreateCompareArgs(irBuilder, typeInfos, *derefType, derefType->GetTypeArgs(), prefix);
     }
 }
 
-llvm::Value* CGExtensionDef::CreateCompareArgs(
-    IRBuilder2& irBuilder, llvm::Value* typeInfos, const std::vector<CHIR::Type*>& typeArgs, const std::string& prefix)
+llvm::Value* CGExtensionDef::CreateCompareArgs(IRBuilder2& irBuilder, llvm::Value* typeInfos,
+    const CHIR::Type& typeWithArgs, const std::vector<CHIR::Type*>& typeArgs, const std::string& prefix)
 {
-    auto typeInfoPtrType = CGType::GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext());
     auto argSize = typeArgs.size();
     llvm::Value* retVal = nullptr;
     for (size_t i = 0; i < argSize; ++i) {
-        llvm::Value* tiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeInfos, i);
-        auto ti = irBuilder.LLVMIRBuilder2::CreateLoad(typeInfoPtrType, tiPtr, std::to_string(i) + "ti");
         auto chirType = typeArgs[i];
-        innerTypeMap.emplace(chirType, InnerTiInfo{ti, true});
         auto idxStr = prefix + "_" + std::to_string(i);
+        auto ti = LoadRuntimeTypeArgInfo(irBuilder, typeWithArgs, typeInfos, i, idxStr);
+        innerTypeMap.emplace(chirType, InnerTiInfo{ti, true});
         if (i == 0) {
             retVal = CreateTypeComparison(irBuilder, ti, *chirType, idxStr);
         } else {
@@ -168,22 +203,18 @@ llvm::Value* CGExtensionDef::GetTypeInfoWithPath(IRBuilder2& irBuilder, const CH
     llvm::Value* entryTypeArgs, std::queue<size_t>&& remainPath,
     std::unordered_map<const CHIR::Type*, InnerTiInfo>& innerTypeMap)
 {
-    auto typeInfoType = CGType::GetOrCreateTypeInfoType(irBuilder.GetLLVMContext());
-    auto typeInfoPtrType = typeInfoType->getPointerTo();
     auto curType = &type;
     auto typeArgs = entryTypeArgs;
     while (!remainPath.empty()) {
         auto idx = remainPath.front();
         remainPath.pop();
-        auto curTiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeArgs, idx);
-        auto curTi = irBuilder.LLVMIRBuilder2::CreateLoad(typeInfoPtrType, curTiPtr);
+        auto nextType = DeRef(*curType)->GetTypeArgs()[idx];
+        auto curTi = LoadRuntimeTypeArgInfo(irBuilder, *curType, typeArgs, idx, "path");
         // Also update 'innerTypeMap'.
-        curType = DeRef(*curType)->GetTypeArgs()[idx];
-        (void)innerTypeMap.emplace(curType, InnerTiInfo{curTi, true});
+        (void)innerTypeMap.emplace(nextType, InnerTiInfo{curTi, true});
+        curType = nextType;
         if (!remainPath.empty()) {
-            auto typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, curTi, static_cast<size_t>(TYPEINFO_TYPE_ARGS));
-            typeArgs = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8PtrTy(), typeInfosPtr);
-            typeArgs = irBuilder.CreateBitCast(typeArgs, typeInfoPtrType->getPointerTo());
+            typeArgs = irBuilder.GetTypeArgsFromTypeInfo(curTi);
         }
     }
     return innerTypeMap.at(curType).value;
@@ -201,7 +232,7 @@ llvm::Value* CGExtensionDef::GetTypeInfoOfGeneric(IRBuilder2& irBuilder, CHIR::G
     while (!remainPath.empty()) {
         auto idx = remainPath.front();
         remainPath.pop();
-        auto argType = currentType->GetTypeArgs()[idx];
+        auto argType = DeRef(*currentType)->GetTypeArgs()[idx];
         candidates.push(std::make_pair(argType, remainPath));
         currentType = DeRef(*argType);
     }
@@ -288,7 +319,9 @@ llvm::Constant* CGExtensionDef::GenerateWhereConditionFn()
     IRBuilder2 irBuilder(cgMod, entryBB);
     auto typeInfos = fn->getArg(1); // Parameter with index 1 is an array of typeinfo.
     innerTypeMap.emplace(targetType, InnerTiInfo{typeInfos, false});
-    llvm::Value* retVal = CreateCompareArgs(irBuilder, typeInfos, targetType->GetTypeArgs());
+    auto derefTargetType = DeRef(*targetType);
+    llvm::Value* retVal =
+        CreateCompareArgs(irBuilder, typeInfos, *derefTargetType, derefTargetType->GetTypeArgs());
     for (auto& [argTypeInfo, upperBound] : pendingUpperBoundChecks) {
         HandleShortcutBranch(irBuilder, retVal, "upper_bound");
         auto upperBoundTypeInfo = irBuilder.CreateTypeInfo(*upperBound, genericParamsMap, false);

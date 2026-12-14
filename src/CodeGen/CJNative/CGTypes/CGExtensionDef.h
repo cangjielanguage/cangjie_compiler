@@ -69,7 +69,7 @@ private:
     llvm::Constant* GenerateWhereConditionFn();
     llvm::Value* CreateTypeComparison(
         IRBuilder2& irBuilder, llvm::Value* typeInfo, const CHIR::Type& staticType, const std::string& prefix);
-    llvm::Value* CreateCompareArgs(IRBuilder2& irBuilder, llvm::Value* typeInfos,
+    llvm::Value* CreateCompareArgs(IRBuilder2& irBuilder, llvm::Value* typeInfos, const CHIR::Type& typeWithArgs,
         const std::vector<CHIR::Type*>& typeArgs, const std::string& prefix = "");
     llvm::Value* GetTypeInfoOfGeneric(IRBuilder2& irBuilder, CHIR::GenericType& gt);
     void CollectGenericParamIndicesMap();
