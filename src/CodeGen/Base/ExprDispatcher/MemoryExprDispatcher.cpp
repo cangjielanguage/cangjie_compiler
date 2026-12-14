@@ -266,30 +266,8 @@ void HandleStoreElementRef(IRBuilder2& irBuilder, const CHIR::StoreElementRef& s
     auto place = cgMod | lhs;
     auto srcCGType = CGType::GetOrCreate(cgMod, rhs->GetType());
     if (!srcCGType->GetSize() && IsThisArgOfStructMethod(*rhs)) {
-        llvm::Value* srcValue = value->GetRawValue();
-        auto curFunc = irBuilder.GetInsertFunction();
-        if (curFunc && curFunc->hasFnAttribute(THIS_PARAM_HAS_TI_ATTR)) {
-            srcValue = irBuilder.GetPayloadFromObject(srcValue);
-        }
-        auto typeInfoOfSrc = irBuilder.CreateTypeInfo(srcCGType->GetOriginal());
-        auto size = irBuilder.GetLayoutSize_32(srcCGType->GetOriginal());
-        // The box region follows the struct value's modal: a `S @local!` this must be
-        // boxed into the region, and its reference-bearing payload slots are then
-        // region->heap edges that need the modal-aware barrier.
-        bool boxInLocalRegion = srcCGType->GetOriginal().IsLocalRegion(chirBuilder);
-        auto payloadWriteKind = boxInLocalRegion ? ModalWriteKind::MAYBE_LOCAL : ModalWriteKind::NONE;
-        auto tmp = irBuilder.CallClassIntrinsicAlloc({typeInfoOfSrc, size}, boxInLocalRegion);
-        auto payloadPtr = irBuilder.GetPayloadFromObject(tmp);
-        // Note: in this branch, it means:
-        // - we are assigning a "struct" that doesn't begin with TypeInfo* to an address
-        //   that should begin with TypeInfo*.
-        // - we are in the scope of a struct instance method(without "$withTI" postfix),
-        //   the "struct" mentioned above is the `this` parameter of the method.
-        if (IsTypeContainsRef(srcCGType->GetLLVMType())) {
-            irBuilder.CallGCWriteAgg(srcCGType->GetLayoutType(), {tmp, payloadPtr, srcValue, size}, payloadWriteKind);
-        } else {
-            irBuilder.CreateMemCpy(payloadPtr, llvm::MaybeAlign(), srcValue, llvm::MaybeAlign(), size);
-        }
+        const auto& type = *DeRef(srcCGType->GetOriginal());
+        auto tmp = irBuilder.BoxUnsizedStructThis(type, value->GetRawValue(), type.IsLocalRegion(chirBuilder));
         auto destAddr = irBuilder.CreateGEP(*place, path);
         irBuilder.CreateStore(CGValue(tmp, destAddr.GetCGType()->GetPointerElementType()), destAddr, nullptr,
             ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), storeElementRef));

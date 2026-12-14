@@ -405,6 +405,7 @@ public:
     llvm::Value* ReleaseRawData(const CHIR::IntrinsicBase& intrinsic);
     ///*----------------- Class related --------------------//
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+    llvm::Value* BoxUnsizedStructThis(const CHIR::Type& type, llvm::Value* receiver, bool isLocal);
     llvm::Value* CallClassIntrinsicAlloc(const CHIR::Type& type, bool isLocal);
     llvm::Instruction* CallClassIntrinsicAlloc(const std::vector<llvm::Value*>& parameters, bool isLocal);
 #endif
