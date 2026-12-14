@@ -101,6 +101,9 @@ private:
     static OwnedPtr<AST::PrimitiveTypeExpr> InstantiatePrimitiveTypeExpr(const AST::PrimitiveTypeExpr& pte);
     static OwnedPtr<AST::TryExpr> InstantiateTryExpr(const AST::TryExpr& te, const VisitFunc& visitor);
     static OwnedPtr<AST::ThrowExpr> InstantiateThrowExpr(const AST::ThrowExpr& te, const VisitFunc& visitor);
+    static OwnedPtr<AST::PerformExpr> InstantiatePerformExpr(
+        const AST::PerformExpr& pe, const VisitFunc& visitor);
+    static OwnedPtr<AST::ResumeExpr> InstantiateResumeExpr(const AST::ResumeExpr& re, const VisitFunc& visitor);
     static OwnedPtr<AST::ReturnExpr> InstantiateReturnExpr(const AST::ReturnExpr& re, const VisitFunc& visitor);
     static OwnedPtr<AST::WhileExpr> InstantiateWhileExpr(const AST::WhileExpr& we, const VisitFunc& visitor);
     static OwnedPtr<AST::DoWhileExpr> InstantiateDoWhileExpr(const AST::DoWhileExpr& dwe, const VisitFunc& visitor);
