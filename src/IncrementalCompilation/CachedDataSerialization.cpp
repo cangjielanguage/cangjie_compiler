@@ -13,11 +13,11 @@
 
 #include "flatbuffers/CachedASTFormat_generated.h"
 
-#include "cangjie/AST/Walker.h"
+#include "cangjie/AST/ASTCasting.h"
 #include "cangjie/Basic/Version.h"
 #include "cangjie/Parse/ASTHasher.h"
+#include "cangjie/Sema/IncrementalUtils.h"
 #include "cangjie/Utils/CheckUtils.h"
-#include "cangjie/AST/ASTCasting.h"
 
 using namespace Cangjie;
 using namespace AST;
@@ -77,8 +77,12 @@ Offset<TopDecl> Write(FlatBufferBuilder& builder, const RawMangledName& mangle, 
         extendsOffset = builder.CreateVector(members);
     }
     auto cgMangle = builder.CreateSharedString(decl.cgMangle);
+    Offset<Vector<Offset<String>>> reExportNames{0};
+    if (!decl.reExportNames.empty()) {
+        reExportNames = builder.CreateVectorOfStrings(decl.reExportNames.begin(), decl.reExportNames.end());
+    }
     return CreateTopDecl(builder, man, decl.sigHash, decl.srcUse, decl.bodyHash, decl.astKind, decl.isGV,
-        decl.instVarHash, decl.virtHash, gvid, memberOffset, extendsOffset, cgMangle);
+        decl.instVarHash, decl.virtHash, gvid, memberOffset, extendsOffset, cgMangle, reExportNames);
 }
 
 Offset<Vector<Offset<TopDecl>>> WriteCachedAST(FlatBufferBuilder& builder, ASTCache&& ast,
@@ -199,6 +203,18 @@ namespace Cangjie {
 bool WriteCache(const Package& pkg, CompilationCache&& cachedInfo, std::vector<const AST::Decl*>&& order,
     const std::string& path)
 {
+    for (auto decl : order) {
+        auto extend = DynamicCast<ExtendDecl>(decl);
+        // Some rollback paths do not produce a source AST cache.
+        if (!extend || !extend->GetTy().IsCorrect() || cachedInfo.curPkgASTCache.empty()) {
+            continue;
+        }
+        auto& relations = cachedInfo.curPkgASTCache.at(extend->rawMangleName).extends;
+        relations = {Sema::GetTypeRawMangleName(extend->GetTy())};
+        for (const auto& parent : extend->inheritedTypes) {
+            relations.push_back(Sema::GetTypeRawMangleName(parent->GetTy()));
+        }
+    }
     HashedASTWriter writer;
     writer.SetImportSpecs(pkg);
     writer.SetLambdaCounter(cachedInfo.lambdaCounter);
@@ -478,6 +494,11 @@ TopLevelDeclCache HashedASTLoader::Load(const TopDecl& decl, bool srcPkg)
     if (decl.extends()) {
         for (const auto& e : *decl.extends()) {
             res.extends.emplace_back(e->str());
+        }
+    }
+    if (decl.reExportNames()) {
+        for (const auto& name : *decl.reExportNames()) {
+            res.reExportNames.emplace(name->str());
         }
     }
     res.cgMangle = decl.cgMangle()->str();

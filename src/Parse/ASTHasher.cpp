@@ -175,6 +175,11 @@ struct ASTHasherImpl {
         SUPERHash<whatTypeToHash>(sp.begin, sp.end, static_cast<int64_t>(sp.strKind), sp.value);
     }
 
+    template <int whatTypeToHash = 0> void CombineHash(const Handler& handler)
+    {
+        SUPERHash<whatTypeToHash>(handler.pos, handler.commandPattern, handler.block);
+    }
+
     template <int whatTypeToHash = 0> void CombineHash(const Position& pos)
     {
         if constexpr (whatTypeToHash == NON_POSITION) {
@@ -413,7 +418,7 @@ struct ASTHasherImpl {
     template <int whatTypeToHash> void HashFuncDecl(const FuncDecl& fd)
     {
         HashDecl<whatTypeToHash>(fd);
-        SUPERHash<whatTypeToHash>(fd.funcBody, static_cast<int64_t>(fd.op));
+        SUPERHash<whatTypeToHash>(fd.funcBody, static_cast<int64_t>(fd.op), fd.modal);
     }
 
     template <int whatTypeToHash> void HashVarWithPatternDecl(const VarWithPatternDecl& vwp)
@@ -525,7 +530,12 @@ struct ASTHasherImpl {
     template <int whatTypeToHash> void HashQuoteExpr(const QuoteExpr& qe)
     {
         HashExpr<whatTypeToHash>(qe);
-        SUPERHash<whatTypeToHash>(qe.quotePos);
+        SUPERHash<whatTypeToHash>(qe.quotePos, qe.leftParenPos, qe.exprs, qe.rightParenPos);
+    }
+    template <int whatTypeToHash> void HashTokenPart(const TokenPart& part)
+    {
+        HashExpr<whatTypeToHash>(part);
+        SUPERHash<whatTypeToHash>(part.tokens);
     }
     template <int whatTypeToHash> void HashRangeExpr(const RangeExpr& re)
     {
@@ -571,7 +581,8 @@ struct ASTHasherImpl {
     template <int whatTypeToHash> void HashResumeExpr(const ResumeExpr& re)
     {
         HashExpr<whatTypeToHash>(re);
-        SUPERHash<whatTypeToHash>(re.resumePos);
+        SUPERHash<whatTypeToHash>(re.resumePos, re.withPos, re.withExpr != nullptr, re.withExpr,
+            re.throwingPos, re.throwingExpr != nullptr, re.throwingExpr);
     }
     template <int whatTypeToHash> void HashTrailingClosureExpr(const TrailingClosureExpr& tce)
     {
@@ -582,7 +593,7 @@ struct ASTHasherImpl {
     {
         HashExpr<whatTypeToHash>(te);
         SUPERHash<whatTypeToHash>(te.lParen, te.resourceSpec, te.tryBlock, te.catchPosVector, te.catchBlocks,
-            te.catchPatterns, te.finallyPos, te.finallyBlock, te.isDesugaredFromTryWithResources);
+            te.catchPatterns, te.finallyPos, te.finallyBlock, te.isDesugaredFromTryWithResources, te.handlers);
     }
     template <int whatTypeToHash> void HashTupleLit(const TupleLit& te)
     {
@@ -637,6 +648,12 @@ struct ASTHasherImpl {
     {
         HashPattern<whatTypeToHash>(etp);
         SUPERHash<whatTypeToHash>(etp.pattern, etp.patternPos, etp.colonPos, etp.types, etp.bitOrPosVector);
+    }
+    template <int whatTypeToHash> void HashCommandTypePattern(const CommandTypePattern& pattern)
+    {
+        HashPattern<whatTypeToHash>(pattern);
+        SUPERHash<whatTypeToHash>(pattern.pattern, pattern.patternPos, pattern.colonPos, pattern.types,
+            pattern.bitOrPosVector);
     }
     template <int whatTypeToHash> void HashTuplePattern(const TuplePattern& tp)
     {
@@ -1133,11 +1150,22 @@ struct ASTHasherImpl {
         std::vector<std::reference_wrapper<Annotation>> cons;
         cons.reserve(annos.size());
         for (auto& anno : annos) {
-            if (anno->kind == AnnotationKind::ANNOTATION) {
+            if (Utils::In(anno->kind, {AnnotationKind::ANNOTATION, AnnotationKind::DEPRECATED, AnnotationKind::C})) {
                 cons.push_back(std::ref(*anno));
             }
         }
         HashAnnotationsNoOrder(cons);
+    }
+
+    void HashFuncSignatureTypes(const FuncBody& body)
+    {
+        for (const auto& params : body.paramLists) {
+            SUPERHash<NON_POSITION>(params->thisParam);
+            for (const auto& param : params->params) {
+                SUPERHash<NON_POSITION>(param->type);
+            }
+        }
+        SUPERHash<NON_POSITION>(body.retType);
     }
 
     void HashMemberSignature(const Decl& decl)
@@ -1241,7 +1269,7 @@ static std::vector<Ptr<Type>> SortParentTypes(const InheritableDecl& decl)
     return parents;
 }
 
-ASTHasher::hash_type ASTHasher::SigHash(const Decl& decl)
+static ASTHasher::hash_type HashSignature(const Decl& decl, bool useSemanticTypes)
 {
     ASTHasherImpl a{};
     a.HashSpecificModifiers(decl, {TokenKind::PUBLIC, TokenKind::PROTECTED, TokenKind::PRIVATE, TokenKind::INTERNAL});
@@ -1264,6 +1292,17 @@ ASTHasher::hash_type ASTHasher::SigHash(const Decl& decl)
     if (auto typeAlias = DynamicCast<TypeAliasDecl*>(&decl)) {
         a.HashTypeAlias(*typeAlias);
     }
+    if (auto func = DynamicCast<FuncDecl>(&decl); func && func->funcBody) {
+        if (useSemanticTypes) {
+            a.CombineHash<NON_POSITION>(func->GetTy().String());
+            for (const auto& params : func->funcBody->paramLists) {
+                auto mode = params->thisParam ? ToLocalModal(params->thisParam->modal.Local()) : Mode::NOT;
+                a.CombineHash<NON_POSITION>(static_cast<uint8_t>(mode));
+            }
+        } else {
+            a.HashFuncSignatureTypes(*func->funcBody);
+        }
+    }
     if (auto type = DynamicCast<InheritableDecl*>(&decl); type && type->astKind != ASTKind::EXTEND_DECL) {
         for (auto& parent : SortParentTypes(*type)) {
             (void)a.Hash<NON_POSITION>(parent);
@@ -1272,12 +1311,23 @@ ASTHasher::hash_type ASTHasher::SigHash(const Decl& decl)
     return a.value;
 }
 
+ASTHasher::hash_type ASTHasher::SigHash(const Decl& decl)
+{
+    return HashSignature(decl, false);
+}
+
+ASTHasher::hash_type ASTHasher::ImportedDeclSigHash(const Decl& decl)
+{
+    // Imported function signatures depend on resolved types, not explicit versus inferred type syntax.
+    return Is<FuncDecl>(decl) ? HashSignature(decl, true) : decl.hash.sig;
+}
+
 ASTHasher::hash_type ASTHasher::SrcUseHash(const AST::Decl& decl)
 {
     ASTHasherImpl a{};
     a.HashSpecificModifiers(decl,
         {TokenKind::OPEN, TokenKind::ABSTRACT, TokenKind::SEALED, TokenKind::MUT, TokenKind::STATIC, TokenKind::CONST,
-            TokenKind::FOREIGN, TokenKind::DEMODE});
+            TokenKind::FOREIGN, TokenKind::DEMODE, TokenKind::UNSAFE});
     a.SrcUseHashAnnotations(decl.annotations);
     // FuncParam is for member param in primary ctor.
     if (decl.astKind == ASTKind::VAR_DECL || decl.astKind == ASTKind::FUNC_PARAM) {

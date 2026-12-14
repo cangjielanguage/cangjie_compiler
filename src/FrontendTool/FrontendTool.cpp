@@ -235,6 +235,7 @@ bool Cangjie::ExecuteFrontendByDriver(DefaultCompilerInstance& instance, const D
         driver.driverOptions->symbolsNeedLocalized = instance.invocation.globalOptions.symbolsNeedLocalized;
         {
             Cangjie::ICE::TriggerPointSetter iceSetter(Cangjie::ICE::TriggerPointSetter::writeCahedTP);
+            instance.cachedInfo.compileArgs = driver.driverOptions->ToSerialized();
             instance.UpdateAndWriteCachedInfoToDisk();
         }
         return true;
@@ -252,6 +253,8 @@ bool Cangjie::NeedCreateIncrementalCompilerInstance(const GlobalOptions& opts)
             logger.LogLn("enable mock, roll back to full compilation");
         } else if (opts.enableCoverage) {
             logger.LogLn("enable coverage, roll back to full compilation");
+        } else if (opts.IsObfuscationEnabled()) {
+            logger.LogLn("enable obfuscation, roll back to full compilation");
         } else if (opts.outputMode == GlobalOptions::OutputMode::CHIR) {
             logger.LogLn("enable compile common part mode, roll back to full compilation");
         } else if (!opts.commonPartCjos.empty()) {
@@ -259,5 +262,6 @@ bool Cangjie::NeedCreateIncrementalCompilerInstance(const GlobalOptions& opts)
         }
     }
     return opts.enIncrementalCompilation && opts.mock != MockMode::ON && !opts.enableCoverage &&
+        !opts.IsObfuscationEnabled() &&
         !(opts.outputMode == GlobalOptions::OutputMode::CHIR) && opts.commonPartCjos.size() <= 0;
 }

@@ -59,6 +59,11 @@ private:
             CollectNameUsage(*vd);
         } else if (auto md = DynamicCast<const MainDecl*>(&decl); md && md->desugarDecl) {
             CollectForDecl(*md->desugarDecl);
+        } else if (auto macroDecl = DynamicCast<MacroDecl>(&decl); macroDecl && macroDecl->desugarDecl) {
+            CollectForDecl(*macroDecl->desugarDecl);
+        } else if (auto varWithPattern = DynamicCast<VarWithPatternDecl>(&decl)) {
+            CollectAPIUsage(*varWithPattern);
+            CollectNameUsage(*varWithPattern);
         } else if (auto fd = DynamicCast<const FuncDecl*>(&decl)) {
             CollectAPIUsage(*fd);
             CollectNameUsage(*fd);
@@ -199,6 +204,13 @@ private:
         }
     }
 
+    void CollectAPIUsage(const VarWithPatternDecl& vd)
+    {
+        if (vd.type) {
+            CollectAPIUsage(*vd.type, info.usages[&vd].apiUsages);
+        }
+    }
+
     void CollectAPIUsage(Type& type, UseInfo& usage) const
     {
         Walker(&type, [this, &usage](auto node) {
@@ -305,6 +317,15 @@ private:
         if (vd.initializer) {
             // NOTE: To collect boxing relation correctly, we need pass varDecl itself.
             CollectNameUsage(const_cast<VarDecl&>(vd), usage);
+        }
+        CollectAnnotationUsage(vd, usage);
+    }
+
+    void CollectNameUsage(const VarWithPatternDecl& vd)
+    {
+        auto& usage = info.usages[&vd];
+        if (vd.initializer) {
+            CollectNameUsage(*vd.initializer, usage);
         }
         CollectAnnotationUsage(vd, usage);
     }

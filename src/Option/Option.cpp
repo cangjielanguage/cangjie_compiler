@@ -1764,13 +1764,14 @@ std::vector<std::string> GlobalOptions::ToSerialized() const
     result.emplace_back(BoolToSerializedString(experimentalMode));
     result.emplace_back(BoolToSerializedString(enableLocalMode));
     result.emplace_back(OverflowStrategyToSerializedString());
-    (void)result.emplace_back(BoolToSerializedString(interpreter));
-    (void)result.emplace_back(VectorStrToSerializedString(interpreterSearchPaths, ":"));
-    (void)result.emplace_back(VectorStrToSerializedString(interpLoadLib, ":"));
-    (void)result.emplace_back(VectorStrToSerializedString(interpreterArgs, "\\"));
-    (void)result.emplace_back(BoolToSerializedString(interpreterPrintResult));
-    (void)result.emplace_back(BoolToSerializedString(interpMainNoLinkage));
-    (void)result.emplace_back(BoolToSerializedString(disableCodeGen));
-    (void)result.emplace_back(BoolToSerializedString(disableDeserializer));
+    result.emplace_back(BoolToSerializedString(interpreter));
+    result.emplace_back(VectorStrToSerializedString(interpreterSearchPaths, ":"));
+    result.emplace_back(VectorStrToSerializedString(interpLoadLib, ":"));
+    result.emplace_back(VectorStrToSerializedString(interpreterArgs, "\\"));
+    result.emplace_back(BoolToSerializedString(interpreterPrintResult));
+    result.emplace_back(BoolToSerializedString(interpMainNoLinkage));
+    result.emplace_back(BoolToSerializedString(disableCodeGen));
+    result.emplace_back(BoolToSerializedString(disableDeserializer));
+    result.emplace_back(BoolToSerializedString(disableReflection));
     return result;
 }

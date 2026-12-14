@@ -6,6 +6,7 @@
 
 #include "PollutionAnalyzer.h"
 #include "PollutionMapGen.h"
+#include "cangjie/AST/Utils.h"
 #include "cangjie/IncrementalCompilation/Utils.h"
 #include "cangjie/Mangle/ASTMangler.h"
 #include "cangjie/Mangle/BaseMangler.h"
@@ -25,6 +26,17 @@ void TypeMap::CollectImportedDeclExtraRelation(const AST::Decl& decl)
         return;
     }
     auto& type{StaticCast<InheritableDecl>(decl)};
+    // Imported primary constructor member parameters have been desugared into ordinary fields.
+    for (auto member : type.GetMemberDeclPtrs()) {
+        auto field = DynamicCast<VarDecl>(member);
+        if (!field || field->TestAttr(Attribute::STATIC)) {
+            continue;
+        }
+        auto valueType = Ty::GetDeclOfTy(field->GetTy());
+        if (Is<StructDecl>(valueType) || Is<EnumDecl>(valueType)) {
+            valueTypeMembers[valueType].insert(field);
+        }
+    }
     for (auto& parentType: type.inheritedTypes) {
         auto parentDecl = Ty::GetDeclOfTy(parentType->GetTy());
         CJC_NULLPTR_CHECK(parentDecl); // all builtin types are struct or enum and cannot have child types
@@ -75,6 +87,9 @@ PollutionResult PollutionAnalyzer::Get(PollutionAnalyseArgs&& args)
     typeMap.Merge(std::move(args.importedRelations));
     PollutionAnalyzer analyzer{
         std::move(pollutedMap), std::move(typeMap), args.mangled2Decl, args.chirOptInfo, std::move(args.extends)};
+    for (const auto& candidate : analyzer.t.changedReExportCandidates) {
+        analyzer.PollutePreciseUsages(candidate);
+    }
     for (auto decl : std::as_const(args.rawModified.added)) {
         CJC_NULLPTR_CHECK(decl);
         analyzer.PollutionForAddedDecl(*decl);
@@ -184,10 +199,6 @@ void PollutionAnalyzer::PollutionForAddedDecl(const Decl& decl)
 void PollutionAnalyzer::PollutionForSealedHierarchyChange(const Decl& decl)
 {
     const auto& inheritableDecl = StaticCast<const InheritableDecl&>(decl);
-    if (inheritableDecl.GetGeneric() != nullptr) {
-        return;
-    }
-
     bool hasEligibleParent = std::any_of(t.children.cbegin(), t.children.cend(),
         [&inheritableDecl](const auto& parentAndChildren) {
             const auto& [parent, children] = parentAndChildren;
@@ -200,8 +211,25 @@ void PollutionAnalyzer::PollutionForSealedHierarchyChange(const Decl& decl)
         });
     // Changing a sealed root or one of its direct eligible subtypes can alter match exhaustiveness and requires full
     // semantic analysis because the cached pollution graph cannot describe that global change.
-    if (inheritableDecl.TestAttr(Attribute::SEALED) || hasEligibleParent) {
+    if (hasEligibleParent ||
+        (inheritableDecl.TestAttr(Attribute::SEALED) && inheritableDecl.GetGeneric() == nullptr)) {
         sealedHierarchyChanges.push_back(&inheritableDecl);
+    }
+}
+
+// New parent edges are absent from the cached hierarchy. Recheck sealed matches before resolving those parents.
+void PollutionAnalyzer::PollutionForPotentialSealedSubtype(const InheritableDecl& decl)
+{
+    if (decl.inheritedTypes.empty()) {
+        return;
+    }
+    for (const auto& [_, candidate] : mangled2Decl) {
+        auto type = DynamicCast<InheritableDecl>(candidate);
+        if (type && !type->TestAttr(Attribute::IMPORTED) && type->TestAttr(Attribute::SEALED) &&
+            type->GetGeneric() == nullptr) {
+            sealedHierarchyChanges.push_back(&decl);
+            return;
+        }
     }
 }
 
@@ -224,6 +252,7 @@ void PollutionAnalyzer::PollutionForAddedTypeDecl(const Decl& decl)
         }
     } else {
         PollutionForSealedHierarchyChange(decl);
+        PollutionForPotentialSealedSubtype(StaticCast<InheritableDecl>(decl));
         AddToPollutedDecls(decl);
         const auto &allMembers = GetAllMembers(decl);
         for (const auto member : std::as_const(allMembers)) {
@@ -318,6 +347,9 @@ void PollutionAnalyzer::AdditionPollutionForBodyChangedExtendDecl(const ExtendDe
 void PollutionAnalyzer::AdditionPollutionAPIOfExtendedDecl(const AST::ExtendDecl& decl)
 {
     if (auto extendedTypeRawMangleName = GetExtendedTypeRawMangleName(decl)) {
+        if (!decl.inheritedTypes.empty()) {
+            PollutedToBoxUses(*extendedTypeRawMangleName);
+        }
         // Serveral cases here:
         // 1) the extended type is a user-defined type which have proper raw mangle name, then
         //    we can find the type decl in the `mangled2Decl` map and pollute it
@@ -352,10 +384,32 @@ void PollutionAnalyzer::AdditionPollutionForAddedExtendDecl(const ExtendDecl& de
     if (decl.inheritedTypes.empty() && decl.GetMemberDeclPtrs().empty()) {
         return;
     }
+    for (const auto& parent : decl.inheritedTypes) {
+        if (auto name = GetExtendedTypeRawMangleNameImpl(*parent)) {
+            PollutePreciseUsages(*name);
+        }
+    }
     AdditionPollutionAPIOfExtendedDecl(decl);
     // Specially, for direct extends, since we merge them into one when calculating the raw mangle name and
     // hash, so we have to manually pollute all other same direct extends
     AdditionPollutionForBodyChangedExtendDecl(decl);
+}
+
+// Interface tests and generic bounds depend on the implementations of the extended type.
+void PollutionAnalyzer::PolluteExtendedInterfaces(const RawMangledName& extend, const RawMangledName& target)
+{
+    if (auto it = t.extendInterfaces.find(extend); it != t.extendInterfaces.end()) {
+        for (const auto& interface : it->second) {
+            PollutePreciseUsages(interface);
+        }
+        return;
+    }
+    // Older source caches only retained the aggregate type relation.
+    for (const auto& [interface, types] : t.interfaceExtendTypes) {
+        if (types.count(target) != 0) {
+            PollutePreciseUsages(interface);
+        }
+    }
 }
 
 static size_t TruncatePrecedingNumber(const std::string& mangle, size_t begin, size_t end)
@@ -417,8 +471,19 @@ void PollutionAnalyzer::PollutionForDeletedDecl(const RawMangledName& mangle)
 
     // For deleted extend decl, we also need to pollute the extended type decl
     if (auto extendedTypeName = t.FindExtendedTypeByExtendDeclMangleName(mangle)) {
+        auto parents = t.extendInterfaces.find(mangle);
+        if (parents == t.extendInterfaces.end() || !parents->second.empty()) {
+            PollutedToBoxUses(*extendedTypeName);
+            PolluteExtendedInterfaces(mangle, *extendedTypeName);
+        }
         if (auto extendedType = mangled2Decl.find(*extendedTypeName); extendedType != mangled2Decl.cend()) {
-            PolluteAPIOfDecl(*extendedType->second);
+            if (extendedType->second->TestAttr(Attribute::IMPORTED)) {
+                AddToPollutedDecls(*extendedType->second);
+                PolluteBoxUsesFromDecl(*extendedType->second);
+                PollutedInstantiationChangeFromDecl(*extendedType->second);
+            } else {
+                PolluteAPIOfDecl(*extendedType->second);
+            }
         } else {
             for (auto extend : t.GetAllExtendsOfType(*extendedTypeName)) {
                 if (auto it = mangled2Decl.find(extend); it != mangled2Decl.cend()) {
@@ -752,13 +817,12 @@ void PollutionAnalyzer::PollutionForChangedTypeDecl(const InheritableDecl& decl,
         decl.astKind == ASTKind::CLASS_DECL || decl.astKind == ASTKind::INTERFACE_DECL ||
         decl.astKind == ASTKind::EXTEND_DECL);
 
-    // Only a sealed root or one of its direct children can change the closed hierarchy used by match analysis.
-    // Other src-use changes, such as `abstract class` to `class` or an unrelated interface becoming open, retain
-    // the normal precise incremental path.
-    // Generic declarations are excluded from closed sealed-hierarchy analysis;
-    // changing their modifiers therefore does not require a global rollback.
-    if (c.srcUse && !decl.TestAttr(Attribute::IMPORTED)) {
+    // A signature change can change the parent list, including adding edges absent from the cache.
+    if ((c.srcUse || c.sig) && !decl.TestAttr(Attribute::IMPORTED)) {
         PollutionForSealedHierarchyChange(decl);
+        if (c.sig) {
+            PollutionForPotentialSealedSubtype(decl);
+        }
     }
 
     // For imported non-public type decl, we just add it into the recompilation list so the
@@ -863,6 +927,21 @@ void PollutionAnalyzer::PollutionForLayoutChangedDecl(const InheritableDecl& dec
     }
     typeChanges[&decl].instVar = true;
 
+    // A primary constructor member is also a field, but changes to its default value do not change layout.
+    for (auto user : p.directUses[ChangePollutedMap::Idx::API][decl.rawMangleName]) {
+        if (IsMemberParam(*user)) {
+            if (auto owner = DynamicCast<InheritableDecl>(user->outerDecl)) {
+                AddToPollutedDecls(*owner);
+                PollutionForLayoutChangedDecl(*owner);
+            }
+        }
+    }
+    if (auto it = t.valueTypeMembers.find(&decl); it != t.valueTypeMembers.end()) {
+        for (auto member : it->second) {
+            PolluteAPIOfDecl(*member);
+        }
+    }
+
     switch (decl.astKind) {
         case ASTKind::ENUM_DECL:
             for (auto& member : static_cast<const EnumDecl&>(decl).constructors) {
@@ -878,11 +957,15 @@ void PollutionAnalyzer::PollutionForLayoutChangedDecl(const InheritableDecl& dec
             PolluteAPIOfDecl(decl);
             [[fallthrough]];
         case ASTKind::CLASS_DECL: {
-            // populate to instance variables only.
-            // need not populate to subtype or instance variables of this type of other declarations,
-            // because the target of incremental compilation is LLVM IR. In generated LLVM IR, memory
-            // alignment of nested super class or instance member is represented as one single block, so the
-            // change inside the single injected block does not affect the outer memory alignment.
+            // A base layout change also shifts the fields of all derived classes.
+            if (auto it = t.children.find(&decl); it != t.children.cend()) {
+                for (auto child : it->second) {
+                    if (auto childClass = DynamicCast<ClassDecl>(child)) {
+                        AddToPollutedDecls(*childClass);
+                        PollutionForLayoutChangedDecl(*childClass);
+                    }
+                }
+            }
             for (auto member : decl.GetMemberDeclPtrs()) {
                 if (member->astKind == ASTKind::VAR_DECL && !member->TestAttr(AST::Attribute::STATIC)) {
                     PolluteAPIOfDecl(*member);
@@ -929,6 +1012,10 @@ void PollutionAnalyzer::PolluteBodyOfDecl(const Decl& decl)
     AddToPollutedDecls(decl);
     if (IsUntyped(decl)) {
         PolluteAPIOfDecl(decl);
+    }
+    if (decl.IsConst()) {
+        // The value of a const decl may be folded into bodies of its users, these bodies shall be rechecked as well.
+        PollutionForSrcUseChangedDecl(decl);
     }
     PollutedInstantiationChangeFromDecl(decl);
     PolluteCHIROptAffectDecl(decl);
@@ -1041,6 +1128,16 @@ void PollutionAnalyzer::PolluteAPIOfDecl(const Decl& decl)
 
     if (decl.outerDecl && decl.outerDecl->astKind == ASTKind::EXTEND_DECL) {
         AdditionPollutionAPIOfExtendDecl(StaticCast<ExtendDecl&>(*decl.outerDecl));
+    }
+
+    if (decl.astKind == ASTKind::VAR_WITH_PATTERN_DECL) {
+        // Users refer to the variables declared by the pattern rather than the declaration itself.
+        const auto& varWithPattern = StaticCast<VarWithPatternDecl>(decl);
+        for (auto pattern : FlattenVarWithPatternDecl(varWithPattern)) {
+            if (pattern->astKind == ASTKind::VAR_PATTERN) {
+                PolluteAPIOfDecl(*StaticCast<VarPattern>(pattern)->varDecl);
+            }
+        }
     }
 
     switch (decl.astKind) {

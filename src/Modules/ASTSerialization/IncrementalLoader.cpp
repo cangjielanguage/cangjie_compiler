@@ -16,6 +16,7 @@
 #include "flatbuffers/CjoFormat_generated.h"
 
 #include "cangjie/AST/Utils.h"
+#include "cangjie/AST/Walker.h"
 #include "cangjie/Basic/Version.h"
 #include "cangjie/Utils/CheckUtils.h"
 #include "cangjie/AST/ASTCasting.h"
@@ -36,6 +37,29 @@ inline bool IsChangedDeclMayOmitType(const Decl& decl)
 inline bool DoNotLoadCache(const Decl& decl)
 {
     return Utils::In(decl.astKind, {ASTKind::PRIMARY_CTOR_DECL, ASTKind::TYPE_ALIAS_DECL, ASTKind::FUNC_PARAM});
+}
+
+/**
+ * Local const vars and funcs are lifted to globals by AST2CHIR, which needs their typed bodies.
+ * As bodies of unchanged functions are dropped before CHIR generation, the owner has to be recompiled.
+ */
+bool HasLocalConstDecl(const Decl& decl)
+{
+    auto func = DynamicCast<FuncDecl>(&decl);
+    if (func == nullptr || func->funcBody == nullptr || func->funcBody->body == nullptr ||
+        func->TestAttr(Attribute::GENERIC) || func->outerDecl != nullptr) {
+        return false;
+    }
+    bool hasLocalConst = false;
+    ConstWalker walker{func->funcBody->body.get(), [&hasLocalConst](Ptr<const Node> node) -> VisitAction {
+        if ((Is<VarDecl>(*node) || Is<FuncDecl>(*node)) && StaticCast<Decl>(node)->IsConst()) {
+            hasLocalConst = true;
+            return VisitAction::STOP_NOW;
+        }
+        return VisitAction::WALK_CHILDREN;
+    }};
+    walker.Walk();
+    return hasLocalConst;
 }
 } // namespace
 
@@ -334,7 +358,7 @@ std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPacka
                 : decl->info_as_ParamInfo()          ? decl->info_as_ParamInfo()->defaultVal()
                                                      : INVALID_FORMAT_INDEX;
             if (index != INVALID_FORMAT_INDEX || (info && info->isInline() && cjoManager.GetCanInline()) ||
-                HasInlineDefaultParamFunc(*decl)) {
+                HasInlineDefaultParamFunc(*decl) || HasLocalConstDecl(*found->second)) {
                 found->second->toBeCompiled = true;
             }
         }

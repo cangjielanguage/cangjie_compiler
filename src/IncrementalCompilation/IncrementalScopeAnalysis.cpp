@@ -6,13 +6,15 @@
 
 #include "cangjie/IncrementalCompilation/IncrementalScopeAnalysis.h"
 
+#include <functional>
+
 #include "cangjie/AST/Node.h"
-#include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
-#include "cangjie/IncrementalCompilation/ASTCacheCalculator.h"
 #include "CompilationCacheSerialization.h"
 #include "cangjie/IncrementalCompilation/IncrementalCompilationLogger.h"
 #include "cangjie/IncrementalCompilation/Utils.h"
+#include "cangjie/Mangle/ASTMangler.h"
+#include "cangjie/Sema/IncrementalUtils.h"
 #include "cangjie/Parse/ASTHasher.h"
 
 #include "ASTDiff.h"
@@ -274,7 +276,7 @@ static std::optional<CompilationCache> LoadCacheInfo(
 namespace {
 struct ImportPackageWalker {
     static std::tuple<ASTCache, RawMangled2DeclMap, SrcImportedDepMap, TypeMap> Get(
-        const AST::Package& sourcePackage, const ImportManager& man)
+        const AST::Package& sourcePackage, const ImportManager& man, const ASTCache& previous = {})
     {
         ASTCache ret{};
         RawMangled2DeclMap retMap{};
@@ -297,13 +299,69 @@ struct ImportPackageWalker {
                 collectedDecls.emplace_back(decl);
             }
         }
+        auto reExportNames = CollectReExportNames(sourcePackage, man, previous, relations);
         for (auto decl : collectedDecls) {
             auto declCache = w.VisitTopLevel(*decl);
-            ret.emplace(decl->rawMangleName, declCache);
+            // Hash the empty binding set too, so older caches cannot retain a removed re-export binding.
+            declCache.srcUse = ASTHasher::CombineHash(declCache.srcUse, 0);
+            if (auto names = reExportNames.find(decl->rawMangleName); names != reExportNames.end()) {
+                declCache.reExportNames = std::move(names->second);
+                for (const auto& name : declCache.reExportNames) {
+                    declCache.srcUse = ASTHasher::CombineHash(declCache.srcUse, std::hash<std::string>{}(name));
+                }
+            }
+            auto [it, inserted] = ret.try_emplace(decl->rawMangleName, std::move(declCache));
+            if (auto extend = DynamicCast<ExtendDecl>(decl); !inserted && extend && extend->inheritedTypes.empty()) {
+                // Direct extends of the same type and constraints share a name, but all members must be compared.
+                for (auto& member : declCache.members) {
+                    it->second.members.push_back(std::move(member));
+                }
+            }
             relations.CollectImportedDeclExtraRelation(*decl);
         }
 
         return {std::move(ret), std::move(retMap), std::move(srcImportedDeclDeps), std::move(relations)};
+    }
+
+    // A re-export here is a binding (package, visible name, decl), not an attribute of decl:
+    // decl is visible to sourcePackage through the imported package's member table, has a raw mangle name,
+    // and either originates in another package or is exposed under a name different from decl.identifier.
+    // For example, b's `public import a.foo as bar` binds b.bar to a.foo; b's own foo under b.foo is excluded.
+    // Visibility is relative to sourcePackage (including accessible protected/internal imports), not just public.
+    // Record candidates for added bindings. Removing a binding only invalidates usages of its former target.
+    static std::unordered_map<RawMangledName, std::set<std::string>> CollectReExportNames(
+        const AST::Package& sourcePackage, const ImportManager& man, const ASTCache& previous, TypeMap& relations)
+    {
+        std::unordered_map<RawMangledName, std::set<std::string>> names;
+        for (auto package : man.GetAllImportedPackages()) {
+            if (package->srcPackage == &sourcePackage) {
+                continue;
+            }
+            for (const auto& [name, decls] : man.GetPackageMembers(sourcePackage.fullPackageName,
+                package->fullPackageName)) {
+                std::set<RawMangledName> candidates;
+                for (auto decl : decls) {
+                    if (!decl->rawMangleName.empty()) {
+                        candidates.insert(decl->rawMangleName);
+                    }
+                }
+                auto binding = package->fullPackageName + "." + name;
+                bool addedBinding = false;
+                for (auto decl : decls) {
+                    if (decl->rawMangleName.empty() ||
+                        (decl->fullPackageName == package->fullPackageName && decl->identifier == name)) {
+                        continue;
+                    }
+                    names[decl->rawMangleName].insert(binding);
+                    auto old = previous.find(decl->rawMangleName);
+                    addedBinding |= old == previous.end() || old->second.reExportNames.count(binding) == 0;
+                }
+                if (addedBinding) {
+                    relations.changedReExportCandidates.merge(candidates);
+                }
+            }
+        }
+        return names;
     }
 
     static std::list<Ptr<AST::Decl>> GetAllDecls(const AST::PackageDecl& package)
@@ -395,6 +453,13 @@ struct ImportPackageWalker {
     {
         (void)map.emplace(decl.rawMangleName, &decl);
         TopLevelDeclCache ret{};
+        ret.astKind = static_cast<uint8_t>(decl.astKind);
+        if (auto extend = DynamicCast<ExtendDecl>(&decl)) {
+            ret.extends.push_back(Sema::GetTypeRawMangleName(extend->GetTy()));
+            for (const auto& parent : extend->inheritedTypes) {
+                ret.extends.push_back(Sema::GetTypeRawMangleName(parent->GetTy()));
+            }
+        }
         for (auto member : GetMembers(decl)) {
             // some compiler-added decls do not have raw mangle name, skip them
             if (member->rawMangleName.empty()) {
@@ -404,7 +469,7 @@ struct ImportPackageWalker {
         }
         ret.instVarHash = decl.hash.instVar;
         ret.virtHash = decl.hash.virt;
-        ret.sigHash = decl.hash.sig;
+        ret.sigHash = ASTHasher::ImportedDeclSigHash(decl);
         ret.srcUse = decl.hash.srcUse;
         ret.bodyHash = SkipImportedBodyHash(decl) ? 0 : ASTHasher::ImportedDeclBodyHash(decl);
         // no gvid for imported decl
@@ -423,7 +488,7 @@ struct ImportPackageWalker {
             ret.members.push_back(VisitMember(*member));
         }
         ret.rawMangle = decl.rawMangleName;
-        ret.sigHash = decl.hash.sig;
+        ret.sigHash = ASTHasher::ImportedDeclSigHash(decl);
         ret.srcUse = decl.hash.srcUse;
         ret.bodyHash = SkipImportedBodyHash(decl) ? 0 : ASTHasher::ImportedDeclBodyHash(decl);
         return ret;
@@ -581,7 +646,20 @@ IncreResult Cangjie::IncrementalScopeAnalysis(IncrementalScopeAnalysisArgs&& arg
     }
 
     auto [importedASTCache, importedMangled2Decl, sourcePopulations, importRelations] =
-        ImportPackageWalker::Get(args.srcPackage, args.importer);
+        ImportPackageWalker::Get(args.srcPackage, args.importer, prevCompilationCache.importedASTCache);
+
+    for (const auto& [name, decl] : prevCompilationCache.importedASTCache) {
+        if (!ASTMangler::TruncateExtendMangledName(name)) {
+            continue;
+        }
+        // Older caches did not retain imported extension relations. Refresh that cache once after upgrading.
+        if (decl.extends.empty()) {
+            return TerminateAnalysisAndRollback(std::move(prevCompilationCache), std::move(args),
+                "imported extension cache missing relations, roll back to full compilation");
+        }
+    }
+    importRelations.CollectCachedExtensionRelations(prevCompilationCache.importedASTCache);
+    importRelations.CollectCachedExtensionRelations(prevCompilationCache.curPkgASTCache);
 
     // Compare the previous compilation cache with the current AST (including the imported part)
     auto [modifiedDecls, mangle2decl] = ASTDiff({prevCompilationCache,

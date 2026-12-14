@@ -36,6 +36,7 @@ public:
 
     // incr 2.0
     static hash_type SigHash(const AST::Decl& decl);
+    static hash_type ImportedDeclSigHash(const AST::Decl& decl);
     static hash_type SrcUseHash(const AST::Decl& decl);
     // hashAnnos true to consider/ignore the annotations in the hash computation
     static hash_type BodyHash(const AST::Decl& decl, const std::pair<bool, bool>& srcInfo, bool hashAnnos = true);
