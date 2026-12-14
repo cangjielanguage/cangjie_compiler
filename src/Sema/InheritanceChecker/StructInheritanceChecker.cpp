@@ -1250,9 +1250,7 @@ void StructInheritanceChecker::DiagnoseForOverriddenMember(const MemberSignature
     }
     auto childDecl = child.decl;
     std::string type = DeclKindToString(*childDecl);
-    // Imported declarations can carry inferred override semantics in their attributes.
-    // Only an explicitly written modifier requests the missing-override diagnostic.
-    if (HasModifier(childDecl->modifiers, TokenKind::OVERRIDE)) {
+    if (childDecl->TestAttr(Attribute::OVERRIDE)) {
         diag.Diagnose(*childDecl, DiagKind::sema_missing_overridden_func, type, childDecl->identifier.Val(), type);
     } else if (childDecl->TestAttr(Attribute::REDEF) && childDecl->TestAttr(Attribute::STATIC)) {
         diag.Diagnose(*childDecl, DiagKind::sema_missing_redefined_func, type, childDecl->identifier.Val(), type);
