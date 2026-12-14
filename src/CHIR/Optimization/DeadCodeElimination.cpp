@@ -84,6 +84,18 @@ bool ReflectPackageIsUsed(const Package& package) {
     }
     return false;
 }
+bool HasAnnotationsToCheck(const Function& func)
+{
+    if (!func.GetAnnoInfo().GetCustomAnnoInstances().empty()) {
+        return true;
+    }
+    for (auto param : func.GetParams()) {
+        if (!param->GetAnnoInfo().GetCustomAnnoInstances().empty()) {
+            return true;
+        }
+    }
+    return false;
+}
 }  // namespace
 
 void DeadCodeElimination::UselessFuncElimination(Package& package, const GlobalOptions& opts)
@@ -95,7 +107,8 @@ void DeadCodeElimination::UselessFuncElimination(Package& package, const GlobalO
         funcsToBeRemoved.clear();
         auto it = allFuncs.begin();
         while (it != allFuncs.end()) {
-            if ((*it)->TestAttr(Attribute::IMPORTED)) {
+            // Preserve declarations for target checking without changing unused-function diagnostics.
+            if ((*it)->TestAttr(Attribute::IMPORTED) || HasAnnotationsToCheck(**it)) {
                 ++it;
                 continue;
             }

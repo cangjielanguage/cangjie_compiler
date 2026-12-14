@@ -166,45 +166,47 @@ AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeD
     // the specific side can directly use the serialized annotations.
     auto annosArray = decl.annotationsArray.get();
     if (decl.TestAttr(AST::Attribute::IMPORTED) || !annosArray || annosArray->children.empty() ||
-        decl.TestAttr(AST::Attribute::SPECIFIC) || opts.disableReflection) {
+        decl.TestAttr(AST::Attribute::SPECIFIC)) {
         return {};
     }
 
-    // In OHOS environment, disable annotations for enum types
-    if (opts.target.env == Triple::Environment::OHOS && parent &&
-        parent->GetCustomKind() == CustomDefKind::TYPE_ENUM) {
-        return {};
-    }
     auto found = annotationFuncMap.find(&decl);
     if (found != annotationFuncMap.end()) {
         return found->second; // Property's getters and setters share the same annotation function.
     }
-    Type* returnTy = TranslateType(annosArray->GetTy());
-    auto funcType = builder.GetType<FuncType>(std::vector<Type*>{}, returnTy);
-    const auto& loc = TranslateLocation(*decl.annotationsArray->children[0]);
-    std::string mangledName = CHIRMangling::GenerateAnnotationFuncMangleName(decl.mangledName);
-    if (opts.chirDebugOptimizer) {
-        std::string ms = "The annotation factory function of " + GetIdentifierToPrint(decl) + " in the line " +
-            std::to_string(decl.begin.line) + " is " + mangledName + '\n';
-        std::cout << ms;
-    }
-    auto func = builder.CreateFunction(funcType, mangledName, mangledName, "", decl.fullPackageName);
-    func->SetDebugLocation(loc);
-    func->SetFuncKind(FuncKind::ANNOFACTORY_FUNC);
-    func->EnableAttr(Attribute::CONST);
-    annoFactoryFuncs.emplace_back(&decl, func);
-    if (parent) {
-        parent->AddMethod(func);
-        func->EnableAttr(Attribute::STATIC);
-    }
+    // Target checking is a language rule even when runtime reflection is disabled.
+    // Only the factory and its reflection metadata depend on platform support.
+    std::string mangledName = "none";
+    const bool canGenerateFactory = !opts.disableReflection &&
+        !(opts.target.env == Triple::Environment::OHOS && parent &&
+            parent->GetCustomKind() == CustomDefKind::TYPE_ENUM);
+    if (canGenerateFactory) {
+        Type* returnTy = TranslateType(annosArray->GetTy());
+        auto funcType = builder.GetType<FuncType>(std::vector<Type*>{}, returnTy);
+        const auto& loc = TranslateLocation(*decl.annotationsArray->children[0]);
+        mangledName = CHIRMangling::GenerateAnnotationFuncMangleName(decl.mangledName);
+        if (opts.chirDebugOptimizer) {
+            std::string ms = "The annotation factory function of " + GetIdentifierToPrint(decl) + " in the line " +
+                std::to_string(decl.begin.line) + " is " + mangledName + '\n';
+            std::cout << ms;
+        }
+        auto func = builder.CreateFunction(funcType, mangledName, mangledName, "", decl.fullPackageName);
+        func->SetDebugLocation(loc);
+        func->SetFuncKind(FuncKind::ANNOFACTORY_FUNC);
+        func->EnableAttr(Attribute::CONST);
+        annoFactoryFuncs.emplace_back(&decl, func);
+        if (parent) {
+            parent->AddMethod(func);
+            func->EnableAttr(Attribute::STATIC);
+        }
 
-    auto gvs = TranslateAnnotationsArraySig(*annosArray, *func);
-    func->Set<AnnoFactoryInfo>(std::move(gvs));
-    // Collect annotations whose parameter values are literal constants.
-    // Non-literal args leave annoInstances empty; still register the factory so
-    // property getters/setters (same PropDecl) share one entry.
+        auto gvs = TranslateAnnotationsArraySig(*annosArray, *func);
+        func->Set<AnnoFactoryInfo>(std::move(gvs));
+    }
+    // Always retain annotation identity and location for target checking.
+    // Literal argument text is optional metadata; the factory evaluates values.
+    // Keep the shared factory entry for property getters and setters.
     std::vector<CustomAnnoInstance> annoInstances;
-    bool allLiteralArgs = true;
     for (auto& elem : annosArray->children) {
         auto callExpr = StaticCast<AST::CallExpr*>(elem.get().get());
         auto& callee = callExpr->resolvedFunction->funcBody;
@@ -217,13 +219,10 @@ AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeD
                 auto lit = StaticCast<AST::LitConstExpr*>(argVal.get().get());
                 paramValues.emplace_back(lit->rawString);
             } else {
-                allLiteralArgs = false;
+                // Partial argument lists cannot describe the constructor call.
+                paramValues.clear();
                 break;
             }
-        }
-        if (!allLiteralArgs) {
-            annoInstances.clear();
-            break;
         }
         auto annoLoc = TranslateLocation(*elem);
         annoInstances.emplace_back(annoClassDeclName, paramValues, annoLoc);
@@ -235,9 +234,9 @@ AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeD
 
 std::unordered_map<std::string, Ptr<Function>> Translator::jAnnoFuncMap;
 
-void Translator::CreateParamAnnotationInfo(const AST::FuncParam& astParam, Parameter& chirParam, CustomTypeDef& parent)
+void Translator::CreateParamAnnotationInfo(const AST::FuncParam& astParam, Parameter& chirParam, CustomTypeDef* parent)
 {
-    chirParam.SetAnnoInfo(CreateAnnoFactoryFuncSig(astParam, &parent));
+    chirParam.SetAnnoInfo(CreateAnnoFactoryFuncSig(astParam, parent));
 }
 
 void Translator::CreateAnnoFactoryFuncsForFuncDecl(const AST::FuncDecl& funcDecl, CustomTypeDef* parent)
@@ -252,6 +251,6 @@ void Translator::CreateAnnoFactoryFuncsForFuncDecl(const AST::FuncDecl& funcDecl
     CreateAnnotationInfo<Function>(annotatedDecl, *func, parent);
     size_t offset = params.size() == func->GetNumOfParams() ? 0 : 1;
     for (size_t i = 0; i < params.size(); ++i) {
-        CreateParamAnnotationInfo(*params[i], *func->GetParam(i + offset), *parent);
+        CreateParamAnnotationInfo(*params[i], *func->GetParam(i + offset), parent);
     }
 }
