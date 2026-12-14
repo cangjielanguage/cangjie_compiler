@@ -17,7 +17,6 @@
 #include "cangjie/CHIR/Checker/VarInitCheck.h"
 #include "cangjie/CHIR/Interpreter/ConstEval.h"
 #include "cangjie/CHIR/Optimization/ArrayLambdaOpt.h"
-#include "cangjie/CHIR/Optimization/ArrayListConstStartOpt.h"
 #include "cangjie/CHIR/Optimization/ConstPropagation.h"
 #include "cangjie/CHIR/Optimization/DeadCodeElimination.h"
 #include "cangjie/CHIR/Optimization/Devirtualization.h"
@@ -427,19 +426,6 @@ bool ToCHIR::RunVarInitChecking()
     return diag.GetErrorCount() == 0;
 }
 
-void ToCHIR::RunArrayListConstStartOpt()
-{
-    if (!opts.IsCHIROptimizationLevelOverO2()) {
-        return;
-    }
-    Utils::ProfileRecorder recorder("CHIR Opt", "ArrayListOpt");
-    auto functionInline = FunctionInline(builder, opts.optimizationLevel, opts.chirDebugOptimizer);
-    auto pass = ArrayListConstStartOpt(builder, functionInline);
-    pass.RunOnPackage(*chirPkg);
-    MergeEffectMap(pass.GetEffectMap(), effectMap);
-    DumpCHIRToFile("RunArrayListConstStartOpt");
-}
-
 void ToCHIR::RunFunctionInline()
 {
     if (!opts.IsOptimizationExisted(GlobalOptions::OptimizationFlag::FUNC_INLINING)) {
@@ -632,7 +618,6 @@ void ToCHIR::RunOptimizationPass()
 {
     Utils::ProfileRecorder recorder("CHIR", "CHIR Opt");
     OptimizeFuncReturnType();
-    RunArrayListConstStartOpt();
     RunUnitUnify();
     RunFunctionInline();
     RedundantLoadElimination();

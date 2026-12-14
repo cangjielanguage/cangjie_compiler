@@ -144,7 +144,6 @@ private:
     bool RunVarInitChecking();
     void RunConstantPropagation();
     void RunRangePropagation();
-    void RunArrayListConstStartOpt();
     void RunFunctionInline();
     void RunArrayLambdaOpt();
     void RunRedundantFutureOpt();
