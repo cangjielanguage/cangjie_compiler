@@ -291,18 +291,19 @@ SIntDomain ComputeSub(const CHIRArithmeticBinopArgs& args)
     auto& lhs = args.ld;
     auto& rhs = args.rd;
     auto& ln = lhs.NumericBound();
-    auto& rn = rhs.NumericBound();
-    ConstantRange numeric = !IsSaturating(args.ov) ? ln.Sub(rn) : (args.uns ? ln.USubSat(rn) : ln.SSubSat(rn));
+    auto& rhsNumeric = rhs.NumericBound();
+    ConstantRange numeric = !IsSaturating(args.ov) ? ln.Sub(rhsNumeric)
+        : (args.uns ? ln.USubSat(rhsNumeric) : ln.SSubSat(rhsNumeric));
     if (numeric.IsEmptySet() || args.ov != OverflowStrategy::THROWING) {
         return {numeric, args.uns};
     }
-    if (!ln.IsSingleElement() && rn.IsNonTrivial()) {
+    if (!ln.IsSingleElement() && rhsNumeric.IsNonTrivial()) {
         // symbola - symbolb: if a is not a single element, add a symbolic bound:
         // symbola:[-b.upper,-b.lower]
         // Also, cannot negate signed min (implementation issue)
         // In that case, the symbolic bound is discarded
-        if (auto signedRhs = NumericBoundToSignedSymbolicBound(rn, args.uns);
-            signedRhs && *signedRhs != SInt::SMinValue(rn.Width())) {
+        if (auto signedRhs = NumericBoundToSignedSymbolicBound(rhsNumeric, args.uns);
+            signedRhs && !signedRhs->Contains(SInt::SMinValue(rhsNumeric.Width()))) {
             return {numeric, args.l, signedRhs->Negate()};
         }
     }
