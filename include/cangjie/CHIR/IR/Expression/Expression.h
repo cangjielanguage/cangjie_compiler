@@ -1110,6 +1110,11 @@ public:
      */
     AttributeInfo GetVirtualMethodAttr() const;
 
+    Cangjie::OverflowStrategy GetOverflowStrategy() const
+    {
+        return overflowStrategy;
+    }
+
 protected:
     std::string GetCalleeIdentifier() const override;
     std::string AddExtraComment() const override;

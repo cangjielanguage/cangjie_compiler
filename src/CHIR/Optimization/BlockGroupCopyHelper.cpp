@@ -285,8 +285,20 @@ void FixCastProblemAfterInst(std::vector<Block*>& blocks, CHIRBuilder& builder)
             bool needsBoxing = sourceType->StripAllRefs()->IsValueType() && targetType->IsRef() &&
                 (targetBaseType->IsClass() || targetBaseType->IsBox());
             if (!sourceType->IsGenericRelated() || needsBoxing) {
+                auto source = cast.GetSourceValue();
+                std::vector<Expression*> loads;
+                // T& becomes C&& when a generic field contains a class reference.
+                // Read that reference before converting it to the interface receiver.
+                while (source->GetType()->IsRef() &&
+                    StaticCast<RefType*>(source->GetType())->GetBaseType()->IsRef()) {
+                    auto load = builder.CreateExpression<Load>(e.GetDebugLocation(),
+                        StaticCast<RefType*>(source->GetType())->GetBaseType(), source, e.GetParentBlock());
+                    loads.emplace_back(load);
+                    source = load->GetResult();
+                }
                 auto [newCast, newExprs] = TypeCastOrBoxIfNeeded(
-                    *cast.GetSourceValue(), *cast.GetTargetType(), builder, *e.GetParentBlock(), e.GetDebugLocation());
+                    *source, *cast.GetTargetType(), builder, *e.GetParentBlock(), e.GetDebugLocation());
+                newExprs.insert(newExprs.begin(), loads.begin(), loads.end());
                 if (newCast == cast.GetSourceValue()) {
                     for (auto user : e.GetResult()->GetUsers()) {
                         user->ReplaceOperand(e.GetResult(), cast.GetSourceValue());

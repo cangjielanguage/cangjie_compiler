@@ -355,7 +355,6 @@ llvm::Value* HandleCastToConcreteExpr(IRBuilder2& irBuilder, const CHIR::Express
             auto phi = irBuilder.CreatePHI(targetCGType->GetLLVMType(), 2U); // 2U: ref and nonRef branch
             phi->addIncoming(tmp1, handleRefBB);
             phi->addIncoming(temp, handleNonRefBB);
-            cgMod.GetCGContext().SetBoxedValueMap(phi, cgVal.GetRawValue());
 
             cgVal = CGValue(phi, srcCGType);
         } else {

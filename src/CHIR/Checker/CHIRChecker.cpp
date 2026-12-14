@@ -1101,6 +1101,30 @@ bool CHIRChecker::CheckParamTypes(
     const std::vector<Type*>& paramTypes, const Lambda* lambda, const Function& topLevelFunc)
 {
     auto parentType = topLevelFunc.GetParentCustomTypeOrExtendedType();
+    if (parentType == nullptr && lambda == nullptr && !paramTypes.empty()) {
+        // Devirtualization emits fully specialized member bodies as internal global functions,
+        // but their first parameter still follows the original receiver convention. For example,
+        // a mut S<T>.f(this: S<T>&) can become a global f$Int64(this: S<Int64>&).
+        //
+        // S<Int64> may share S<T>'s CustomTypeDef instead of having a separate instantiated def.
+        // Adding the specialized function to that def would make its parent type S<T>, while its
+        // receiver is S<Int64>&; it would also remain in a generic context through the parent def.
+        // Internal linkage controls visibility and does not resolve this ownership mismatch.
+        //
+        // Recover the concrete receiver type for validation only. Without this, a struct receiver
+        // such as S<Int64>& is checked as an ordinary parameter, where value-type refs are rejected.
+        // Require a non-static member origin and a matching declaring type before applying the
+        // normal this-parameter checks; unrelated global parameters keep their existing rules.
+        // Assigning this local parentType does not change the function's actual ownership.
+        auto genericDecl = topLevelFunc.GetGenericDecl();
+        if (genericDecl && genericDecl->IsMemberFunc() && !genericDecl->TestAttr(Attribute::STATIC)) {
+            auto thisType = paramTypes.front()->GetDataType(builder)->StripAllRefs();
+            auto declaredType = genericDecl->GetParentCustomTypeOrExtendedType();
+            if (declaredType->CalculateGenericTyMapping(*thisType).first) {
+                parentType = thisType;
+            }
+        }
+    }
     bool firstParamIsThis =
         (lambda == nullptr) && (parentType != nullptr) && !topLevelFunc.TestAttr(Attribute::STATIC);
     auto funcIsInit = [&topLevelFunc]() {

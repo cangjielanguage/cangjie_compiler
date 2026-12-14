@@ -40,6 +40,7 @@
 #include "cangjie/CHIR/Transformation/GenerateVTable/GenerateVTable.h"
 #include "cangjie/CHIR/Transformation/MarkClassHasInited.h"
 #include "cangjie/CHIR/Transformation/MetaTransform.h"
+#include "cangjie/CHIR/Transformation/MutReceiverWriteback.h"
 #include "cangjie/CHIR/Transformation/NoSideEffectMarker.h"
 #include "cangjie/CHIR/Transformation/ReplaceSrcCodeImportedVal.h"
 #include "cangjie/CHIR/Transformation/SanitizerCoverage.h"
@@ -1306,6 +1307,8 @@ void ToCHIR::Canonicalization()
 
     // 5. update member var path, from name to offset
     UpdateMemberVarPath(*chirPkg, builder).Run();
+
+    MutReceiverWriteback(*chirPkg, builder).Run();
 
     // 6. set mark on some functions that have no side effect
     NoSideEffectMarker(*chirPkg).Run();
