@@ -256,6 +256,10 @@ void ReachingDefinitionAnalysis::HandleApplyExpr(ReachingDefinitionDomain& state
 
 void ReachingDefinitionAnalysis::HandleIntrinsicExpr(ReachingDefinitionDomain& state, const IntrinsicBase* intrinsic)
 {
+    if (intrinsic->GetIntrinsicKind() == IntrinsicKind::VARRAY_SET) {
+        // A VArray update mutates the enclosing value, including nested fields.
+        KillTrackedReachingDefs(state, GetRootRefLocation(intrinsic->GetArg(0)));
+    }
     // If the tracked object is the parameter of the inout intrinsic
     if (intrinsic->GetIntrinsicKind() == CHIR::IntrinsicKind::INOUT_PARAM) {
         auto args = intrinsic->GetArgs();
