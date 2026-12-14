@@ -33,6 +33,8 @@ void GetRefToArrayElem::RunOnFunc(const Function& func, CHIRBuilder& builder)
             if (!std::all_of(users.begin(), users.end(), [](auto e) { return e->GetExprKind() == ExprKind::FIELD; })) {
                 continue;
             }
+            // Materialize fields at the read, in its owning block. Nested
+            // lambdas then capture field values rather than array element refs.
             auto callContext = IntrisicCallContext {
                 .kind = IntrinsicKind::ARRAY_GET_REF_UNCHECKED,
                 .args = intrinsic->GetArgs()
@@ -44,13 +46,16 @@ void GetRefToArrayElem::RunOnFunc(const Function& func, CHIRBuilder& builder)
                 auto field = StaticCast<Field*>(user);
                 auto fieldTy = field->GetResult()->GetType();
                 auto getElemRef = builder.CreateExpression<GetElementRef>(builder.GetType<RefType>(fieldTy),
-                    arrayGetRef->GetResult(), field->GetPath(), field->GetParentBlock());
+                    arrayGetRef->GetResult(), field->GetPath(), intrinsic->GetParentBlock());
                 getElemRef->CopyBaseInfoFrom(*field);
                 getElemRef->GetResult()->EnableAttr(Attribute::READONLY);
-                auto load = builder.CreateExpression<Load>(fieldTy, getElemRef->GetResult(), field->GetParentBlock());
+                auto load = builder.CreateExpression<Load>(
+                    fieldTy, getElemRef->GetResult(), intrinsic->GetParentBlock());
                 load->CopyBaseInfoFrom(*field);
-                getElemRef->MoveBefore(user);
-                field->ReplaceWith(*load);
+                getElemRef->MoveAfter(intrinsic);
+                load->MoveAfter(getElemRef);
+                field->GetResult()->ReplaceWith(*load->GetResult());
+                field->RemoveSelfFromBlock();
             }
             intrinsic->ReplaceWith(*arrayGetRef);
         }
