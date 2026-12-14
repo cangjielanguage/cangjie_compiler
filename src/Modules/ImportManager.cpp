@@ -38,6 +38,24 @@ using namespace AST;
 using namespace Modules;
 
 namespace {
+Ptr<Decl> GetRealTargetDecl(Ptr<Decl> decl)
+{
+    std::unordered_set<Ptr<Decl>> visited;
+    auto target = decl;
+    while (target && visited.insert(target).second) {
+        auto tad = DynamicCast<TypeAliasDecl>(target);
+        if (!tad || !tad->type || tad->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
+            break;
+        }
+        auto realTarget = tad->type->GetTarget();
+        if (!realTarget) {
+            break;
+        }
+        target = realTarget;
+    }
+    return target;
+}
+
 void AddImplicitImportAll(File& file, const std::string& fullPackageName)
 {
     // Check whether the prefix paths are already cached.
@@ -1293,6 +1311,25 @@ void ImportManager::AddImportedDeclsForSourcePackage(const AST::Package& pkg)
     }
 }
 
+// Index imported names by their original declaration for extension lookup.
+void ImportManager::RecordImportedAliases(const OrderedDeclSet& members, const std::string& name, bool importAll)
+{
+    for (auto member : members) {
+        if (member->identifier == name && !DynamicCast<TypeAliasDecl*>(member)) {
+            continue;
+        }
+        auto origin = GetRealTargetDecl(member);
+        if (!origin) {
+            continue;
+        }
+        auto& aliases = declToTypeAlias[origin];
+        aliases.emplace(name);
+        if (!importAll && member->identifier != name) {
+            aliases.emplace(member->identifier);
+        }
+    }
+}
+
 void ImportManager::AddImportedDeclsForFile(const Package& pkg, const File& file)
 {
     for (auto& import : file.imports) {
@@ -1310,20 +1347,18 @@ void ImportManager::AddImportedDeclsForFile(const Package& pkg, const File& file
         }
         auto relation = GetPackageRelation(pkg.fullPackageName, fullPackageName);
         auto importLevel = GetAccessLevel(*import);
-        if (import->content.kind == ImportKind::IMPORT_ALL) {
-            auto members = cjoManager->GetPackageMembers(fullPackageName);
-            for (auto& member : std::as_const(members)) {
-                auto& targetMap = declMap[member.first];
-                auto visibleDecls = GetVisibleDeclToMap(member.second, importLevel, relation);
-                std::for_each(visibleDecls.cbegin(), visibleDecls.cend(), [this, &import, &pkg](auto it) {
-                    declsImportedByNodeMap[pkg.fullPackageName][it].emplace_back(import.get());
-                });
-                targetMap.merge(visibleDecls);
-                std::for_each(member.second.begin(), member.second.end(), [this, member](auto decl) {
-                    if (decl->identifier != member.first) {
-                        declToTypeAlias[decl].emplace(decl->identifier);
-                    }
-                });
+        const bool importAll = import->content.kind == ImportKind::IMPORT_ALL;
+        auto addMembers = [&](const std::string& name, const OrderedDeclSet& members) {
+            auto visibleDecls = GetVisibleDeclToMap(members, importLevel, relation);
+            for (auto decl : visibleDecls) {
+                declsImportedByNodeMap[pkg.fullPackageName][decl].emplace_back(import.get());
+            }
+            declMap[name].merge(visibleDecls);
+            RecordImportedAliases(members, name, importAll);
+        };
+        if (importAll) {
+            for (const auto& [name, members] : cjoManager->GetPackageMembers(fullPackageName)) {
+                addMembers(name, members);
             }
             continue;
         }
@@ -1334,24 +1369,9 @@ void ImportManager::AddImportedDeclsForFile(const Package& pkg, const File& file
             declMap[name].emplace(pkgDecl);
             declsImportedByNodeMap[pkg.fullPackageName][pkgDecl].emplace_back(import.get());
         } else {
-            auto members = cjoManager->GetPackageMembersByName(fullPackageName, import->content.identifier);
             const auto& name = import->content.kind == ImportKind::IMPORT_SINGLE ? import->content.identifier.Val()
                                                                                  : import->content.aliasName.Val();
-            auto& targetMap = declMap[name];
-            auto visibleDecls = GetVisibleDeclToMap(members, importLevel, relation);
-            for (auto member : members) {
-                if (auto tad = DynamicCast<TypeAliasDecl>(member); tad && tad->type) {
-                    auto originDecl = tad->type->GetTarget();
-                    declToTypeAlias[originDecl].emplace(name);
-                } else if (member->identifier != name) {
-                    declToTypeAlias[member].emplace(name);
-                    declToTypeAlias[member].emplace(member->identifier);
-                }
-            }
-            std::for_each(visibleDecls.cbegin(), visibleDecls.cend(), [this, &import, &pkg](auto it) {
-                declsImportedByNodeMap[pkg.fullPackageName][it].emplace_back(import.get());
-            });
-            targetMap.merge(visibleDecls);
+            addMembers(name, cjoManager->GetPackageMembersByName(fullPackageName, import->content.identifier));
             import->content.isDecl = true;
         }
     }
@@ -1527,17 +1547,8 @@ bool ImportManager::IsTestPackage(const std::string& pkgName)
 
 bool ImportManager::IsTypeAccessible(const File& file, const Type& type) const
 {
-    std::function<Ptr<Decl>(Ptr<Decl>)> getRealTarget = [&getRealTarget](Ptr<Decl> decl) -> Ptr<Decl> {
-        auto target = decl;
-        if (auto tad = DynamicCast<TypeAliasDecl>(target);
-            tad && tad->type && !tad->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
-            auto realTarget = tad->type->GetTarget();
-            target = realTarget ? getRealTarget(realTarget) : target;
-        }
-        return target;
-    };
     // NOTE: For compatibility reason, extension declaration's visibility does not depend on alias declarations.
-    auto decl = getRealTarget(type.GetTarget());
+    auto decl = GetRealTargetDecl(type.GetTarget());
     if (!decl) {
         // Builtin type and primitive type is always accessible.
         return true;
@@ -1565,27 +1576,32 @@ bool ImportManager::IsTyAccessible(const File& file, const Ty& ty) const
 
 bool ImportManager::IsDeclAccessible(const File& file, Decl& decl) const
 {
-    auto ret = decl.fullPackageName == file.curPackage->fullPackageName;
-    auto relation = Modules::GetPackageRelation(file.curPackage->fullPackageName, decl.fullPackageName);
-    if (!Utils::In(Ptr(&decl), GetImportedDeclsByName(file, decl.identifier))) {
-        // Process 'import pkg1.pkg2; pkg2.Decl.extendMember', If 'Decl' is imported, it must visible in cur package.
-        auto pkgNames = Utils::SplitQualifiedName(decl.fullPackageName);
-        for (auto it = pkgNames.crbegin(); it != pkgNames.crend(); ++it) {
-            ret = ret || (!GetImportedDeclsByName(file, *it).empty() && Modules::IsVisible(decl, relation));
-        }
-        // Process import alias decl or alias-import.
-        // If we have 'type TA = A; extend TA {...}' in pkg1, and other pkg import 'pkg1.TA', 'extend A' is accessable.
-        auto found = declToTypeAlias.find(&decl);
-        if (found != declToTypeAlias.end()) {
-            for (auto& tadId : found->second) {
-                ret = ret || !GetImportedDeclsByName(file, tadId).empty();
-            }
-        }
-    } else {
-        ret = true;
+    if (decl.fullPackageName == file.curPackage->fullPackageName ||
+        Utils::In(Ptr(&decl), GetImportedDeclsByName(file, decl.identifier))) {
+        return true;
     }
-    return ret;
+    // A package import permits qualified access to its visible declarations.
+    auto relation = Modules::GetPackageRelation(file.curPackage->fullPackageName, decl.fullPackageName);
+    auto pkgNames = Utils::SplitQualifiedName(decl.fullPackageName);
+    for (auto it = pkgNames.crbegin(); it != pkgNames.crend(); ++it) {
+        if (!GetImportedDeclsByName(file, *it).empty() && Modules::IsVisible(decl, relation)) {
+            return true;
+        }
+    }
+    // Alias names are collected across files. Check what each name denotes in this file.
+    auto found = declToTypeAlias.find(&decl);
+    if (found == declToTypeAlias.end()) {
+        return false;
+    }
+    for (const auto& name : found->second) {
+        auto imported = GetImportedDeclsByName(file, name);
+        if (Utils::In(imported, [&decl](auto candidate) { return GetRealTargetDecl(candidate) == &decl; })) {
+            return true;
+        }
+    }
+    return false;
 }
+
 namespace {
 inline void AddNoteForExtendExportDiag(const Ptr<DiagnosticBuilder> builder, const std::string note)
 {

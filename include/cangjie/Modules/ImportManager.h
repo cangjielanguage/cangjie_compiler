@@ -477,6 +477,7 @@ private:
 
     void AddImportedDeclsForSourcePackage(const AST::Package& pkg);
     void AddImportedDeclsForFile(const AST::Package& pkg, const AST::File& file);
+    void RecordImportedAliases(const AST::OrderedDeclSet& members, const std::string& name, bool importAll);
     void RemoveDeclsImportedByImports(
         const std::string& fullPackageName, const std::vector<OwnedPtr<AST::ImportSpec>>& imports);
 
