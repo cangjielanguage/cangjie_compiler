@@ -31,9 +31,9 @@ template <typename T> bool IsAllFuncDecl(T& results)
 
 enum class PackageRelation { NONE, CHILD, SAME_MODULE, SAME_PACKAGE };
 /**
- * Get what relation 'targetFullPackageName' is to 'srcFullPackageName'.
+ * Get what relation 'srcFullPackageName' is to 'targetFullPackageName'.
  * Eg: 1. srcFullPackageName: a, targetFullPackageName: b, return NONE.
- *     2. srcFullPackageName: a, targetFullPackageName: a.b, return CHILD.
+ *     2. srcFullPackageName: a.b, targetFullPackageName: a, return CHILD.
  *     3. srcFullPackageName: a.b, targetFullPackageName: a.c, return SAME_MODULE.
  *     4. srcFullPackageName: a.b, targetFullPackageName: a.b, return SAME_PACKAGE.
  * Note: If one package is a testcase, we'll remove its '$test' suffix first.
