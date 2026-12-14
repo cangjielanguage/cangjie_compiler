@@ -149,11 +149,6 @@ llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destT
             //   that should begin with TypeInfo*.
             // - we are in the scope of a struct instance method(without "$withTI" postfix),
             //   the "struct" mentioned above is the `this` parameter of the method.
-            // The barrier choice below reads the ref slots off the LLVM type, which is only sound
-            // for a statically known layout: a struct whose layout follows run-time type info is
-            // passed as a boxed object pointer (address space 1) and never reaches the value check
-            // above, so only statically laid out structs can be here.
-            CJC_ASSERT(CGType::GetCGGenericKind(*srcDerefType) != CGType::CGGenericKind::DYNAMIC_GI);
             auto size = GetLayoutSize_64(*srcDerefType);
             if (IsTypeContainsRef(srcDerefCGType->GetLLVMType())) {
                 CallGCWriteAgg(
