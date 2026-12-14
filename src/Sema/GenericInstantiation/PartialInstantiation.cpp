@@ -600,6 +600,25 @@ OwnedPtr<ThrowExpr> PartialInstantiation::InstantiateThrowExpr(const ThrowExpr& 
     return expr;
 }
 
+OwnedPtr<PerformExpr> PartialInstantiation::InstantiatePerformExpr(const PerformExpr& pe, const VisitFunc& visitor)
+{
+    auto expr = MakeOwned<PerformExpr>();
+    expr->performPos = pe.performPos;
+    expr->expr = InstantiateExpr(pe.expr.get(), visitor);
+    return expr;
+}
+
+OwnedPtr<ResumeExpr> PartialInstantiation::InstantiateResumeExpr(const ResumeExpr& re, const VisitFunc& visitor)
+{
+    auto expr = MakeOwned<ResumeExpr>();
+    expr->resumePos = re.resumePos;
+    expr->withPos = re.withPos;
+    expr->withExpr = InstantiateExpr(re.withExpr.get(), visitor);
+    expr->throwingPos = re.throwingPos;
+    expr->throwingExpr = InstantiateExpr(re.throwingExpr.get(), visitor);
+    return expr;
+}
+
 OwnedPtr<ReturnExpr> PartialInstantiation::InstantiateReturnExpr(const ReturnExpr& re, const VisitFunc& visitor)
 {
     auto expr = MakeOwned<ReturnExpr>();
@@ -1046,6 +1065,8 @@ OwnedPtr<ExprT> PartialInstantiation::InstantiateExpr(Ptr<ExprT> expr, const Vis
         [&visitor](const TokenPart& tp) { return OwnedPtr<Expr>(InstantiateTokenPart(tp, visitor)); },
         [&visitor](const TryExpr& te) { return OwnedPtr<Expr>(InstantiateTryExpr(te, visitor)); },
         [&visitor](const ThrowExpr& te) { return OwnedPtr<Expr>(InstantiateThrowExpr(te, visitor)); },
+        [&visitor](const PerformExpr& pe) { return OwnedPtr<Expr>(InstantiatePerformExpr(pe, visitor)); },
+        [&visitor](const ResumeExpr& re) { return OwnedPtr<Expr>(InstantiateResumeExpr(re, visitor)); },
         [&visitor](const ReturnExpr& re) { return OwnedPtr<Expr>(InstantiateReturnExpr(re, visitor)); },
         [&visitor](const WhileExpr& we) { return OwnedPtr<Expr>(InstantiateWhileExpr(we, visitor)); },
         [&visitor](const DoWhileExpr& dwe) { return OwnedPtr<Expr>(InstantiateDoWhileExpr(dwe, visitor)); },
