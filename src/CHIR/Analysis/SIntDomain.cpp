@@ -301,8 +301,9 @@ SIntDomain ComputeSub(const CHIRArithmeticBinopArgs& args)
         // symbola:[-b.upper,-b.lower]
         // Also, cannot negate signed min (implementation issue)
         // In that case, the symbolic bound is discarded
-        if (rn != SInt::SMinValue(rn.Width())) {
-            return {numeric, args.l, rn.Negate()};
+        if (auto signedRhs = NumericBoundToSignedSymbolicBound(rn, args.uns);
+            signedRhs && *signedRhs != SInt::SMinValue(rn.Width())) {
+            return {numeric, args.l, signedRhs->Negate()};
         }
     }
     return {numeric, args.uns};
