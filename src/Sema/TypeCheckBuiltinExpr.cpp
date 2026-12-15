@@ -719,7 +719,18 @@ bool TypeChecker::TypeCheckerImpl::ChkPointerExpr(ASTContext& ctx, ModalTy targe
     ModalTy targetTy = TypeCheckUtil::UnboxOptionType(target);
     if (!targetTy->typeArgs.empty() && targetTy->typeArgs[0].IsCorrect() &&
         (!cpe.type->GetTy()->typeArgs[0].IsCorrect() || cpe.type->GetTy()->HasGeneric())) {
-        cpe.type->SetTy(targetTy);
+        if (targetTy->IsPointer() || targetTy->IsCFunc()) {
+            cpe.type->SetTy(targetTy);
+        } else {
+            // For a non-pointer generic target (e.g. an interface extended by CPointer<T>), infer the
+            // pointee type from the target's type argument and let subtype checking decide whether the
+            // result is compatible. Other targets such as Array<Int64> must not be adopted directly.
+            auto elemTy = targetTy->typeArgs[0];
+            auto ptrTy = typeManager.GetPointerTy(elemTy.Ty());
+            if (ptrTy && Ty::IsTyCorrect(ptrTy.get())) {
+                cpe.type->SetTy(ModalTy{ptrTy}.With(targetTy.Mode()));
+            }
+        }
     }
     if (targetTy.IsCorrect()) {
         ret = Check(ctx, targetTy, cpe.type.get());
