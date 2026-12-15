@@ -48,8 +48,8 @@ bool IsDeclaredFuncOrProp(const Decl& decl)
 
 bool IsInheritedMember(TypeManager& typeManager, Decl& owner, Ptr<Decl> memberOwner)
 {
-    bool inheritedMember = memberOwner && owner.astKind == ASTKind::STRUCT_DECL &&
-        memberOwner->astKind == ASTKind::INTERFACE_DECL;
+    bool inheritedMember = memberOwner && (memberOwner->astKind == ASTKind::CLASS_DECL ||
+        (owner.astKind == ASTKind::STRUCT_DECL && memberOwner->astKind == ASTKind::INTERFACE_DECL));
     if (!inheritedMember || !owner.GetTy().IsCorrect() || !memberOwner->GetTy().IsCorrect()) {
         return false;
     }
@@ -217,9 +217,13 @@ void TypeChecker::TypeCheckerImpl::CanTargetOfRefBeCapturedCaseMutFunc(
             diag.Diagnose(nre, DiagKind::sema_capture_this_or_instance_field_in_func, decl.identifier.Val(),
                 "mutable function '" + fd->identifier + "'");
         }
-        if (fd->IsFinalizer() &&
-            decl.TestAnyAttr(AST::Attribute::IN_CLASSLIKE, AST::Attribute::IN_EXTEND) &&
-            !decl.TestAttr(AST::Attribute::CONSTRUCTOR) && IsDeclaredFuncOrProp(decl) &&
+        // Fields may be accessed directly in the finalizer body, but cannot be captured by a nested
+        // function or lambda, which would extend their lifetime past the finalizer.
+        bool isCapturedField =
+            curFuncBody.funcDecl != fd && decl.astKind == ASTKind::VAR_DECL;
+        bool isInstanceMember = IsDeclaredFuncOrProp(decl) || isCapturedField;
+        if (fd->IsFinalizer() && decl.TestAnyAttr(AST::Attribute::IN_CLASSLIKE, AST::Attribute::IN_EXTEND) &&
+            !decl.TestAttr(AST::Attribute::CONSTRUCTOR) && isInstanceMember &&
             !decl.TestAttr(AST::Attribute::STATIC)) {
             diag.Diagnose(
                 nre, DiagKind::sema_capture_this_or_instance_field_in_func, decl.identifier.Val(), "finalizer");
