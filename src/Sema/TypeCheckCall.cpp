@@ -972,13 +972,55 @@ std::optional<bool> CompareRawArrayIntrinsicModes(
     }
     return jArray.Mode().IsSubModal(iArray.Mode()) ? std::optional<bool>{false} : std::nullopt;
 }
+
+bool HasFixedTypeArgs(const Expr& expr)
+{
+    auto typeArgs = expr.GetTypeArgs();
+    auto ref = DynamicCast<const RefExpr*>(&expr);
+    if (!ref || !ref->compilerAddedTyArgs) {
+        return !typeArgs.empty();
+    }
+    // A compiler-added generic parameter still needs to be inferred from the arguments.
+    return !typeArgs.empty() && std::none_of(typeArgs.begin(), typeArgs.end(), [](const Ptr<Type>& arg) {
+        return arg && arg->TyKind() == TypeKind::TYPE_GENERICS;
+    });
 }
+
+bool HasFixedCtorTypeArgs(const CallExpr& ce, const FuncDecl& fd, ModalTy target)
+{
+    if (ce.baseFunc && HasFixedTypeArgs(*ce.baseFunc)) {
+        return true;
+    }
+    auto ma = DynamicCast<MemberAccess*>(ce.baseFunc.get());
+    if (ma && ma->baseExpr && HasFixedTypeArgs(*ma->baseExpr)) {
+        return true;
+    }
+    if (!Ty::IsTyCorrect(target) || target->HasPlaceholder() || !fd.outerDecl ||
+        Ty::GetDeclPtrOfTy(target) != fd.outerDecl) {
+        return false;
+    }
+    auto generic = fd.outerDecl->GetGeneric();
+    return generic && target->typeArgs.size() == generic->typeParameters.size();
+}
+
+bool NeedsGenericSynthesis(const FunctionMatchingUnit& candidate, const CallExpr& ce, ModalTy target)
+{
+    // Fixed constructors have already been instantiated. Compare their substituted signatures
+    // by subtyping even if they still contain caller type variables.
+    auto& fd = candidate.fd;
+    if (!GetCurrentGeneric(fd, ce) ||
+        (IsClassOrEnumConstructor(fd) && HasFixedCtorTypeArgs(ce, fd, UnboxOptionType(target)))) {
+        return false;
+    }
+    return Utils::In(candidate.tysInArgOrder, [](auto ty) { return ty->HasGeneric(); });
+}
+} // namespace
 
 bool TypeChecker::TypeCheckerImpl::CompareFuncCandidates(
     FunctionMatchingUnit& i, FunctionMatchingUnit& j, const CallExpr& ce, ModalTy target)
 {
     size_t argSize = i.tysInArgOrder.size();
-    if (GetCurrentGeneric(j.fd, ce) && Utils::In(j.tysInArgOrder, [](auto ty) { return ty->HasGeneric(); })) {
+    if (NeedsGenericSynthesis(j, ce, target)) {
         InstCtxScope ic(*this);
         ic.SetRefDeclSimple(j.fd, ce);
         ArgumentTypeUnit atu(i.tysInArgOrder, j.tysInArgOrder, {});
@@ -1201,11 +1243,14 @@ std::vector<size_t> TypeChecker::TypeCheckerImpl::ResolveOverload(const ASTConte
 }
 
 void TypeChecker::TypeCheckerImpl::InstantiatePartOfTheGenericParameters(
-    std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates)
+    std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates, const CallExpr& ce, ModalTy target)
 {
+    auto unboxedTarget = UnboxOptionType(target);
     for (auto& candidate : candidates) {
         const auto& mapping = candidate->typeMapping;
-        if (mapping.u2i.empty() || IsClassOrEnumConstructor(candidate->fd)) {
+        // Keep inferred constructors generic until overload comparison has selected a candidate.
+        if (mapping.u2i.empty() || (IsClassOrEnumConstructor(candidate->fd) &&
+            !HasFixedCtorTypeArgs(ce, candidate->fd, unboxedTarget))) {
             continue;
         }
         auto instantiate = [this, &candidate](const SubstPack& subst) {
@@ -2715,7 +2760,7 @@ std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::CheckMatchResult(ASTCon
         if (hasEnum != result.end()) {
             return result; // Find at least one enum candidates in all.
         }
-        InstantiatePartOfTheGenericParameters(legals);
+        InstantiatePartOfTheGenericParameters(legals, ce, target);
         auto indexRes = ResolveOverload(ctx, legals, ce, target);
         if (indexRes.size() == 1) {
             id = indexRes[0];

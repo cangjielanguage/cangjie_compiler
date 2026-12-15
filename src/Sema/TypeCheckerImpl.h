@@ -1215,7 +1215,7 @@ private:
      * Instantiate type parameters from enclosing declarations.
      */
     void InstantiatePartOfTheGenericParameters(
-        std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates);
+        std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates, const AST::CallExpr& ce, AST::ModalTy target);
     /**
      * Compare arguments and parameters. Choose the most consistent one.
      * Each parameter of the result must be the best match.
