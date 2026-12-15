@@ -159,6 +159,40 @@ bool NeedFurtherInstantiation(const std::vector<Ptr<Type>>& types)
     return types.empty() || HasIntersectionTy(types);
 }
 
+bool MaybeClassLike(const Ty& ty)
+{
+    if (!Ty::IsTyCorrect(&ty)) {
+        return false;
+    }
+    if (ty.IsClassLike()) {
+        return true;
+    }
+    if (!ty.IsGeneric()) {
+        return false;
+    }
+    std::vector<const GenericsTy*> worklist{static_cast<const GenericsTy*>(&ty)};
+    std::unordered_set<const GenericsTy*> visited;
+    while (!worklist.empty()) {
+        auto cur = worklist.back();
+        worklist.pop_back();
+        if (!cur || !visited.insert(cur).second) {
+            continue;
+        }
+        for (const auto& ub : cur->upperBounds) {
+            if (!ub) {
+                continue;
+            }
+            if (ub->IsClassLike() || ub->IsAny()) {
+                return true;
+            }
+            if (auto genUb = DynamicCast<const GenericsTy*>(ub.get())) {
+                worklist.push_back(genUb);
+            }
+        }
+    }
+    return false;
+}
+
 void ModifyTargetOfRef(RefExpr& re, Ptr<Decl> decl, const std::vector<Ptr<Decl>>& targets)
 {
     ReplaceTarget(&re, decl);
