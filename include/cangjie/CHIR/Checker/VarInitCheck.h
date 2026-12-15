@@ -31,6 +31,9 @@ private:
 
     bool CheckLoadToUninitedAllocation(const MaybeUninitDomain& state, const Load& load) const;
 
+    void CheckVArraySet(const MaybeUninitDomain& state, const Function& func, const Expression& expr,
+        const std::vector<MemberVarInfo>& members) const;
+
     bool CheckGetElementRefToUninitedAllocation(
         const MaybeUninitDomain& state, const GetElementRef& getElementRef) const;
 

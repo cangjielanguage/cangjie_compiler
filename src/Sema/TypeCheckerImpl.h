@@ -259,7 +259,7 @@ private:
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, Ptr<AST::Node> type);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::RefType& rt);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::QualifiedType& qt);
-    AST::ModalTy GetTyFromASTCFuncType(ASTContext& ctx, AST::RefType& rt);
+    AST::ModalTy GetTyFromASTCFuncType(ASTContext& ctx, const AST::Type& type);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::VArrayType& varrayType);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::TupleType& tupleType);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::FuncType& funcType);
@@ -1409,7 +1409,8 @@ private:
      */
     void CheckReferenceTypeLegality(ASTContext& ctx, AST::Type& t);
     void CheckRefType(ASTContext& ctx, AST::RefType& rt);
-    void CheckCFuncType(ASTContext& ctx, const AST::RefType& rt);
+    void CheckCFuncType(const AST::Type& type);
+    void CheckCFuncSignature(const AST::FuncType& type);
     void CheckTupleType(ASTContext& ctx, AST::TupleType& tt);
     void CheckFuncType(ASTContext& ctx, AST::FuncType& ft);
     void CheckOptionType(ASTContext& ctx, const AST::OptionType& ot);

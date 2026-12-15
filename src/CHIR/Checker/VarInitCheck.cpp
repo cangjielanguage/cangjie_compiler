@@ -146,6 +146,7 @@ void VarInitCheck::UseBeforeInitCheck(
         }
         auto initialFunc = callStack[0];
         auto curFunc = callStack.back();
+        CheckVArraySet(state, *curFunc, *expr, members);
         if (expr->GetExprKind() == ExprKind::LOAD) {
             if (CheckLoadToUninitedAllocation(state, *StaticCast<const Load*>(expr))) {
                 return;
@@ -178,6 +179,7 @@ void VarInitCheck::UseBeforeInitCheck(
 
     const auto actionOnTerminator = [this, func, &members](const MaybeUninitDomain& state, const Expression* terminator,
                                         std::optional<Block*>) {
+        CheckVArraySet(state, *func, *terminator, members);
         if (!func->IsConstructor()) {
             return;
         }
@@ -275,6 +277,27 @@ std::optional<size_t> IsGetElemRefViaDefMember(const Expression& expr, const Par
     return std::nullopt;
 }
 } // namespace
+
+void VarInitCheck::CheckVArraySet(const MaybeUninitDomain& state, const Function& func, const Expression& expr,
+    const std::vector<MemberVarInfo>& members) const
+{
+    auto intrinsic = DynamicCast<IntrinsicBase>(&expr);
+    if (!intrinsic || intrinsic->GetIntrinsicKind() != IntrinsicKind::VARRAY_SET) {
+        return;
+    }
+    auto base = intrinsic->GetArgs()[0];
+    if (state.IsMaybeUninitedAllocation(base).value_or(false)) {
+        auto identifier = base->GetSrcCodeIdentifier();
+        auto builder = diag.DiagnoseRefactor(
+            DiagKindRefactor::chir_used_before_initialization, ToPosition(expr.GetDebugLocation()), identifier);
+        AddMaybeInitedPosNote(builder, identifier, state.GetMaybeInitedPos(base));
+    } else if (func.IsConstructor() && base->IsLocalVar()) {
+        auto index = IsGetElemRefViaDefMember(*StaticCast<LocalVar>(base)->GetExpr(), *func.GetParam(0));
+        if (index) {
+            CheckUninitedDefMember(state, &expr, members, *index);
+        }
+    }
+}
 
 void VarInitCheck::CheckLoadToUninitedCustomDefMember(const MaybeUninitDomain& state,
     const Function* func, const Load* load, const std::vector<MemberVarInfo>& members) const

@@ -990,9 +990,15 @@ bool Ty::IsMetCType() const
 {
     if (Is<VArrayTy>(*this)) {
         CJC_ASSERT(!typeArgs.empty() && typeArgs[0].IsCorrect());
-        return typeArgs[0]->IsMetCType();
+        return !typeArgs[0]->IsUnit() && typeArgs[0]->IsMetCType();
     }
-    bool isCType = IsPrimitiveCType() || IsPointer() || IsCString() || IsCFunc() || IsCStructType();
+    if (IsCFunc()) {
+        const auto& func = StaticCast<FuncTy>(*this);
+        return func.retTy->IsMetCType() && std::all_of(func.paramTys.begin(), func.paramTys.end(), [](auto param) {
+            return !param->IsUnit() && param->IsMetCType();
+        });
+    }
+    bool isCType = IsPrimitiveCType() || IsPointer() || IsCString() || IsCStructType();
     // TYPE_FLOAT16 is used by AI and cannot be directly deleted.
     return isCType || kind == TypeKind::TYPE_QUEST;
 }

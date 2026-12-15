@@ -105,11 +105,35 @@ std::pair<bool, DataTy> MatchInheritedFunction(
     return {tyMgr.IsFuncParameterTypesIdentical(parentFunc, childFunc), parentTy};
 }
 
+/// Check that candidate accepts all generic arguments and const calls allowed by required.
+bool SatisfiesFunctionConstraints(TypeManager& tyMgr, const MemberSignature& required, const MemberSignature& candidate)
+{
+    if (required.decl->IsConst() && !candidate.decl->IsConst()) {
+        return false;
+    }
+    if (required.upperBounds.size() != candidate.upperBounds.size()) {
+        return false;
+    }
+    if (candidate.upperBounds.empty()) {
+        return true;
+    }
+    auto mapping = tyMgr.GenerateGenericMappingFromGeneric(*required.decl, *candidate.decl);
+    auto requiredBounds = UpdateUpperBoundsSet(tyMgr, required.upperBounds, mapping);
+    for (size_t i = 0; i < candidate.upperBounds.size(); ++i) {
+        auto candidateBounds = candidate.upperBounds[i];
+        candidateBounds.erase(tyMgr.GetAnyTy());
+        if (!AreChildBoundsLooser(requiredBounds[i], candidateBounds, tyMgr)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /// Complete the merge after the caller selects the declaration and type in result. Mark result as a replacement,
 /// merge generic bounds, retain the property with opposite mutability on conflict, and update the extension origin
 /// and interface status.
 void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const MemberSignature& parent,
-    const MemberSignature& child, bool inheritedInterfaces)
+    const MemberSignature& child, bool inheritedInterfaces, bool mergeBounds)
 {
     if (inheritedInterfaces && Is<PropDecl>(parent.decl)) {
         auto first = StaticCast<PropDecl>(parent.decl);
@@ -120,7 +144,7 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
         }
     }
     result.replaceOther = true;
-    if (inheritedInterfaces && parent.decl->IsFunc()) {
+    if (inheritedInterfaces && parent.decl->IsFunc() && mergeBounds) {
         MergeUpperBounds(tyMgr, result, result.decl == parent.decl ? child : parent);
     }
     if (!parent.extendDecl || !child.extendDecl) {
@@ -155,11 +179,14 @@ bool StructInheritanceChecker::ComputeInconsistentTypes(const MemberSignature& c
 {
     const auto& parentTy = StaticCast<FuncTy>(*parent.ty);
     const auto& childTy = StaticCast<FuncTy>(*child.ty);
-    bool isValidOverride = parent.decl->TestAttr(Attribute::ABSTRACT) || !child.decl->TestAttr(Attribute::ABSTRACT);
+    bool parentAbstract = parent.decl->TestAttr(Attribute::ABSTRACT);
+    bool childAbstract = child.decl->TestAttr(Attribute::ABSTRACT);
+    bool isValidOverride = parentAbstract || !childAbstract;
     bool consistent = isValidOverride && AreReturnTypesCompatible(parentTy, childTy);
     bool bothInterfaceMembers = inheritedInterfaces && child.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL &&
         parent.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL;
-    if (bothInterfaceMembers && AreReturnTypesCompatible(childTy, parentTy)) {
+    // An abstract declaration cannot narrow the return type of a default implementation.
+    if (bothInterfaceMembers && (!parentAbstract || childAbstract) && AreReturnTypesCompatible(childTy, parentTy)) {
         updated.ty = parent.ty;
         return true;
     }
@@ -188,22 +215,49 @@ void StructInheritanceChecker::ComputeInconsistentPropTypes(const MemberSignatur
     }
 }
 
-/// Merge child into the first matching entry in inheritedMembers or insert a new entry. Record type and mutability
-/// conflicts for later diagnosis. Native FFI checks may emit diagnostics even for candidates that do not match.
-/// inheritedInterfaces also applies when merging generic upper bounds.
+bool StructInheritanceChecker::TryMergeInterfaceFunctionConstraints(const MemberSignature& parent,
+    const MemberSignature& child, MemberSignature& updated, bool& replaceParent) const
+{
+    const auto& required = replaceParent ? parent : child;
+    const auto& candidate = replaceParent ? child : parent;
+    if (SatisfiesFunctionConstraints(typeManager, required, candidate)) {
+        return true;
+    }
+    if (!required.decl->TestAttr(Attribute::ABSTRACT)) {
+        return false;
+    }
+
+    // Keep the abstract signature when it represents both contracts.
+    auto candidateTy = StaticCast<FuncTy>(candidate.ty);
+    auto requiredTy = StaticCast<FuncTy>(required.ty);
+    if (!AreReturnTypesCompatible(*candidateTy, *requiredTy) ||
+        !SatisfiesFunctionConstraints(typeManager, candidate, required)) {
+        return false;
+    }
+    replaceParent = !replaceParent;
+    updated = child;
+    return true;
+}
+
+/// Merge child with matching inherited signatures, retaining unmet requirements for later diagnosis.
 void StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
     MemberMap& inheritedMembers, const MemberSignature& child, bool inheritedInterfaces)
 {
-    MemberSignature updated = child;
     bool needImplement = child.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL || inheritedInterfaces;
     auto [begin, end] = inheritedMembers.equal_range(child.decl->identifier);
-    std::vector<ModalTy> inconsistentTypes;
+    auto merged = inheritedMembers.end();
     for (auto it = begin; it != end; ++it) {
         auto parent = it->second;
         if (parent.decl->astKind != child.decl->astKind) {
             continue;
         }
+        MemberSignature updated = merged == inheritedMembers.end() ? child : merged->second;
+        std::vector<ModalTy> inconsistentTypes;
+        bool parentAbstract = parent.decl->TestAttr(Attribute::ABSTRACT);
+        bool childAbstract = child.decl->TestAttr(Attribute::ABSTRACT);
+        bool replaceParent = parentAbstract || !childAbstract;
         bool shouldUpdate = true;
+        bool checkedInterfaceConstraints = false;
         bool inconsistentType = needImplement && (parent.ty != child.ty || parent.thisMode != child.thisMode);
         if (parent.decl->IsFunc()) {
             std::tie(shouldUpdate, parent.ty) = MatchInheritedFunction(typeManager, parent, child);
@@ -211,6 +265,11 @@ void StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
                 auto consistent = ComputeInconsistentTypes(
                     child, parent, updated, inheritedInterfaces, inconsistentTypes);
                 inconsistentType = inconsistentType && !consistent;
+                checkedInterfaceConstraints = (parentAbstract || childAbstract) &&
+                    parent.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL &&
+                    child.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL;
+                shouldUpdate = !checkedInterfaceConstraints ||
+                    TryMergeInterfaceFunctionConstraints(parent, child, updated, replaceParent);
             }
         } else if (parent.decl->astKind == ASTKind::PROP_DECL) {
             ComputeInconsistentPropTypes(child, parent, inconsistentTypes);
@@ -223,22 +282,31 @@ void StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
         }
 
         CheckNativeFFI(parent, child);
-
         if (!shouldUpdate) {
             continue;
         }
-        if (parent.decl->TestAttr(Attribute::ABSTRACT) || !child.decl->TestAttr(Attribute::ABSTRACT)) {
+        if (replaceParent) {
             it->second = updated;
         }
         if (needImplement && (!parent.inconsistentTypes.empty() || inconsistentType)) {
             UpdateInconsistentTypes(it->second, parent, inconsistentTypes);
         }
         auto& result = it->second;
-        MergeInheritedMember(typeManager, result, parent, child, inheritedInterfaces);
+        MergeInheritedMember(typeManager, result, parent, child, inheritedInterfaces, !checkedInterfaceConstraints);
         result.shouldBeImplemented = RequiresExplicitImplementation(parent, child, result.isInheritedInterface);
-        return;
+        if (!parent.decl->IsFunc() || childAbstract || !replaceParent) {
+            return;
+        }
+        // A concrete implementation can satisfy several retained interface signatures.
+        if (merged != inheritedMembers.end()) {
+            result.shouldBeImplemented = result.shouldBeImplemented || merged->second.shouldBeImplemented;
+            inheritedMembers.erase(merged);
+        }
+        merged = it;
     }
-    inheritedMembers.emplace(child.decl->identifier, updated);
+    if (merged == inheritedMembers.end()) {
+        inheritedMembers.emplace(child.decl->identifier, child);
+    }
 }
 
 /// Instantiate copies of otherMembers for structTy, including their generic bounds, and merge them into members.

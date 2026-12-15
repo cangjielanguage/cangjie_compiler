@@ -252,7 +252,7 @@ void TypeChecker::TypeCheckerImpl::CheckRefType(ASTContext& ctx, RefType& rt)
         return;
     }
     if (auto ref = DynamicCast<BuiltInDecl>(&*target); ref && ref->type == BuiltInType::CFUNC) {
-        CheckCFuncType(ctx, rt);
+        CheckCFuncType(rt);
         return;
     }
     // Type must have typeArguments when its target is a generic type declaration.
@@ -269,25 +269,23 @@ void TypeChecker::TypeCheckerImpl::CheckRefType(ASTContext& ctx, RefType& rt)
     CheckRefTypeWithRealTarget(rt);
 }
 
-void TypeChecker::TypeCheckerImpl::CheckCFuncType(ASTContext& ctx, const RefType& rt)
+void TypeChecker::TypeCheckerImpl::CheckCFuncType(const Type& type)
 {
-    (void)ctx;
-    auto args = rt.GetTypeArgs();
-    // do not check invalid CFunc type.
+    auto args = type.GetTypeArgs();
     if (args.size() != 1) {
         return;
     }
-    auto arg = DynamicCast<FuncType>(args[0]);
-    if (!arg) {
-        return;
+    if (auto signature = DynamicCast<FuncType>(args[0])) {
+        CheckCFuncSignature(*signature);
     }
-    for (auto& it : arg->paramTypes) {
-        CheckCFuncParamType(*it);
+}
+
+void TypeChecker::TypeCheckerImpl::CheckCFuncSignature(const FuncType& type)
+{
+    for (const auto& param : type.paramTypes) {
+        CheckCFuncParamType(*param);
     }
-    if (!arg->retType->GetTy().IsCorrect()) {
-        return;
-    }
-    CheckCFuncReturnType(*arg->retType);
+    CheckCFuncReturnType(*type.retType);
 }
 
 bool TypeChecker::TypeCheckerImpl::CheckRefExprCheckTyArgs(const RefType& rt, [[maybe_unused]] const Decl& target)
@@ -332,16 +330,9 @@ void TypeChecker::TypeCheckerImpl::CheckFuncType(ASTContext& ctx, FuncType& ft)
     }
     CJC_NULLPTR_CHECK(ft.retType);
     CheckReferenceTypeLegality(ctx, *ft.retType);
-    if (!ft.isC) {
-        return;
+    if (ft.isC) {
+        CheckCFuncSignature(ft);
     }
-    for (auto& it : ft.paramTypes) {
-        CheckCFuncParamType(*it);
-    }
-    if (!ft.retType->GetTy().IsCorrect()) {
-        return;
-    }
-    CheckCFuncReturnType(*ft.retType);
 }
 
 void TypeChecker::TypeCheckerImpl::CheckCFuncReturnType(const Type& type)
@@ -374,6 +365,10 @@ void TypeChecker::TypeCheckerImpl::CheckQualifiedType(const ASTContext& ctx, Qua
     auto sym = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, qt.scopeName);
     if (!IsLegalAccess(sym, *target, qt, importManager, typeManager)) {
         diag.Diagnose(qt, DiagKind::sema_invalid_access_control, target->identifier.Val());
+    }
+    if (auto builtin = DynamicCast<BuiltInDecl>(target); builtin && builtin->type == BuiltInType::CFUNC) {
+        CheckCFuncType(qt);
+        return;
     }
     // Type must have typeArguments when its target is a generic type declaration.
     if (!IsGenericTypeWithTypeArgs(qt)) {

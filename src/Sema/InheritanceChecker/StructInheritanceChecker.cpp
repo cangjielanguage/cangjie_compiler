@@ -229,6 +229,10 @@ bool CompMemberSignatureByPosAndTy(Ptr<const MemberSignature> m1, Ptr<const Memb
     return CompTyByNames(m1->ty, m2->ty);
 }
 
+} // namespace
+
+namespace Cangjie {
+
 bool AreChildBoundsLooser(const std::unordered_set<DataTy>& parentUppers,
     const std::unordered_set<DataTy>& childUppers, TypeManager& typeManager)
 {
@@ -249,10 +253,6 @@ bool AreChildBoundsLooser(const std::unordered_set<DataTy>& parentUppers,
     }
     return true;
 }
-
-} // namespace
-
-namespace Cangjie {
 
 std::vector<std::unordered_set<DataTy>> GetAllGenericUpperBounds(TypeManager& tyMgr, const Decl& decl)
 {

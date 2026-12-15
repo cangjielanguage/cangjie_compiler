@@ -134,7 +134,8 @@ bool IsStructOrCStruct(const Type& type, bool includeNormalStruct)
 bool IsOptionalCType(const Type& type, bool includeNormalStruct)
 {
     if (auto varray = Cangjie::DynamicCast<const VArrayType*>(&type)) {
-        return IsOptionalCType(*varray->GetElementType(), includeNormalStruct);
+        return !varray->GetElementType()->IsUnit() &&
+            IsOptionalCType(*varray->GetElementType(), includeNormalStruct);
     } else if (auto tuple = Cangjie::DynamicCast<const TupleType*>(&type)) {
         for (auto t : tuple->GetElementTypes()) {
             if (!IsOptionalCType(*t, includeNormalStruct)) {
@@ -151,7 +152,7 @@ bool IsOptionalCType(const Type& type, bool includeNormalStruct)
             return false;
         }
         for (auto t : cf->GetParamTypes()) {
-            if (!IsOptionalCType(*t, includeNormalStruct)) {
+            if (t->IsUnit() || !IsOptionalCType(*t, includeNormalStruct)) {
                 return false;
             }
         }
