@@ -352,12 +352,13 @@ Ptr<Value> Translator::TransformThisType(Value& rawThis, Type& expectedTy, Lambd
         1. in class's member function, `this` is ref type
         2. in struct's mut member function, `this` is ref type
         3. in struct's immut member function, `this` is struct type
-        considered cangjie rules, there are five cases for transform:
+        considering Cangjie rules, there are six cases for the transform:
         a. struct& -> struct
         b. struct& -> struct&
         c. struct -> struct
         d. class& -> class&
         e. class& -> sub class& or super class&
+        f. struct& or struct -> interface&
         cangjie rules:
         1. struct can't inheritance struct, only interface
             so struct type doesn't have sub struct or super struct
@@ -368,18 +369,20 @@ Ptr<Value> Translator::TransformThisType(Value& rawThis, Type& expectedTy, Lambd
     if (rawThis.GetType() == &expectedTy) {
         return &rawThis;
     }
-    // case a
+    auto thisValue = &rawThis;
+    // Load the actual struct before converting it to the method owner's type.
+    // The owner can be an interface, whose reference cannot be loaded from S&.
     if (rawThis.GetType()->IsRef() && StaticCast<RefType*>(rawThis.GetType())->GetBaseType()->IsStruct()) {
-        CJC_ASSERT(StaticCast<RefType*>(rawThis.GetType())->GetBaseType() == &expectedTy);
-        auto load = builder.CreateExpression<Load>(&expectedTy, &rawThis, curLambda.GetParentBlock());
+        auto structTy = StaticCast<RefType*>(rawThis.GetType())->GetBaseType();
+        auto load = builder.CreateExpression<Load>(structTy, &rawThis, curLambda.GetParentBlock());
         // this is really hack, should change this
         // `load` or `typecast` must be created before lambda, or we will get wrong llvm ir, and core dump in llvm-opt
         load->MoveBefore(&curLambda);
-        return load->GetResult();
+        thisValue = load->GetResult();
     }
-    // case e
+    // case e, f
     auto [castedVal, newExprs] =
-        CHIR::TypeCastOrBoxIfNeeded(rawThis, expectedTy, builder, *curLambda.GetParentBlock());
+        CHIR::TypeCastOrBoxIfNeeded(*thisValue, expectedTy, builder, *curLambda.GetParentBlock());
     // this is really hack, should change this
     // `load` or `typecast` must be created before lambda, or we will get wrong llvm ir, and core dump in llvm-opt
     for (auto expr : newExprs) {
