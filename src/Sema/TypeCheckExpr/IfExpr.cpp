@@ -80,6 +80,10 @@ ModalTy TypeChecker::TypeCheckerImpl::SynIfExpr(const CheckerContext& ctx, IfExp
             diag.Diagnose(ie, DiagKind::sema_diag_report_error_message, errMsg).AddNote(*optErrs);
         }
     }
+    if (ie.TyMode().local == Mode::FULL && !typeManager.IsCopyType(ie.DataTy()) &&
+        HasExternalLocalBranch(ctx.Ctx(), ie)) {
+        ie.SetTy(ie.GetTy().With(ModalInfo{Mode::HALF}));
+    }
     return ie.GetTy();
 }
 

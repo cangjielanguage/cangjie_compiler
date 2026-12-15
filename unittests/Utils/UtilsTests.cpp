@@ -1007,3 +1007,27 @@ TEST(UtilsTest, HashString64)
     EXPECT_NE(HashString64("altGlyph"), HashString64("altglyph"));
     EXPECT_NE(HashString64("mmm0qrst"), HashString64("mmmpqrst"));
 }
+
+TEST(RootPackageTest, CompareCompleteRoots)
+{
+    EXPECT_TRUE(IsSameRootPackage("foo", "foo.sub"));
+    EXPECT_FALSE(IsSameRootPackage("foo", "foobar"));
+    EXPECT_FALSE(IsSameRootPackage("foobar", "foo"));
+    EXPECT_FALSE(IsSameRootPackage("net", "network"));
+    EXPECT_TRUE(IsSameRootPackage("org::foo.a", "org::foo.b"));
+    EXPECT_FALSE(IsSameRootPackage("org::foo", "org::foobar"));
+    EXPECT_FALSE(IsSameRootPackage("org::foo", "other::foo"));
+    EXPECT_TRUE(IsSameRootPackage("`foo.a`", "`foo.a`.b"));
+    EXPECT_FALSE(IsSameRootPackage("`foo.a`", "`foo.b`"));
+    EXPECT_FALSE(IsSameRootPackage("org::`foo.a`", "org::`foo.b`"));
+    EXPECT_TRUE(IsSameRootPackage("foo$test", "foo"));
+    EXPECT_TRUE(IsSameRootPackage("foo", "foo$test"));
+    EXPECT_FALSE(IsSameRootPackage("foobar$test", "foo"));
+    EXPECT_FALSE(IsSameRootPackage("foo$testing", "foo"));
+    EXPECT_FALSE(IsSameRootPackage("$test", "default"));
+    EXPECT_TRUE(IsSameRootPackage("foo.sub$test", "foo"));
+    EXPECT_FALSE(IsSameRootPackage("", "default"));
+    EXPECT_FALSE(IsSameRootPackage("", ""));
+    EXPECT_FALSE(IsSameRootPackage(".a", ".b"));
+    EXPECT_FALSE(IsSameRootPackage("foo.`sub", "foo"));
+}

@@ -27,6 +27,7 @@
 #include <queue>
 
 #include "cangjie/AST/Node.h"
+#include "cangjie/Basic/SourceManager.h"
 #include "cangjie/Parse/Parser.h"
 #include "cangjie/Utils/StdUtils.h"
 
@@ -196,6 +197,30 @@ std::string GetRootPackageName(const std::string& fullPackageName)
         return fullPackageName.substr(0, dotPos + 1);
     }
     return fullPackageName;
+}
+
+bool IsSameRootPackage(const std::string& lhs, const std::string& rhs)
+{
+    if (lhs.empty() || rhs.empty()) {
+        return false; // GetRootPackageName maps an absent name to "default".
+    }
+    auto normalizedRoot = [](const std::string& name) {
+        // --test-only adds the suffix to the full package name, not its root.
+        const auto& suffix = SourceManager::testPkgSuffix;
+        const bool isTest = name.size() >= suffix.size() &&
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+        if (isTest && name.size() == suffix.size()) {
+            return std::string{};
+        }
+        auto root = GetRootPackageName(isTest ? name.substr(0, name.size() - suffix.size()) : name);
+        if (!root.empty() && root.back() == '.') {
+            root.pop_back();
+        }
+        // Do not trust a partial quoted identifier returned at a dot boundary.
+        return std::count(root.begin(), root.end(), '`') % 2 == 0 ? root : std::string{};
+    };
+    auto root = normalizedRoot(lhs);
+    return !root.empty() && root == normalizedRoot(rhs);
 }
 
 #ifdef _WIN32

@@ -348,6 +348,7 @@ The `build` option builds the project files. It provides the following secondary
 - `--build-cjdb`: Enables building the Cangjie debugger.
 - `--enable-sanitize-option`: Make cjc option `--sanitize` visible to developer, in order to build sanitizer version cangjie code.
 - `--cjlib-sanitizer-support`： Build santizer version of cangjie library，you should use it along with `--product=libs` option. Valid values: `asan`, `tsan` or `hwasan`.
+- `-W`: Builds without `-Wall` and `-Werror`, so warnings are no longer treated as errors. By default these warning options are enabled.
 
 ### `install` Option
 

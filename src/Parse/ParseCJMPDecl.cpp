@@ -107,6 +107,13 @@ void MPParserImpl::SetCompileOptions(const GlobalOptions& globalOpts)
 bool MPParserImpl::CheckCJMPModifiers(const std::set<AST::Modifier>& modifiers) const
 {
     auto currentFile = ref->currentFile;
+    // The libast entry points (std.ast.parseDecl/parseDeclFragment) parse a token stream directly instead of going
+    // through ParseTopLevel, so currentFile is never set. CJMP modifier validation needs the file to report
+    // diagnostics and to record package-level flags; without it, skip the check rather than dereference a null
+    // file (which crashed the process on input like "common class A { common func f(): Unit }").
+    if (currentFile == nullptr) {
+        return true;
+    }
     if (HasModifier(modifiers, TokenKind::SPECIFIC)) {
         if (!CompilePlatform() && !CompileCommon()) {
             ref->diag.DiagnoseRefactor(DiagKindRefactor::parse_unexpected_cjmp_decl, *currentFile);

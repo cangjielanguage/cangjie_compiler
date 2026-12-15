@@ -2149,6 +2149,9 @@ void TypeChecker::TypeCheckerImpl::PostTypeCheck(std::vector<Ptr<ASTContext>>& c
         // Because of the cjlint checking policy, desugar of propDecl should be done in sema stage for now.
         DesugarForPropDecl(*ctx->curPackage);
         CheckModalType(*ctx, *ctx->curPackage);
+        if (ci->invocation.globalOptions.enableLocalMode) {
+            InsertExclaveForCopyReturns(*ctx->curPackage);
+        }
         CheckConstEvaluation(*ctx->curPackage);
         MarkImplicitUsedFunctions(*ctx->curPackage);
         // Collect program entry separately.

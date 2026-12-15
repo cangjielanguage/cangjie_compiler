@@ -5,6 +5,7 @@
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
 #include "cangjie/CHIR/AST2CHIR/TranslateASTNode/Translator.h"
+#include "cangjie/AST/Walker.h"
 
 using namespace Cangjie::CHIR;
 using namespace Cangjie;
@@ -145,10 +146,23 @@ void Translator::TranslateFinallyRethrowFlows(const AST::Block& finally)
     auto exceptionBlock = currentBlock;
     Translator exceptionTrans = *this; // Copy a translator for exception finally.
     CJC_ASSERT(!exceptionTrans.finallyContext.empty());
+    exceptionTrans.rethrowFinallyBlocks.emplace(exceptionTrans.finallyContext.top().finallyBlock);
     // Clear control flows before generating finally for rethrow flow.
     for (auto& it : exceptionTrans.finallyContext.top().controlFlowBlocks) {
         it.clear();
     }
+    // Copy returns desugar to a block ending in exclave. Preserve their return semantics in this clone,
+    // including when rethrowFinallyBlocks leaves no pending finally for ordinary exclave translation.
+    AST::ConstWalker(&finally, [&exceptionTrans](auto node) {
+        auto returned = DynamicCast<AST::ReturnExpr>(node);
+        auto block = returned ? DynamicCast<AST::Block>(returned->desugarExpr.get()) : nullptr;
+        if (block && !block->body.empty()) {
+            if (auto exclave = DynamicCast<AST::ExclaveExpr>(block->body.back().get())) {
+                exceptionTrans.rethrowReturnExclaves.emplace(exclave);
+            }
+        }
+        return AST::VisitAction::WALK_CHILDREN;
+    }).Walk();
     currentBlock->SetExceptions({});
     auto baseETy = builder.GetType<RefType>(builder.GetObjectTy());
     auto exception = CreateAndAppendExpression<GetException>(baseETy, currentBlock)->GetResult();
@@ -178,13 +192,15 @@ void Translator::TranslateFinallyRethrowFlows(const AST::Block& finally)
         auto errBB = tryCatchContext.top();
         CreateAndAppendTerminator<RaiseException>(eVal, errBB, endCatchBB);
     }
-    // The control flows recorded during generating rethrow finally should be redirected to end of rethrow.
-    auto& [_, outerControlBlocks] = exceptionTrans.finallyContext.top();
-    for (size_t i = 0; i < outerControlBlocks.size(); ++i) {
-        auto& info = outerControlBlocks[i];
-        // Generate goto rethrow exception for other type of control flows.
-        for (auto [prevBlock, _1] : info) {
-            CreateAndAppendTerminator<GoTo>(endCatchBB, prevBlock);
+    RedirectFinallyRethrowFlows(exceptionTrans.finallyContext.top(), endCatchBB);
+}
+
+// Every non-throwing exit from the rethrow clone must propagate the pending exception.
+void Translator::RedirectFinallyRethrowFlows(const FinallyControlVal& controlInfo, Ptr<Block> rethrowBlock)
+{
+    for (const auto& info : controlInfo.controlFlowBlocks) {
+        for (const auto& flow : info) {
+            CreateAndAppendTerminator<GoTo>(rethrowBlock, flow.first);
         }
     }
 }

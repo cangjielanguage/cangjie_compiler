@@ -100,8 +100,12 @@ ModalTy TypeChecker::TypeCheckerImpl::SynTryExpr(ASTContext& ctx, TryExpr& te)
     isWellTyped = optJTy.has_value() && isWellTyped;
     isWellTyped = ChkTryExprFinallyBlock(ctx, te) && isWellTyped;
 
-    te.SetTy(isWellTyped ? optJTy.value() : ModalTy{TypeManager::GetInvalidTy()});
-    return te.GetTy();
+    auto ty = isWellTyped ? optJTy.value() : ModalTy{TypeManager::GetInvalidTy()};
+    if (!typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, te)) {
+        ty = ty.With(ModalInfo{Mode::HALF});
+    }
+    te.SetTy(ty);
+    return ty;
 }
 
 std::optional<ModalTy> TypeChecker::TypeCheckerImpl::SynTryExprCatchesAndHandles(ASTContext& ctx, TryExpr& te)

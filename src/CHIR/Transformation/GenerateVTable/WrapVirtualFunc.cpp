@@ -347,6 +347,8 @@ Function* WrapVirtualFunc::CreateVirtualWrapperIfNeeded(const VirtualMethodInfo&
         funcIdentifier, funcSrcIdentifier, rawMangledName, packageName, genericTable.funcGenericTypeParams);
     wrapperFunc->Set<WrappedRawMethod>(curFunc);
     wrapperFunc->AppendAttributeInfo(curFunc->GetAttributeInfo());
+    // A forwarding wrapper executes in its caller's region.
+    wrapperFunc->EnableAttr(Attribute::EXCLAVE);
     wrapperFunc->EnableAttr(Attribute::NO_REFLECT_INFO);
     wrapperFunc->EnableAttr(Attribute::NO_DEBUG_INFO);
     if (isImported && !parentIsFromExtend) {

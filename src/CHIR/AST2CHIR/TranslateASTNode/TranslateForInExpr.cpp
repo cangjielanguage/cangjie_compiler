@@ -638,8 +638,17 @@ void Translator::GenerateSignalCheckForThrow()
     auto delayExitSignalVal =
         CreateAndAppendExpression<Load>(builder.GetInt64Ty(), delayExitSignal, currentBlock);
     delayExitSignalVal->Set<GeneratedFromForIn>(true);
-    auto hasThrow = CreateAndAppendExpression<BinaryExpression>(
-        builder.GetBoolTy(), BinaryExprKind::GT, delayExitSignalVal->GetResult(), constZero->GetResult(), currentBlock);
+    // A return contributes an even delay exit level (2 for each enclosing for-in), a throw
+    // contributes an odd one (2 * n + 1). Only an odd level means a throw is pending here; an
+    // even non-zero level is a return that still has to leave the outer for-in loops, and it
+    // must not be rethrown as the current exception, which does not exist on a return path.
+    auto constOne = CreateAndAppendConstantExpression<IntLiteral>(builder.GetInt64Ty(), *currentBlock, 1UL);
+    constOne->Set<GeneratedFromForIn>(true);
+    auto throwLevelBit = CreateAndAppendExpression<BinaryExpression>(builder.GetInt64Ty(),
+        BinaryExprKind::BITAND, delayExitSignalVal->GetResult(), constOne->GetResult(), currentBlock);
+    throwLevelBit->Set<GeneratedFromForIn>(true);
+    auto hasThrow = CreateAndAppendExpression<BinaryExpression>(builder.GetBoolTy(), BinaryExprKind::NOTEQUAL,
+        throwLevelBit->GetResult(), constZero->GetResult(), currentBlock);
     auto throwBB = CreateBlock(); // if throw check is true, rethrow it to outer Exception block
     auto exception = CreateAndAppendExpression<GetException>(builder.GetType<RefType>(builder.GetObjectTy()), throwBB);
     auto baseETy = builder.GetType<RefType>(builder.GetObjectTy());

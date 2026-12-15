@@ -14,6 +14,7 @@
 #include "IRBuilder.h"
 #include "Utils/BlockScopeImpl.h"
 #include "Utils/CGUtils.h"
+#include "Utils/ModalWrite.h"
 #include "cangjie/CHIR/IR/Value/Value.h"
 #include "cangjie/Utils/ProfileRecorder.h"
 
@@ -552,6 +553,11 @@ void ReplaceFunction(CGModule& cgMod)
         }
         /// step2: alloca memory for `this` with TypeInfo
         auto thisCHIRType = DeRef(item.thisParamType);
+        /// The temporary copy of `this` and the write-back may both target a local-region
+        /// object. In that case the aggregate barrier has to register region -> heap edges,
+        /// which only the maybe-local barrier does; the plain barrier would silently drop them.
+        auto writeKind = thisCHIRType->IsLocalRegion(chirBuilder) ? ModalWriteKind::MAYBE_LOCAL
+                                                                  : ModalWriteKind::NONE;
         cgMod.GetCGContext().genericParamsCacheMap[irBuilder.GetInsertFunction()].clear();
         cgMod.GetCGContext().genericParamsSizeBlockLevelCacheMap[irBuilder.GetInsertBlock()].clear();
         auto thisParamTypeInfo = irBuilder.CreateTypeInfo(thisCHIRType);
@@ -568,9 +574,10 @@ void ReplaceFunction(CGModule& cgMod)
                 auto load = irBuilder.CreateEntryAlloca(thisType);
                 (void)irBuilder.CreateCJMemSetStructWith0(load);
                 irBuilder.CallGCReadAgg(structType, {load, basePtr, thisParamWithoutTI, size64});
-                irBuilder.CallGCWriteAgg(structType, {thisParamWithTI, payloadPtr, load, size64});
+                irBuilder.CallGCWriteAgg(structType, {thisParamWithTI, payloadPtr, load, size64}, writeKind);
             } else {
-                irBuilder.CallGCWriteAgg(structType, {thisParamWithTI, payloadPtr, thisParamWithoutTI, size64});
+                irBuilder.CallGCWriteAgg(
+                    structType, {thisParamWithTI, payloadPtr, thisParamWithoutTI, size64}, writeKind);
             }
         } else {
             irBuilder.CreateMemCpy(payloadPtr, llvm::MaybeAlign(), thisParamWithoutTI, llvm::MaybeAlign(), size32);
@@ -606,7 +613,7 @@ void ReplaceFunction(CGModule& cgMod)
             auto load = irBuilder.CreateEntryAlloca(thisType);
             (void)irBuilder.CreateCJMemSetStructWith0(load);
             irBuilder.CallGCReadAgg(structType, {load, thisParamWithTI, payloadPtr, size64});
-            irBuilder.CallGCWriteAgg(structType, {basePtr, thisParamWithoutTI, load, size64});
+            irBuilder.CallGCWriteAgg(structType, {basePtr, thisParamWithoutTI, load, size64}, writeKind);
         } else {
             irBuilder.CreateMemCpy(thisParamWithoutTI, llvm::MaybeAlign(), payloadPtr, llvm::MaybeAlign(), size32);
         }

@@ -347,6 +347,7 @@ python3 build.py install;
 - `--build-cjdb`：开启构建仓颉调试器。
 - `--enable-sanitize-option`: 使 cjc 选项 `--sanitize` 对开发者可见，用于构建 sanitizer 版本。
 - `--cjlib-sanitizer-support`： 构建 sanitizer 版本仓颉库，需配合 `--product=libs` 使用。可选项有 `asan`, `tsan` 和 `hwasan`。
+- `-W`：编译时不加 `-Wall` 和 `-Werror`，告警不再视为错误。默认会加这两个告警选项。
 
 ### `install` 选项
 

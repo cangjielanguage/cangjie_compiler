@@ -3834,3 +3834,29 @@ main(): Int64 {
     ASSERT_NE(file, nullptr);
     EXPECT_EQ(diag.GetErrorCount(), 1);
 }
+
+// std.ast.parseDecl() parses a token stream without going through ParseTopLevel, so the parser has no current file
+// context. A common/specific modifier on a member inside a class body must not dereference that null file context.
+TEST(ParserTest2, ParseCommonMemberWithoutFileContext)
+{
+    DiagnosticEngine diag{};
+    SourceManager sm;
+    diag.SetSourceManager(&sm);
+    diag.SetDiagnoseStatus(true);
+    diag.DisableScopeCheck();
+    diag.SetDisableWarning(true);
+    diag.EnableCheckRangeErrorCodeRatherICE();
+    GlobalOptions options;
+    const std::string code = "common class A { common func f(): Unit }";
+    Parser parser(code, diag, sm, {0, 1, 1}, false, &options);
+    auto decl = parser.ParseDecl(ScopeKind::UNKNOWN_SCOPE);
+    ASSERT_NE(decl, nullptr);
+    EXPECT_EQ(decl->astKind, ASTKind::CLASS_DECL);
+    auto* classDecl = DynamicCast<ClassDecl*>(decl.get());
+    ASSERT_NE(classDecl, nullptr);
+    EXPECT_TRUE(classDecl->TestAttr(Attribute::COMMON));
+    ASSERT_EQ(classDecl->body->decls.size(), 1);
+    auto& member = classDecl->body->decls[0];
+    EXPECT_EQ(member->astKind, ASTKind::FUNC_DECL);
+    EXPECT_TRUE(member->TestAttr(Attribute::COMMON));
+}
