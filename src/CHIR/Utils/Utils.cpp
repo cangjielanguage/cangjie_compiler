@@ -1630,6 +1630,9 @@ BuiltinType* GetBuiltinTypeWithVTable(BuiltinType& type, CHIRBuilder& builder)
     if (type.IsCPointer()) {
         return builder.GetType<CPointerType>(builder.GetUnitTy());
     }
+    if (auto arrayType = DynamicCast<VArrayType>(&type)) {
+        return builder.GetType<VArrayType>(builder.GetUnitTy(), arrayType->GetSize());
+    }
     return &type;
 }
 

@@ -18,7 +18,7 @@ Ptr<Value> Translator::Visit(const AST::ArrayExpr& array)
         CJC_ASSERT(array.args.size() == 1);
         CJC_ASSERT(!array.GetTy()->typeArgs.empty());
 
-        if (array.args[0]->GetTy()->IsFunc()) {
+        if (array.args[0]->name.Empty()) {
             // Case A: "VArray<Int64, $5>({i => i})"
             return InitVArrayByLambda(array);
         } else {
@@ -84,18 +84,13 @@ CHIR::Type* Translator::GetExactParentType(
         result =
             classTy->GetExactParentType(funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
     } else {
-        std::unordered_map<const GenericType*, Type*> replaceTable;
-        auto classInstArgs = fuzzyParentType.GetTypeArgs();
         auto extendDefs = fuzzyParentType.GetExtends(&builder);
         CJC_ASSERT(!extendDefs.empty());
         // extend def
         for (auto ex : extendDefs) {
-            auto classGenericArgs = ex->GetExtendedType()->GetTypeArgs();
-            CJC_ASSERT(classInstArgs.size() == classGenericArgs.size());
-            for (size_t i = 0; i < classInstArgs.size(); ++i) {
-                if (auto genericTy1 = DynamicCast<GenericType*>(classGenericArgs[i])) {
-                    replaceTable.emplace(genericTy1, classInstArgs[i]);
-                }
+            auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(fuzzyParentType);
+            if (!matched) {
+                continue;
             }
             auto func = ex->GetExpectedFunc(
                 funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);

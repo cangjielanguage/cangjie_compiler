@@ -507,6 +507,11 @@ void TypeChecker::TypeCheckerImpl::GetTypeArgsOfType(Ptr<Type> type, std::vector
             GetTypeArgsOfType(ty->desugarType.get(), params);
             break;
         }
+        case ASTKind::VARRAY_TYPE: {
+            auto ty = StaticCast<VArrayType>(type);
+            GetTypeArgsOfType(ty->typeArgument.get(), params);
+            break;
+        }
         default:
             break;
     }

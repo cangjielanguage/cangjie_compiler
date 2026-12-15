@@ -410,6 +410,10 @@ DataTy TypeManager::TyInstantiator::Instantiate(Ty& ty)
         }
         case TypeKind::TYPE_ARRAY:
             return GetInstantiatedArrayTy(StaticCast<ArrayTy>(ty));
+        case TypeKind::TYPE_VARRAY: {
+            auto& arrayTy = StaticCast<VArrayTy>(ty);
+            return tyMgr.GetVArrayTy(*Instantiate(arrayTy.TyArg(0)), arrayTy.size);
+        }
         case TypeKind::TYPE_POINTER:
             return GetInstantiatedPointerTy(StaticCast<PointerTy>(ty));
         case TypeKind::TYPE_STRUCT:
@@ -2317,6 +2321,8 @@ DataTy TypeManager::GetTyForExtendMap(Ty& ty)
     auto baseTy = &ty;
     if (ty.IsArray()) {
         baseTy = GetArrayTy();
+    } else if (auto arrayTy = DynamicCast<VArrayTy>(&ty)) {
+        baseTy = GetVArrayTy(*GetInvalidTy(), arrayTy->size);
     } else if (ty.IsPointer()) {
         baseTy = GetPointerTy(GetInvalidTy());
     } else if (genericTy != nullptr) {

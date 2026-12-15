@@ -1857,16 +1857,18 @@ void BCHIRInterpreter::InterpretVArrayGet()
     std::vector<IVal> path;
     interpStack.ArgsPop(pathSize, path);
     auto array = interpStack.ArgsPop<IArray>();
-    for (size_t i = 0; i < pathSize - 1; ++i) {
+    for (size_t i = 0; i < pathSize; ++i) {
         auto arrayIndex = IValUtils::Get<IInt64>(path[i]).content;
-        array = IValUtils::Get<IArray>(array.content[static_cast<size_t>(arrayIndex)]);
-    }
-    auto finalIndex = IValUtils::Get<IInt64>(path[static_cast<size_t>(pathSize - 1)]);
-    auto getIdx = finalIndex.content;
-    if (getIdx < 0 || getIdx > static_cast<int64_t>(array.content.size())) {
-        RaiseIndexOutOfBoundsException(static_cast<unsigned int>(initPc));
-    } else {
-        interpStack.ArgsPushIVal(std::move(array.content[static_cast<size_t>(getIdx)]));
+        if (arrayIndex < 0 || static_cast<size_t>(arrayIndex) >= array.content.size()) {
+            RaiseIndexOutOfBoundsException(static_cast<unsigned int>(initPc));
+            return;
+        }
+        if (i + 1 == pathSize) {
+            interpStack.ArgsPushIVal(std::move(array.content[static_cast<size_t>(arrayIndex)]));
+        } else {
+            auto nested = IValUtils::Get<IArray>(array.content[static_cast<size_t>(arrayIndex)]);
+            array = std::move(nested);
+        }
     }
 }
 

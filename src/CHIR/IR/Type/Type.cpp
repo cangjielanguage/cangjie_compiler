@@ -1249,6 +1249,15 @@ bool VArrayType::operator==(const Type& other) const
     return it && modal == it->modal && argTys == it->argTys && (size == it->size);
 }
 
+const std::vector<ExtendDef*>& VArrayType::GetExtends(CHIRBuilder* builder) const
+{
+    if (GetElementType()->IsUnit() && !IsModal()) {
+        return extends;
+    }
+    CJC_NULLPTR_CHECK(builder);
+    return builder->GetType<VArrayType>(builder->GetUnitTy(), GetSize())->GetExtends(builder);
+}
+
 const std::vector<ExtendDef*>& CPointerType::GetExtends(CHIRBuilder* builder) const
 {
     if (!GetElementType()->IsUnit()) {
@@ -1458,6 +1467,10 @@ static bool CalculateGenericTyMappingImpl(
     if (instType.GetTypeKind() != genericType.GetTypeKind()) {
         return false;
     }
+    if (auto arrayType = DynamicCast<VArrayType>(&instType);
+        arrayType && arrayType->GetSize() != StaticCast<VArrayType>(genericType).GetSize()) {
+        return false;
+    }
     if (auto instCustomType = Cangjie::DynamicCast<const CustomType*>(&instType)) {
         if (instCustomType->GetCustomTypeDef() !=
             Cangjie::StaticCast<const CustomType&>(genericType).GetCustomTypeDef()) {
@@ -1544,16 +1557,10 @@ std::vector<Function*> BuiltinType::GetDeclareAndExtendMethods([[maybe_unused]] 
 Function* BuiltinType::GetExpectedFunc(const std::string& funcName, FuncType& funcType, bool isStatic,
     std::vector<Type*>& funcInstTypeArgs, CHIRBuilder& builder, bool checkAbstractMethod)
 {
-    std::unordered_map<const GenericType*, Type*> replaceTable;
-    auto classInstArgs = GetTypeArgs();
     for (auto ex : GetExtends(&builder)) {
-        auto classGenericArgs = ex->GetExtendedType()->GetTypeArgs();
-        CJC_ASSERT(classInstArgs.size() == classGenericArgs.size());
-        replaceTable.clear();
-        for (size_t i = 0; i < classInstArgs.size(); ++i) {
-            if (auto genericTy1 = DynamicCast<GenericType*>(classGenericArgs[i])) {
-                replaceTable.emplace(genericTy1, classInstArgs[i]);
-            }
+        auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(*this);
+        if (!matched) {
+            continue;
         }
         auto func = ex->GetExpectedFunc(
             funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);

@@ -377,12 +377,6 @@ void TypeChecker::TypeCheckerImpl::RejectArkTSDeclExtend(ExtendDecl& ed)
 }
 
 namespace {
-inline bool IsExtendedASTKind(const Type& ty)
-{
-    return ty.astKind == ASTKind::REF_TYPE || ty.astKind == ASTKind::QUALIFIED_TYPE ||
-        ty.astKind == ASTKind::PRIMITIVE_TYPE || ty.astKind == ASTKind::OPTION_TYPE;
-}
-
 void UpdateExtendMap(TypeManager& typeManager, const std::unordered_set<Ptr<AST::ExtendDecl>>& extends)
 {
     // Ensure two maps are cleared correctly: `builtinTyToExtendMap` and `declToExtendMap`.
@@ -396,7 +390,7 @@ void UpdateExtendMap(TypeManager& typeManager, const std::unordered_set<Ptr<AST:
             continue;
         }
         auto extendTy = extendDecl->extendedType->DataTy();
-        if (!Ty::IsTyCorrect(extendTy) || !extendTy->IsExtendable() || !IsExtendedASTKind(*extendDecl->extendedType)) {
+        if (!Ty::IsTyCorrect(extendTy) || !extendTy->IsExtendable()) {
             continue;
         }
         for (auto& interfaceType : extendDecl->inheritedTypes) {

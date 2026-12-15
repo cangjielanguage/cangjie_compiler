@@ -58,58 +58,55 @@ Value* Translator::TranslateVArrayAssign(const AssignExpr& assign)
     // element in a multi-dimensional varray is illegal.
     // If this restriction is relaxed, the `varraySet` operation will recursively
     // traverse the SubscriptExpr in the same way as the `varrayGet` operation.
-    CJC_ASSERT(assign.leftValue->astKind == ASTKind::SUBSCRIPT_EXPR);
-    auto se = StaticAs<ASTKind::SUBSCRIPT_EXPR>(assign.leftValue.get());
-    CJC_ASSERT(se->IsVArrayAccess());
-
+    auto se = StaticCast<SubscriptExpr>(assign.leftValue.get());
+    CJC_ASSERT(se->IsVArrayAccess() && se->indexExprs.size() == 1);
     const auto& loc = TranslateLocation(assign);
     auto lhsType = chirTy.TranslateType(se->GetTy());
-
-    CJC_ASSERT(se->indexExprs.size() == 1);
-    auto indexLoc = TranslateLocation(*se->indexExprs[0]);
-    if (COMPOUND_ASSIGN_EXPR_MAP.find(assign.op) == COMPOUND_ASSIGN_EXPR_MAP.end()) {
-        // trivial assign, e.g a[0] = b
-        auto rhs = TranslateExprArg(*assign.rightExpr);
-        auto rightValLoc = TranslateLocation(*assign.rightExpr);
-        rhs = GetDerefedValue(rhs, rightValLoc);
-
-        auto lhsLeftValueInfo = TranslateExprAsLeftValue(*se->baseExpr.get());
-        auto lhsBase = lhsLeftValueInfo.base;
-        // polish this
-        if (!lhsLeftValueInfo.path.empty()) {
-            auto lhsCustomType = StaticCast<CustomType*>(lhsBase->GetType()->StripAllRefs());
-            lhsBase = CreateGetElementRefWithPath(loc, lhsBase, lhsLeftValueInfo.path, currentBlock, *lhsCustomType);
-        }
-        CJC_ASSERT(lhsBase->GetType()->IsRef());
-
-        auto index = TranslateExprArg(*se->indexExprs[0]);
-        CreateAndAppendVArraySet(*lhsBase, *rhs, *index, *lhsType, loc);
-        return nullptr;
+    bool isTrivial = !se->mapExpr && COMPOUND_ASSIGN_EXPR_MAP.count(assign.op) == 0;
+    Value* rhs = nullptr;
+    if (isTrivial) {
+        rhs = GetDerefedValue(TranslateExprArg(*assign.rightExpr), TranslateLocation(*assign.rightExpr));
     }
-
-    auto lhsLeftValueInfo = TranslateExprAsLeftValue(*se->baseExpr.get());
-    auto lhsBase = lhsLeftValueInfo.base;
-    // polish this
-    if (!lhsLeftValueInfo.path.empty()) {
-        auto lhsCustomType = StaticCast<CustomType*>(lhsBase->GetType()->StripAllRefs());
-        lhsBase = CreateGetElementRefWithPath(loc, lhsBase, lhsLeftValueInfo.path, currentBlock, *lhsCustomType);
+    auto lhsInfo = TranslateExprAsLeftValue(*se->baseExpr);
+    auto lhsBase = lhsInfo.base;
+    if (!lhsInfo.path.empty()) {
+        auto lhsCustomType = StaticCast<CustomType>(lhsBase->GetType()->StripAllRefs());
+        lhsBase = CreateGetElementRefWithPath(loc, lhsBase, lhsInfo.path, currentBlock, *lhsCustomType);
     }
     CJC_ASSERT(lhsBase && lhsBase->GetType()->IsRef());
+    if (isTrivial) {
+        auto index = TranslateExprArg(*se->indexExprs[0]);
+        CreateAndAppendVArraySet(*lhsBase, *rhs, *index, *lhsType, loc);
+    } else {
+        TranslateVArrayCompoundAssign(assign, *lhsBase, *lhsType);
+    }
+    return nullptr;
+}
+
+void Translator::TranslateVArrayCompoundAssign(const AssignExpr& assign, Value& lhsBase, Type& lhsType)
+{
+    auto se = StaticCast<SubscriptExpr>(assign.leftValue.get());
+    const auto& loc = TranslateLocation(assign);
     auto loadLHSValue = CreateAndAppendExpression<Load>(
-        loc, StaticCast<RefType*>(lhsBase->GetType())->GetBaseType(), lhsBase, currentBlock);
+        loc, StaticCast<RefType>(lhsBase.GetType())->GetBaseType(), &lhsBase, currentBlock);
     auto index = TranslateExprArg(*se->indexExprs[0]);
-    auto baseLoc = TranslateLocation(*se->baseExpr);
     auto arrGetContext = IntrisicCallContext {
         .kind = IntrinsicKind::VARRAY_GET,
         .args = std::vector<Value*>({loadLHSValue->GetResult(), index})
     };
-    auto lhs = TryCreate<Intrinsic>(currentBlock, loc, lhsType, arrGetContext)->GetResult();
+    auto lhs = TryCreate<Intrinsic>(currentBlock, loc, &lhsType, arrGetContext)->GetResult();
+    if (se->mapExpr) {
+        exprValueTable.Set(*se, *lhs);
+        auto rhs = GetDerefedValue(TranslateExprArg(*assign.rightExpr), TranslateLocation(*assign.rightExpr));
+        CreateAndAppendVArraySet(lhsBase, *rhs, *index, lhsType, loc);
+        return;
+    }
     if (assign.op == TokenKind::AND_ASSIGN) {
         auto res = TransShortCircuitAnd(lhs, *assign.rightExpr, loc);
-        CreateAndAppendVArraySet(*lhsBase, *res, *index, *lhsType, loc);
+        CreateAndAppendVArraySet(lhsBase, *res, *index, lhsType, loc);
     } else if (assign.op == TokenKind::OR_ASSIGN) {
         auto res = TransShortCircuitOr(lhs, *assign.rightExpr, loc);
-        CreateAndAppendVArraySet(*lhsBase, *res, *index, *lhsType, loc);
+        CreateAndAppendVArraySet(lhsBase, *res, *index, lhsType, loc);
     } else {
         // normal compound assign, e.g a[0] += b
         auto rhsValue = TranslateExprArg(*assign.rightExpr);
@@ -120,9 +117,8 @@ Value* Translator::TranslateVArrayAssign(const AssignExpr& assign)
         auto binaryOpResult = TryCreateWithOV<BinaryExpression>(
             currentBlock, mayHaveException, assign.overflowStrategy,
             loc, lhs->GetType(), kind, lhs, rhsValue)->GetResult();
-        CreateAndAppendVArraySet(*lhsBase, *binaryOpResult, *index, *lhsType, loc);
+        CreateAndAppendVArraySet(lhsBase, *binaryOpResult, *index, lhsType, loc);
     }
-    return nullptr;
 }
 
 void Translator::CreateAndAppendVArraySet(

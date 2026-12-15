@@ -278,7 +278,9 @@ std::optional<ModalTy> TypeChecker::TypeCheckerImpl::InferAssignExprCheckCaseOve
             return {ae.GetTy()};
         }
         ctx.DeleteDesugarExpr(ae.desugarExpr);
-    } else if (ae.isCompound) {
+        diags = ds.GetSuppressedDiag();
+    }
+    if (ae.isCompound) {
         DesugarOperatorOverloadExpr(ctx, ae);
         if (Synthesize({ctx, SynPos::UNUSED}, ae.desugarExpr.get()).IsCorrect()) {
             ds.ReportDiag();
@@ -297,7 +299,9 @@ std::optional<ModalTy> TypeChecker::TypeCheckerImpl::InferAssignExprCheckCaseOve
         RecoverToAssignExpr(ae);
         ctx.DeleteDesugarExpr(ae.desugarExpr);
     }
-    diags = ds.GetSuppressedDiag();
+    if (diags.empty()) {
+        diags = ds.GetSuppressedDiag();
+    }
     return {};
 }
 

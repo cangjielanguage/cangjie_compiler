@@ -1486,15 +1486,15 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetObjMemberAccessTarget(
             auto targets = ExtendFieldLookup(ctx, *ma.curFile, &arrayTy, ma.field);
             return FilterAndGetTargetsOfObjAccess(ctx, ma, targets);
         },
-        [this, &ma](const VArrayTy& varrayTy) {
-            // 'size' is the only member of VArray.
+        [this, &ctx, &ma](VArrayTy& varrayTy) {
             if (ma.field == "size") {
                 ma.SetTy({TypeManager::GetPrimitiveTy(TypeKind::TYPE_INT64)});
                 auto literalExpr = CreateLitConstExpr(LitConstKind::INTEGER, std::to_string(varrayTy.size), ma.GetTy());
                 ma.desugarExpr = std::move(literalExpr);
                 ma.desugarExpr->SetTy(ma.GetTy());
             } else {
-                DiagMemberAccessNotFound(ma);
+                auto targets = ExtendFieldLookup(ctx, *ma.curFile, &varrayTy, ma.field);
+                return FilterAndGetTargetsOfObjAccess(ctx, ma, targets);
             }
             return Ptr<Decl>();
         },
@@ -1567,6 +1567,11 @@ std::vector<Ptr<Decl>> TypeChecker::TypeCheckerImpl::GetUpperBoundTargets(
             return targets;
         },
         [this, &ctx, &ma, &filterTargets](ArrayTy& arrayTy) {
+            auto targets = ExtendFieldLookup(ctx, *ma.curFile, &arrayTy, ma.field);
+            filterTargets(targets);
+            return targets;
+        },
+        [this, &ctx, &ma, &filterTargets](VArrayTy& arrayTy) {
             auto targets = ExtendFieldLookup(ctx, *ma.curFile, &arrayTy, ma.field);
             filterTargets(targets);
             return targets;

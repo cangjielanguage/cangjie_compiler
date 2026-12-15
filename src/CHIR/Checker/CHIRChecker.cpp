@@ -169,6 +169,9 @@ bool IsCType(const Type& type)
 
 bool IsCTypeInVArray(const Type& type)
 {
+    if (auto varray = Cangjie::DynamicCast<VArrayType>(&type)) {
+        return IsCTypeInVArray(*varray->GetElementType());
+    }
     return IsOptionalCType(type, true);
 }
 

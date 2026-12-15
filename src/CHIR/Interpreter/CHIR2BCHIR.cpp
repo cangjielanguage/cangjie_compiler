@@ -167,9 +167,9 @@ template <bool ForConstEval> void CHIR2BCHIR::TranslateExtends(const Package& ch
             }
         }
         if (extendedDef == nullptr) {
-            // assumption: this is a primitive type
+            // Built-in types have no custom type definition.
             auto ty = chirClass->GetExtendedType();
-            CJC_ASSERT(ty->IsPrimitive() || ty->IsCString() || ty->IsCPointer());
+            CJC_ASSERT(ty->IsPrimitive() || ty->IsCString() || ty->IsCPointer() || ty->IsVArray());
             auto primitiveClassName = ty->ToString();
             auto classInfo = bchir.GetSClass(primitiveClassName);
             if (classInfo == nullptr) {

@@ -164,6 +164,17 @@ bool CGExtensionDef::FoundGenericTypeAndCollectPath(
     return false;
 }
 
+llvm::Value* CGExtensionDef::GetTypeArgsForExtendedType(
+    IRBuilder2& irBuilder, const CHIR::Type& type, llvm::Value* typeInfo)
+{
+    if (DeRef(type)->IsVArray()) {
+        // VArray stores its element TypeInfo in the super field, not in a type argument array.
+        auto typeInfoType = CGType::GetOrCreateTypeInfoType(irBuilder.GetLLVMContext());
+        return irBuilder.CreateStructGEP(typeInfoType, typeInfo, static_cast<size_t>(TYPEINFO_SUPER));
+    }
+    return irBuilder.GetTypeArgsFromTypeInfo(typeInfo);
+}
+
 llvm::Value* CGExtensionDef::GetTypeInfoWithPath(IRBuilder2& irBuilder, const CHIR::Type& type,
     llvm::Value* entryTypeArgs, std::queue<size_t>&& remainPath,
     std::unordered_map<const CHIR::Type*, InnerTiInfo>& innerTypeMap)
@@ -181,9 +192,7 @@ llvm::Value* CGExtensionDef::GetTypeInfoWithPath(IRBuilder2& irBuilder, const CH
         curType = DeRef(*curType)->GetTypeArgs()[idx];
         (void)innerTypeMap.emplace(curType, InnerTiInfo{curTi, true});
         if (!remainPath.empty()) {
-            auto typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, curTi, static_cast<size_t>(TYPEINFO_TYPE_ARGS));
-            typeArgs = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8PtrTy(), typeInfosPtr);
-            typeArgs = irBuilder.CreateBitCast(typeArgs, typeInfoPtrType->getPointerTo());
+            typeArgs = GetTypeArgsForExtendedType(irBuilder, *curType, curTi);
         }
     }
     return innerTypeMap.at(curType).value;
@@ -210,8 +219,8 @@ llvm::Value* CGExtensionDef::GetTypeInfoOfGeneric(IRBuilder2& irBuilder, CHIR::G
         candidates.pop();
         auto found = innerTypeMap.find(typeArg);
         if (found != innerTypeMap.end()) {
-            auto typeArgs =
-                found->second.isTypeInfo ? irBuilder.GetTypeArgsFromTypeInfo(found->second.value) : found->second.value;
+            auto typeArgs = found->second.isTypeInfo
+                ? GetTypeArgsForExtendedType(irBuilder, *typeArg, found->second.value) : found->second.value;
             return GetTypeInfoWithPath(irBuilder, *typeArg, typeArgs, std::move(remainPathQ), innerTypeMap);
         }
     }
