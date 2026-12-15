@@ -825,6 +825,11 @@ DemangleInfo<T> Demangler<T>::DemanglePackageName()
         (void)Reject("should be a number");
         return DemangleInfo<T>{ "", TypeKind::COMMON_DECL };
     }
+    // A std package prefix may consume the rest of the name.
+    if (currentIndex >= mangledName.Length()) {
+        (void)Reject(ERROR_EXCEED_THE_INPUT_STRING_LENGTH);
+        return DemangleInfo<T>{ "", TypeKind::COMMON_DECL };
+    }
     // Take the first string as package name, including '0'.
     if (mangledName[currentIndex] == '0') {
         ++currentIndex;
@@ -1149,7 +1154,8 @@ DemangleInfo<T> Demangler<T>::DemangleNestedDecls(bool isClass, bool isParamInit
         }
         // Some nested decl has generic param like "_CN1A3fooIlE3barHl"
         //                                         "_CN1A3fooIlEixHl"
-        if (IsGeneric(mangledName[currentIndex])) {
+        char ch;
+        if (PeekChar(ch) && IsGeneric(ch)) {
             SkipChar(MANGLE_GENERIC_PREFIX);
             auto generic = DemangleGenericTypes().GetFullName(scopeResolution);
             curDi.genericTypes = genericTypefilter(generic);
@@ -1157,7 +1163,6 @@ DemangleInfo<T> Demangler<T>::DemangleNestedDecls(bool isClass, bool isParamInit
                 SkipOptionalChar(END);
             }
         }
-        char ch;
         if (PeekChar(ch) && IsFunction(ch)) {
             // <function-name>[<generic-modifier>]H[<this-mode>]<param-types>
             SkipChar(MANGLE_FUNCTION_PREFIX);
@@ -1306,6 +1311,9 @@ DemangleInfo<T> Demangler<T>::DemangleCPointer()
 template<typename T>
 DemangleInfo<T> Demangler<T>::DemangleCommonDecl(bool isClass)
 {
+    if (currentIndex >= mangledName.Length()) {
+        return Reject(ERROR_EXCEED_THE_INPUT_STRING_LENGTH);
+    }
     bool isGlobalVariableInitPrefix = false;
     if (mangledName[currentIndex] == MANGLE_NESTED_PREFIX[0]) {
         SkipString(MANGLE_NESTED_PREFIX);
