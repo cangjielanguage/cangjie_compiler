@@ -146,6 +146,18 @@ bool IsZeroSizedTy(DataTy ty)
     return isZeroSizedTy(ty);
 }
 
+void CheckZeroSizedInoutArg(const FuncArg& arg, DiagnosticEngine& diag)
+{
+    // Invalid inout expressions and non-C types are diagnosed during type checking.
+    if (!arg.withInout || !arg.expr->GetTy().IsCorrect() ||
+        !Utils::In(arg.expr->astKind, {ASTKind::REF_EXPR, ASTKind::MEMBER_ACCESS})) {
+        return;
+    }
+    if (arg.expr->GetTy()->IsMetCType() && IsZeroSizedTy(arg.expr->DataTy())) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, arg, "zero-sized type");
+    }
+}
+
 inline Range GetFuncBodyRange(const FuncBody& fb, const Type& type)
 {
     if (auto begin = type.GetBegin(); !begin.IsZero()) {
@@ -254,13 +266,10 @@ void TypeChecker::TypeCheckerImpl::CheckUnsafeInvoke(const CallExpr& ce)
     if (Native::FFI::ArkTS::IsGatedArkTSDecl(*ce.resolvedFunction)) {
         return;
     }
-    auto funcTy = StaticCast<FuncTy*>(ce.resolvedFunction->DataTy());
     // A prepared @ArkTS wrapper keeps FOREIGN as its source identity but is an
     // ordinary Cangjie function: its calls do not need 'unsafe'. Generic and
     // preset declarations are still external and keep the requirement.
-    bool isUnsafe = ce.resolvedFunction->TestAttr(Attribute::UNSAFE) ||
-        IsExternalForeign(*ce.resolvedFunction) || funcTy->isC;
-    if (!isUnsafe) {
+    if (!NeedsUnsafeContext(*ce.resolvedFunction)) {
         return;
     }
     if (!ce.TestAttr(Attribute::UNSAFE)) {
@@ -268,21 +277,46 @@ void TypeChecker::TypeCheckerImpl::CheckUnsafeInvoke(const CallExpr& ce)
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckLegalityOfUnsafeAndInout(Node& root)
+void TypeChecker::TypeCheckerImpl::CheckTryWithResourcesUnsafeInvoke(ASTContext& ctx, const TryExpr& te)
 {
-    Walker(&root, [this](auto node) {
+    if (te.TestAttr(Attribute::UNSAFE) || !IsUnsafeBackend(backendType)) {
+        return;
+    }
+    for (auto& resource : te.resourceSpec) {
+        if (!resource || !resource->GetTy().IsCorrect()) {
+            continue;
+        }
+        for (const auto& name : {"close", "isClosed"}) {
+            // A generic type parameter may have several upper bounds with same-name members of
+            // different safety, so inspect every resolved candidate rather than the first one.
+            auto funcs = FindResourceMemberFuncs(ctx, *resource, name);
+            if (funcs.empty()) {
+                // The resource type has already been checked to implement 'Resource', so failure to
+                // resolve its member means the declaration is incomplete or erroneous. Treat the
+                // call as unsafe instead of silently skipping the check.
+                diag.Diagnose(te, DiagKind::sema_unsafe_function_invoke_failed);
+                return;
+            }
+            for (auto func : funcs) {
+                if (!func || !func->GetTy().IsCorrect() || NeedsUnsafeContext(*func)) {
+                    diag.Diagnose(te, DiagKind::sema_unsafe_function_invoke_failed);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+void TypeChecker::TypeCheckerImpl::CheckLegalityOfUnsafeAndInout(ASTContext& ctx, Node& root)
+{
+    Walker(&root, [this, &ctx](auto node) {
         CJC_ASSERT(node);
         if (node->astKind == ASTKind::CALL_EXPR) {
             CheckUnsafeInvoke(static_cast<const CallExpr&>(*node));
+        } else if (node->astKind == ASTKind::TRY_EXPR) {
+            CheckTryWithResourcesUnsafeInvoke(ctx, static_cast<const TryExpr&>(*node));
         } else if (node->astKind == ASTKind::FUNC_ARG) {
-            const auto& fa = static_cast<const FuncArg&>(*node);
-            // If the object modified by inout isn't a RefExpr or MemberAccess node or doesn't meet CType constraint,
-            // it's wrong and will be diagnosed in the previous stage.
-            if (fa.withInout && fa.expr->GetTy().IsCorrect() &&
-                Utils::In(fa.expr->astKind, {ASTKind::REF_EXPR, ASTKind::MEMBER_ACCESS}) &&
-                fa.expr->GetTy()->IsMetCType() && IsZeroSizedTy(fa.expr->DataTy())) {
-                diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "zero-sized type");
-            }
+            CheckZeroSizedInoutArg(static_cast<const FuncArg&>(*node), diag);
         }
         return VisitAction::WALK_CHILDREN;
     }).Walk();

@@ -193,6 +193,15 @@ bool MaybeClassLike(const Ty& ty)
     return false;
 }
 
+bool NeedsUnsafeContext(const Decl& decl)
+{
+    if (!decl.IsFunc()) {
+        return false;
+    }
+    auto funcTy = DynamicCast<FuncTy*>(decl.DataTy());
+    return decl.TestAttr(Attribute::UNSAFE) || IsExternalForeign(decl) || (funcTy && funcTy->isC);
+}
+
 void ModifyTargetOfRef(RefExpr& re, Ptr<Decl> decl, const std::vector<Ptr<Decl>>& targets)
 {
     ReplaceTarget(&re, decl);

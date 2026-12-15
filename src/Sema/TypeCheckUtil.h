@@ -132,6 +132,11 @@ bool NeedFurtherInstantiation(const std::vector<Ptr<AST::Type>>& types);
  * upper bounds allow it to be instantiated with a class-like type.
  */
 bool MaybeClassLike(const AST::Ty& ty);
+/**
+ * Whether invoking @p decl requires an unsafe context: an 'unsafe' function, a native
+ * ('foreign' or @C) function, or a function with the C calling convention.
+ */
+bool NeedsUnsafeContext(const AST::Decl& decl);
 bool IsOverloadableOperator(TokenKind op);
 bool CanSkipDiag(const AST::Node& node);
 bool IsFieldOperator(const std::string& field);
