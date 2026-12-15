@@ -46,7 +46,7 @@ void CheckAnnotationHasConstInit(DiagnosticEngine& diag, const ClassDecl& cd)
 
 void TypeChecker::TypeCheckerImpl::CheckSealedInheritance(const Decl& child, const Type& parent)
 {
-    Ptr<const Decl> target = parent.GetTarget();
+    Ptr<const Decl> target = TypeCheckUtil::GetRealTarget(parent.GetTarget());
     if (target == nullptr) {
         return;
     }
