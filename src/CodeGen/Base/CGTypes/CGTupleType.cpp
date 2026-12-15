@@ -103,8 +103,8 @@ llvm::Constant* CGTupleType::GenSourceGenericOfTypeInfo()
 
 llvm::Constant* CGTupleType::GenTypeArgsNumOfTypeInfo()
 {
-    return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cgMod.GetLLVMContext()),
-        StaticCast<const CHIR::TupleType&>(chirType).GetElementTypes().size());
+    return GetTypeArgsNumConstant(
+        cgMod.GetLLVMContext(), StaticCast<const CHIR::TupleType&>(chirType).GetElementTypes().size());
 }
 
 llvm::Constant* CGTupleType::GenTypeArgsOfTypeInfo()

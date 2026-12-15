@@ -833,9 +833,14 @@ llvm::Constant* CGType::GenSourceGenericOfTypeInfo()
     return llvm::ConstantPointerNull::get(p0i8);
 }
 
+llvm::Constant* CGType::GetTypeArgsNumConstant(llvm::LLVMContext& ctx, uint64_t num)
+{
+    return llvm::ConstantInt::get(llvm::Type::getInt8Ty(ctx), static_cast<uint8_t>(num));
+}
+
 llvm::Constant* CGType::GenTypeArgsNumOfTypeInfo()
 {
-    return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cgMod.GetLLVMContext()), 0);
+    return GetTypeArgsNumConstant(cgMod.GetLLVMContext(), 0);
 }
 
 llvm::Constant* CGType::GenOffsetsOfTypeInfo()

@@ -23,7 +23,7 @@ EnumCtorTIOrTTGenerator::EnumCtorTIOrTTGenerator(
 
 llvm::Constant* EnumCtorTIOrTTGenerator::GenTypeArgsNumOfTypeInfo()
 {
-    return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cgMod.GetLLVMContext()), chirEnumType.GetGenericArgs().size());
+    return CGType::GetTypeArgsNumConstant(cgMod.GetLLVMContext(), chirEnumType.GetGenericArgs().size());
 }
 
 llvm::Constant* EnumCtorTIOrTTGenerator::GenTypeArgsOfTypeInfo()

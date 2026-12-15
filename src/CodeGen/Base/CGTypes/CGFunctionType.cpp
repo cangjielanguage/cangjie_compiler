@@ -253,8 +253,9 @@ llvm::Constant* CGFunctionType::GenSourceGenericOfTypeInfo()
 
 llvm::Constant* CGFunctionType::GenTypeArgsNumOfTypeInfo()
 {
-    return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cgMod.GetLLVMContext()),
-        static_cast<const CHIR::FuncType&>(chirType).GetParamTypes().size() + 1U); // add one for the return type
+    // One slot is the return type. The count is stored as an unsigned byte.
+    return GetTypeArgsNumConstant(cgMod.GetLLVMContext(),
+        static_cast<const CHIR::FuncType&>(chirType).GetParamTypes().size() + 1U);
 }
 
 llvm::Constant* CGFunctionType::GenTypeArgsOfTypeInfo()

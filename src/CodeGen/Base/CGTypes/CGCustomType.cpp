@@ -117,10 +117,10 @@ llvm::Constant* CGCustomType::GenTypeArgsNumOfTypeInfo()
 {
     if (chirType.IsAutoEnvBase()) {
         CJC_ASSERT(!chirType.IsAutoEnvInstBase());
-        return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cgMod.GetLLVMContext()), 1U);
+        return GetTypeArgsNumConstant(cgMod.GetLLVMContext(), 1U);
     } else {
-        return llvm::ConstantInt::get(llvm::Type::getInt8Ty(cgMod.GetLLVMContext()),
-            StaticCast<const CHIR::CustomType&>(chirType).GetGenericArgs().size());
+        return GetTypeArgsNumConstant(
+            cgMod.GetLLVMContext(), StaticCast<const CHIR::CustomType&>(chirType).GetGenericArgs().size());
     }
 }
 
