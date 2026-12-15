@@ -155,6 +155,14 @@ MemberSignature StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
         bool shouldUpdate = true;
         bool inconsistentType = needImplement && (parent.ty != child.ty || parent.thisMode != child.thisMode);
         if (parent.decl->IsFunc()) {
+            bool sameStatus = parent.decl->TestAttr(Attribute::STATIC) == child.decl->TestAttr(Attribute::STATIC) &&
+                child.decl->TestAttr(Attribute::GENERIC) == parent.decl->TestAttr(Attribute::GENERIC);
+            // Different receiver modes cannot share a dispatch slot. Reject these candidates
+            // before substituting generic function types or comparing their parameters.
+            if (!sameStatus || parent.thisMode != child.thisMode) {
+                CheckNativeFFI(parent, child);
+                continue;
+            }
             if (child.decl->TestAttr(Attribute::GENERIC) && parent.decl->TestAttr(Attribute::GENERIC)) {
                 TypeSubst typeMapping = typeManager.GenerateGenericMappingFromGeneric(
                     *RawStaticCast<FuncDecl*>(parent.decl), *RawStaticCast<FuncDecl*>(child.decl));
@@ -162,11 +170,8 @@ MemberSignature StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
             }
             auto parentFuncTy = DynamicCast<FuncTy>(parent.ty);
             auto childFuncTy = DynamicCast<FuncTy>(child.ty);
-            bool sameStatus = parent.decl->TestAttr(Attribute::STATIC) == child.decl->TestAttr(Attribute::STATIC) &&
-                child.decl->TestAttr(Attribute::GENERIC) == parent.decl->TestAttr(Attribute::GENERIC);
-            shouldUpdate = sameStatus && parentFuncTy && childFuncTy &&
-                typeManager.IsFuncParameterTypesIdentical(*parentFuncTy, *childFuncTy) &&
-                parent.thisMode == child.thisMode;
+            shouldUpdate = parentFuncTy && childFuncTy &&
+                typeManager.IsFuncParameterTypesIdentical(*parentFuncTy, *childFuncTy);
             auto consistent = ComputeInconsistentTypes(
                 child, parent, updated, {shouldUpdate, inheritedInterfaces}, inconsistentTypes);
             inconsistentType = inconsistentType && !consistent;

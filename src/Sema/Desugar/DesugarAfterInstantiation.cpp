@@ -228,6 +228,9 @@ void TypeChecker::TypeCheckerImpl::PerformDesugarAfterInstantiation([[maybe_unus
 
 bool AutoBoxing::NeedBoxOption(ModalTy child, ModalTy target)
 {
+    if (child == target) {
+        return false;
+    }
     if (Ty::IsInitialTy(child.Ty()) || Ty::IsInitialTy(target.Ty()) ||
         child->kind == TypeKind::TYPE_NOTHING || target->kind != TypeKind::TYPE_ENUM) {
         return false;
@@ -324,21 +327,27 @@ void AutoBoxing::TryOptionBox(ModalTy target, Expr& expr)
 void AutoBoxing::AddOptionBox(Package& pkg)
 {
     std::function<VisitAction(Ptr<Node>)> preVisit = [this](Ptr<Node> node) -> VisitAction {
-        return match(*node)([this](const VarDecl& vd) { return AddOptionBoxHandleVarDecl(vd); },
-            [this](const AssignExpr& ae) { return AddOptionBoxHandleAssignExpr(ae); },
-            [this](CallExpr& ce) { return AddOptionBoxHandleCallExpr(ce); },
-            [this](const IfExpr& ie) { return AddOptionBoxHandleIfExpr(ie); },
-            [this](TryExpr& te) { return AddOptionBoxHandleTryExpr(te); },
-            [this](const ReturnExpr& re) { return AddOptionBoxHandleReturnExpr(re); },
-            [this](ExclaveExpr& ee) {
+        // VarDecl also includes ThisParam, FuncParam and macro parameters.
+        if (Is<VarDecl>(node)) {
+            return AddOptionBoxHandleVarDecl(*StaticCast<VarDecl>(node));
+        }
+        switch (node->astKind) {
+            case ASTKind::ASSIGN_EXPR: return AddOptionBoxHandleAssignExpr(*StaticCast<AssignExpr>(node));
+            case ASTKind::CALL_EXPR: return AddOptionBoxHandleCallExpr(*StaticCast<CallExpr>(node));
+            case ASTKind::IF_EXPR: return AddOptionBoxHandleIfExpr(*StaticCast<IfExpr>(node));
+            case ASTKind::TRY_EXPR: return AddOptionBoxHandleTryExpr(*StaticCast<TryExpr>(node));
+            case ASTKind::RETURN_EXPR: return AddOptionBoxHandleReturnExpr(*StaticCast<ReturnExpr>(node));
+            case ASTKind::EXCLAVE_EXPR: {
+                auto& ee = *StaticCast<ExclaveExpr>(node);
                 AddOptionBoxHandleBlock(*ee.body, ee.body->GetTy());
                 return VisitAction::WALK_CHILDREN;
-            },
-            [this](ArrayLit& lit) { return AddOptionBoxHandleArrayLit(lit); },
-            [this](MatchExpr& me) { return AddOptionBoxHandleMatchExpr(me); },
-            [this](const TupleLit& tl) { return AddOptionBoxHandleTupleList(tl); },
-            [this](ArrayExpr& ae) { return AddOptionBoxHandleArrayExpr(ae); },
-            []() { return VisitAction::WALK_CHILDREN; });
+            }
+            case ASTKind::ARRAY_LIT: return AddOptionBoxHandleArrayLit(*StaticCast<ArrayLit>(node));
+            case ASTKind::MATCH_EXPR: return AddOptionBoxHandleMatchExpr(*StaticCast<MatchExpr>(node));
+            case ASTKind::TUPLE_LIT: return AddOptionBoxHandleTupleList(*StaticCast<TupleLit>(node));
+            case ASTKind::ARRAY_EXPR: return AddOptionBoxHandleArrayExpr(*StaticCast<ArrayExpr>(node));
+            default: return VisitAction::WALK_CHILDREN;
+        }
     };
     Walker walker(&pkg, preVisit);
     walker.Walk();

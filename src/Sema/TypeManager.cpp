@@ -29,6 +29,37 @@ namespace Cangjie {
 using namespace AST;
 using namespace TypeCheckUtil;
 
+namespace {
+// Shared type nodes (a type argument may be referenced from several places)
+// require a visited set, otherwise walking a deep shared graph takes
+// exponential time.
+bool NeedsTypeArgNormalizationImpl(const Ty& ty, std::unordered_set<const Ty*>& visited)
+{
+    if (!visited.emplace(&ty).second) {
+        return false;
+    }
+    if (ty.IsUnion() || ty.IsIntersection()) {
+        return true;
+    }
+    if (auto function = DynamicCast<FuncTy>(&ty); function && function->noCast) {
+        return true;
+    }
+    return std::any_of(ty.typeArgs.begin(), ty.typeArgs.end(), [&visited](ModalTy argument) {
+        return NeedsTypeArgNormalizationImpl(*argument, visited);
+    });
+}
+
+// Concrete types normally need no substitution, except when they may still hold
+// inference-only function types or union/intersection components. UnionTy and
+// IntersectionTy keep their components in `tys` and deliberately do not maintain
+// the generic flag, so they are found here even when nested in another type.
+bool NeedsTypeArgNormalization(const Ty& ty)
+{
+    std::unordered_set<const Ty*> visited;
+    return NeedsTypeArgNormalizationImpl(ty, visited);
+}
+} // namespace
+
 TypeManager::TypeManager()
 {
     topScope = new TyVarScope(*this);
@@ -265,6 +296,15 @@ DataTy TypeManager::GetBlockRealTy(const Block& block) const
 
 DataTy TypeManager::TyInstantiator::GetInstantiatedGenericTy(GenericsTy& ty)
 {
+    // An unmapped generic is already the final result. In particular, do not
+    // copy the entire substitution map for unrelated generic parameters.
+    auto firstMapping = typeMapping.find(&ty);
+    if (firstMapping == typeMapping.end()) {
+        return &ty;
+    }
+    if (firstMapping->second == &ty || !firstMapping->second->HasGeneric()) {
+        return firstMapping->second;
+    }
     DataTy curTy = &ty;
     auto mapping = typeMapping;
     auto tyToFind = StaticCast<GenericsTy>(&ty);
@@ -384,7 +424,12 @@ template <typename SetTy> DataTy TypeManager::TyInstantiator::GetInstantiatedSet
 
 DataTy TypeManager::TyInstantiator::Instantiate(Ty& ty)
 {
-    if (typeMapping.empty()) {
+    // Concrete types do not change under substitution. Keep the existing
+    // normalization of inference-only function types, including nested ones.
+    // Union/intersection types store their components in `tys` and deliberately
+    // do not maintain HasGeneric(); the recursive check also covers them when
+    // they are nested inside another type.
+    if (typeMapping.empty() || (!ty.HasGeneric() && !NeedsTypeArgNormalization(ty))) {
         return &ty;
     }
     switch (ty.kind) {
@@ -451,13 +496,55 @@ ModalTy TypeManager::GetBestInstantiatedTy(ModalTy ty, const MultiTypeSubst& mts
 
 std::set<ModalTy> TypeManager::GetInstantiatedTys(ModalTy ty, const MultiTypeSubst& mts)
 {
-    if (mts.empty()) {
+    if (mts.empty() || !ty->HasGeneric()) {
         return {ty};
+    }
+    if (ty->IsGeneric()) {
+        auto found = mts.find(StaticCast<GenericsTy>(ty.Ty()));
+        if (found == mts.end() || found->second.empty()) {
+            return {ty};
+        }
+        if (std::all_of(found->second.begin(), found->second.end(), [](DataTy target) {
+                return !target->HasGeneric();
+            })) {
+            std::set<ModalTy> res;
+            for (auto target : found->second) {
+                res.emplace(target, ty.Mode());
+            }
+            return res;
+        }
     }
     auto allGenericTys = GetAllGenericTys(ty.Ty());
     TyVars tyVarsForInst = StaticToTyVars(allGenericTys);
     MultiTypeSubst reducedMs = ReduceMultiTypeSubst(*this, tyVarsForInst, mts);
-    std::set<TypeSubst> ms = ExpandMultiTypeSubst(*this, reducedMs, {ty.Ty()});
+    if (reducedMs.empty()) {
+        return {ty};
+    }
+    // The first reduction can still leave partial self-bindings when root
+    // parameters reference each other (e.g. A -> {B}, B -> {A, Int64}).
+    // ExpandMultiTypeSubst(tyMgr, ...) used to reduce a second time before
+    // enumerating; repeat that reduction here to reach the same fixed point.
+    if (std::any_of(reducedMs.begin(), reducedMs.end(), [](const auto& entry) {
+            return std::any_of(entry.second.begin(), entry.second.end(),
+                [](DataTy target) { return target->HasGeneric(); });
+        })) {
+        reducedMs = ReduceMultiTypeSubst(*this, tyVarsForInst, reducedMs);
+        if (reducedMs.empty()) {
+            return {ty};
+        }
+    }
+    if (std::all_of(reducedMs.begin(), reducedMs.end(), [](const auto& entry) {
+            return entry.second.size() == 1;
+        })) {
+        TypeSubst mapping;
+        for (const auto& [key, targets] : reducedMs) {
+            mapping.emplace(key, *targets.begin());
+        }
+        return {GetInstantiatedTy(ty, mapping)};
+    }
+    // Every remaining key occurs in ty. Neither reduction nor reachability
+    // filtering needs to be repeated before enumerating these substitutions.
+    std::set<TypeSubst> ms = ExpandReducedMultiTypeSubst(reducedMs);
     std::set<ModalTy> res;
     std::for_each(ms.cbegin(), ms.cend(), [this, &ty, &res](const TypeSubst& m) {
         if (auto instTy = GetInstantiatedTy(ty, m)) {
@@ -482,6 +569,9 @@ std::set<DataTy> TypeManager::GetInstantiatedTys(DataTy ty, const MultiTypeSubst
 
 ModalTy TypeManager::GetInstantiatedTy(ModalTy ty, const TypeSubst& typeMapping)
 {
+    if (typeMapping.empty()) {
+        return ty;
+    }
     auto instantiator = TyInstantiator(*this, typeMapping);
     return instantiator.Instantiate(ty);
 }
@@ -499,6 +589,9 @@ DataTy TypeManager::ApplyTypeSubstForTy(const TypeSubst& typeMapping, DataTy ty)
 
 DataTy TypeManager::GetInstantiatedTy(DataTy ty, const TypeSubst& typeMapping)
 {
+    if (typeMapping.empty()) {
+        return ty;
+    }
     auto instantiator = TyInstantiator(*this, typeMapping);
     auto r = instantiator.Instantiate(ModalTy{ty});
     CJC_ASSERT(r.IsDataType());
@@ -1523,7 +1616,7 @@ ModalTy TypeManager::GetAccessorTargetTy(const FuncDecl& fd)
 
 bool TypeManager::CheckGenericType(ModalTy lvalue, ModalTy rvalue, bool implicitBoxed)
 {
-    if (Ty::AreTysCorrect(std::set{lvalue, rvalue}) && lvalue->kind == TypeKind::TYPE_GENERICS &&
+    if (Ty::IsTyCorrect(lvalue) && Ty::IsTyCorrect(rvalue) && lvalue->kind == TypeKind::TYPE_GENERICS &&
         rvalue->kind == TypeKind::TYPE_GENERICS) {
         auto lg = RawStaticCast<GenericsTy*>(lvalue.Ty());
         auto rg = RawStaticCast<GenericsTy*>(rvalue.Ty());
@@ -1558,7 +1651,7 @@ bool TypeManager::CheckGenericType(ModalTy lvalue, ModalTy rvalue, bool implicit
 TypeCompatibility TypeManager::CheckTypeCompatibility(
     ModalTy lvalue, ModalTy rvalue, bool implicitBoxed, bool isGeneric)
 {
-    if (!Ty::AreTysCorrect(std::set{lvalue, rvalue})) {
+    if (!Ty::IsTyCorrect(lvalue) || !Ty::IsTyCorrect(rvalue)) {
         return TypeCompatibility::INCOMPATIBLE;
     }
     if (lvalue == rvalue || IsCommonAndSpecificRelation(*lvalue, *rvalue)) {

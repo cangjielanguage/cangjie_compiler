@@ -564,6 +564,13 @@ llvm::DIFile* DIBuilder::GetOrCreateFile(const CHIR::DebugLocation& position)
 llvm::DIType* DIBuilder::GetOrCreateType(const CHIR::Type& ty, bool isReadOnly)
 {
     const CHIR::Type* baseTy = DeRef(const_cast<CHIR::Type&>(ty));
+    // Interface debug names, layout and method signatures depend on the definition
+    // and its type arguments, not the receiver's local mode. Share that same graph
+    // instead of rebuilding it for each local/local? interface reference.
+    if (baseTy->IsModal() && baseTy->IsClass() &&
+        StaticCast<const CHIR::ClassType*>(baseTy)->GetClassDef()->IsInterface()) {
+        baseTy = baseTy->GetDataType(cgMod.GetCGContext().GetCHIRBuilder());
+    }
     auto ref = typeCache.find(baseTy);
     if (ref != typeCache.end()) {
         auto diType = llvm::cast<llvm::DIType>(ref->second);

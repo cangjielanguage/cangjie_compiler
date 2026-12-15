@@ -76,24 +76,58 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfUsage(ASTContext& ctx, AST::Pa
 {
     Utils::ProfileRecorder recorder("Post TypeCheck", "CheckLegalityOfUsage");
     // Check whether value type decl contains value type recursive dependency.
-    CheckValueTypeRecursive(pkg);
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckValueTypeRecursive");
+        CheckValueTypeRecursive(pkg);
+    }
     // Check legality of reference usage.
-    CheckLegalityOfReference(ctx, pkg);
-    CheckStaticMembersWithGeneric(pkg);
-    CheckUsageOfDeprecated(pkg);
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckLegalityOfReference");
+        CheckLegalityOfReference(ctx, pkg);
+    }
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckStaticMembersWithGeneric");
+        CheckStaticMembersWithGeneric(pkg);
+    }
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckUsageOfDeprecated");
+        CheckUsageOfDeprecated(pkg);
+    }
     // Check initialization.
     if (!ci->invocation.globalOptions.disableSemaVic) {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "InitializationChecker");
         InitializationChecker::Check(*ci, ctx);
     }
-    CheckGlobalVarInitialization(ctx, pkg);
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckGlobalVarInitialization");
+        CheckGlobalVarInitialization(ctx, pkg);
+    }
     // CFunc must be called in an unsafe block.
-    CheckLegalityOfUnsafeAndInout(pkg);
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckLegalityOfUnsafeAndInout");
+        CheckLegalityOfUnsafeAndInout(pkg);
+    }
     // Check structure declaration inheritance.
-    CheckInheritance(pkg);
-    CheckClosures(ctx, pkg);
-    CheckAccessLevelValidity(pkg);
-    CheckAllInvocationHasImpl(ctx, pkg);
-    CheckSubscriptLegality(pkg);
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckInheritance");
+        CheckInheritance(pkg);
+    }
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckClosures");
+        CheckClosures(ctx, pkg);
+    }
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckAccessLevelValidity");
+        CheckAccessLevelValidity(pkg);
+    }
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckAllInvocationHasImpl");
+        CheckAllInvocationHasImpl(ctx, pkg);
+    }
+    {
+        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckSubscriptLegality");
+        CheckSubscriptLegality(pkg);
+    }
 }
 
 void TypeChecker::TypeCheckerImpl::CheckStaticMemberWithGeneric(

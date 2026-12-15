@@ -99,7 +99,7 @@ void WrapTyMode(Type& typeNode, ModalTy ty)
 
 OwnedPtr<RefType> Wrap2RefType(ModalTy ty)
 {
-    const std::unordered_set<TypeKind> CAN_BE_REF = {
+    static const std::unordered_set<TypeKind> CAN_BE_REF = {
         TypeKind::TYPE_ENUM,
         TypeKind::TYPE_STRUCT,
         TypeKind::TYPE_ARRAY,

@@ -339,19 +339,32 @@ void TypeChecker::PerformDesugarAfterSema(std::vector<Ptr<Package>>& pkgs) const
 void TypeChecker::TypeCheckerImpl::PerformDesugarAfterSema(std::vector<Ptr<AST::Package>>& pkgs)
 {
     TyVarScope ts(typeManager);
+    Utils::ProfileRecorder::Start("SemaDesugar", "SourceTransforms");
     for (auto& pkg : pkgs) {
+        Utils::ProfileRecorder::Start("SourceDesugar", "AfterTypeCheck");
         PerformDesugarAfterTypeCheck(*ci->pkgCtxMap[pkg], *pkg);
+        Utils::ProfileRecorder::Stop("SourceDesugar", "AfterTypeCheck");
+        Utils::ProfileRecorder::Start("SourceDesugar", "Coalescing");
         TryDesugarForCoalescing(*pkg);
+        Utils::ProfileRecorder::Stop("SourceDesugar", "Coalescing");
+        Utils::ProfileRecorder::Start("SourceDesugar", "Extern");
         DesugarExtern(*ci->pkgCtxMap[pkg], *pkg);
+        Utils::ProfileRecorder::Stop("SourceDesugar", "Extern");
+        Utils::ProfileRecorder::Start("SourceDesugar", "OptionBoxing");
         AutoBoxing autoBox(typeManager);
         autoBox.AddOptionBox(*pkg);
+        Utils::ProfileRecorder::Stop("SourceDesugar", "OptionBoxing");
     }
+    Utils::ProfileRecorder::Stop("SemaDesugar", "SourceTransforms");
     if (ci->invocation.globalOptions.enIncrementalCompilation) {
         ci->CacheSemaUsage(GetSemanticUsage(typeManager, pkgs));
     }
     GenerateMainInvoke();
+    Utils::ProfileRecorder::Start("SemaDesugar", "CheckInlineFunctions");
     // Inline checking needs to process source package and imported packages which has source imported decls.
     CheckInlineFunctions(ci->GetPackages());
+    Utils::ProfileRecorder::Stop("SemaDesugar", "CheckInlineFunctions");
+    Utils::ProfileRecorder::Start("SemaDesugar", "AnalyzeFunctionLinkage");
     // Since the inlined function will affect decls' visibility, analyze linkage after inline decl checking.
     for (auto& pkg : pkgs) {
         AnalyzeFunctionLinkage(*pkg);
@@ -359,6 +372,8 @@ void TypeChecker::TypeCheckerImpl::PerformDesugarAfterSema(std::vector<Ptr<AST::
     // If compiled with the `-g` or '--coverage', files should be saved with absolute paths.
     // When compiling stdlib without options '--coverage', do not save file with abs path.
     // Then can not debugging stdlib with abs path.
+    Utils::ProfileRecorder::Stop("SemaDesugar", "AnalyzeFunctionLinkage");
+    Utils::ProfileRecorder::Start("SemaDesugar", "ExportDeclsWithContent");
     bool saveFileWithAbsPath =
         ci->invocation.globalOptions.enableCompileDebug || ci->invocation.globalOptions.enableCoverage;
     for (auto& pkg : pkgs) {
@@ -367,6 +382,7 @@ void TypeChecker::TypeCheckerImpl::PerformDesugarAfterSema(std::vector<Ptr<AST::
             : saveFileWithAbsPath;
         importManager.ExportDeclsWithContent(saveAbsPath, *pkg);
     }
+    Utils::ProfileRecorder::Stop("SemaDesugar", "ExportDeclsWithContent");
     // Update positions of macro-expanded nodes for user-facing locations.
     // Affects exception stack line numbers, coverage hit lines, and cjdb jump/source locations.
     if (ci->invocation.globalOptions.enableCompileDebug || ci->invocation.globalOptions.displayLineInfo) {
@@ -461,6 +477,7 @@ void TypeChecker::TypeCheckerImpl::DesugarForPropDecl(Node& pkg)
 // Perform desugar after typecheck before generic instantiation.
 void TypeChecker::TypeCheckerImpl::PerformDesugarAfterTypeCheck(ASTContext& ctx, Package& pkg)
 {
+    Utils::ProfileRecorder::Start("AfterTypeCheckDesugar", "JavaInterop");
     Interop::Java::JavaInteropManager jim(importManager, typeManager, diag, *ci->mangler,
         ci->invocation.globalOptions.outputJavaGenDir, ci->invocation.globalOptions.output,
         ci->invocation.globalOptions.target);
@@ -473,13 +490,19 @@ void TypeChecker::TypeCheckerImpl::PerformDesugarAfterTypeCheck(ASTContext& ctx,
     jim.DesugarPackage(pkg, [this](auto& node) {
         DesugarForPropDecl(node);
     });
+    Utils::ProfileRecorder::Stop("AfterTypeCheckDesugar", "JavaInterop");
+    Utils::ProfileRecorder::Start("AfterTypeCheckDesugar", "ObjCInterop");
     Interop::ObjC::Desugar(Interop::ObjC::InteropContext(
         pkg, typeManager, importManager, diag, *ci->mangler,
         ci->invocation.globalOptions.output, ci->invocation.globalOptions.outputObjCGenDir,
         ci->invocation.globalOptions.target.os,
         [this](auto& node) { DesugarForPropDecl(node); }));
 
+    Utils::ProfileRecorder::Stop("AfterTypeCheckDesugar", "ObjCInterop");
+    Utils::ProfileRecorder::Start("AfterTypeCheckDesugar", "Decls");
     DesugarDeclsForPackage(pkg, ci->invocation.globalOptions.enableCoverage);
+    Utils::ProfileRecorder::Stop("AfterTypeCheckDesugar", "Decls");
+    Utils::ProfileRecorder::Start("AfterTypeCheckDesugar", "Expressions");
     std::function<VisitAction(Ptr<Node>)> preVisit = [this, &ctx](Ptr<Node> node) -> VisitAction {
         switch (node->astKind) {
             case ASTKind::FOR_IN_EXPR: {
@@ -542,6 +565,7 @@ void TypeChecker::TypeCheckerImpl::PerformDesugarAfterTypeCheck(ASTContext& ctx,
         return VisitAction::WALK_CHILDREN;
     };
     Walker(&pkg, preVisit).Walk();
+    Utils::ProfileRecorder::Stop("AfterTypeCheckDesugar", "Expressions");
 }
 
 AST::ModalTy TypeChecker::TypeCheckerImpl::SynthesizeWithoutRecover(const CheckerContext& ctx, Ptr<AST::Node> node)

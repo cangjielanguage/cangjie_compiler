@@ -98,32 +98,11 @@ public:
     void SaveGlobalWildcardVar(const Ptr<const AST::File> file, const Ptr<AST::VarWithPatternDecl> vpd);
 
     /**
-     * @brief Obtain local wildcard variable map which is used to calculate index.
+     * @brief Collect local variables, wildcard variables, functions and lambdas for mangling.
      *
      * @param node Indicates "global AST::VarDeclAbstract"/AST::FuncDecl/AST::PrimaryCtorDecl/AST::LambdaExpr node ptr.
      */
-    void SaveLocalWildcardVar2Decl(const Ptr<AST::Node> node);
-
-    /**
-     * @brief Obtain map contains global variable, local variable of function or lambda.
-     *
-     * @param node Indicates "global AST::VarDeclAbstract"/AST::FuncDecl/AST::PrimaryCtorDecl/AST::LambdaExpr node ptr.
-     */
-    void SaveVar2CurDecl(const Ptr<AST::Node> node);
-
-    /**
-     * @brief Obtain map contains local funcs under current declaration.
-     *
-     * @param node Indicates "global AST::VarDeclAbstract"/AST::FuncDecl/AST::PrimaryCtorDecl/AST::LambdaExpr node ptr.
-     */
-    void SaveFunc2CurDecl(const Ptr<AST::Node> node);
-
-    /**
-     * @brief Obtain map contains global lambda, local lambda of function or lambda.
-     *
-     * @param node Indicates "global AST::VarDeclAbstract"/AST::FuncDecl/AST::PrimaryCtorDecl/AST::LambdaExpr node ptr.
-     */
-    void SaveLambda2CurDecl(const Ptr<AST::Node> node);
+    void SaveLocalDecls(const Ptr<AST::Node> node);
 
     /**
      * @brief Obtain global extend decl map.

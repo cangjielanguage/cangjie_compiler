@@ -461,11 +461,16 @@ Type* ReplaceRawGenericArgType(
             return &type;
         }
     }
+    auto typeArgs = type.GetTypeArgs();
     std::vector<Type*> newArgs;
-    for (auto argTy : type.GetTypeArgs()) {
-        newArgs.emplace_back(ReplaceRawGenericArgType(*argTy, replaceTable, builder));
+    newArgs.reserve(typeArgs.size());
+    bool changed = false;
+    for (auto argTy : typeArgs) {
+        auto instantiated = ReplaceRawGenericArgType(*argTy, replaceTable, builder);
+        changed = changed || instantiated != argTy;
+        newArgs.emplace_back(instantiated);
     }
-    return CreateNewTypeWithArgs(type, newArgs, builder);
+    return changed ? CreateNewTypeWithArgs(type, newArgs, builder) : &type;
 }
 
 Type* ReplaceThisTypeToConcreteType(Type& type, Type& concreteType, CHIRBuilder& builder)

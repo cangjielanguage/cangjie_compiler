@@ -145,6 +145,8 @@ ComparisonRes CompareIntAndFloat(const AST::Ty& left, const AST::Ty& right);
  */
 std::set<TypeSubst> ExpandMultiTypeSubst(
     TypeManager& tm, const MultiTypeSubst& mts, const std::set<AST::DataTy>& usefulTys);
+/** Enumerate reduced mappings whose keys all occur in the type being instantiated. */
+std::set<TypeSubst> ExpandReducedMultiTypeSubst(const MultiTypeSubst& mts);
 std::vector<SubstPack> ExpandMultiTypeSubst(const SubstPack& maps, const std::set<AST::DataTy>& usefulTys);
 /**
  * Reduce type mapping to only contains direct mapping from given generic ty vars to instantiated tys.

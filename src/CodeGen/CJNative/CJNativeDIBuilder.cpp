@@ -114,9 +114,10 @@ void DIBuilder::CreateClassMemberType(const CHIR::ClassType& classTy, llvm::Type
     auto& nonConstClassType = const_cast<CHIR::ClassType&>(classTy);
     CJC_ASSERT(nonConstClassType.GetSuperClassTy(&chirBuilder));
     uint32_t i = nonConstClassType.GetSuperClassTy(&chirBuilder)->GetInstantiatedMemberTys(chirBuilder).size();
+    auto memberTys = nonConstClassType.GetInstantiatedMemberTys(chirBuilder);
     CJC_ASSERT(nonConstClassType.GetSuperClassTy(&chirBuilder)->GetInstantiatedMemberTys(chirBuilder).size() +
             classDef->GetDirectInstanceVarNum() ==
-        nonConstClassType.GetInstantiatedMemberTys(chirBuilder).size());
+        memberTys.size());
     for (auto& it : classDef->GetDirectInstanceVars()) {
         if (it.TestAttr(CHIR::Attribute::NO_DEBUG_INFO) &&
             classDef->GetSrcCodeIdentifier().rfind(CC_DEF_PREFIX, 0) == 0) {
@@ -124,7 +125,7 @@ void DIBuilder::CreateClassMemberType(const CHIR::ClassType& classTy, llvm::Type
             continue;
         }
         uint32_t elementIndex = IsClosureConversionEnvClass(*classDef) ? i + 2U : i;
-        auto elementTy = nonConstClassType.GetInstantiatedMemberTys(chirBuilder)[i];
+        auto elementTy = memberTys[i];
         auto elemType = GetOrCreateType(*elementTy);
         auto cgElemType = classLayout->getStructElementType(elementIndex);
         if (IsReferenceType(*elementTy, cgMod) && !IsOption(*elementTy)) {

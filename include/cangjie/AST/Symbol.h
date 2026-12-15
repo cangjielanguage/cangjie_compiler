@@ -34,7 +34,7 @@ struct HashID {
 };
 
 namespace AST {
-static std::unordered_map<ASTKind, std::string> ASTKIND_TO_STRING_MAP{
+inline std::unordered_map<ASTKind, std::string> ASTKIND_TO_STRING_MAP{
 #define ASTKIND(KIND, VALUE, NODE, SIZE) {ASTKind::KIND, VALUE},
 #include "cangjie/AST/ASTKind.inc"
 #undef ASTKIND
