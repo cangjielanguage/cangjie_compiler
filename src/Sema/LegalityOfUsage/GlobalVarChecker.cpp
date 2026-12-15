@@ -13,6 +13,7 @@
 #include "TypeCheckerImpl.h"
 
 #include <map>
+#include <unordered_map>
 #include <vector>
 
 #include "TypeCheckUtil.h"
@@ -109,6 +110,50 @@ bool IsLocalVar(const Decl& decl)
 {
     return decl.astKind == ASTKind::VAR_DECL && !decl.TestAnyAttr(Attribute::GLOBAL, Attribute::STATIC) &&
         decl.outerDecl == nullptr;
+}
+
+/**
+ * Whether `decl` is a member variable, i.e. it belongs to a class, struct, interface or enum.
+ */
+bool IsMemberVar(const Decl& decl)
+{
+    return decl.astKind == ASTKind::VAR_DECL && decl.outerDecl != nullptr && !decl.TestAttr(Attribute::GLOBAL);
+}
+
+/**
+ * Whether `decl` is a local, member, global or static variable whose lambda values are tracked.
+ * Variables of primitive, tuple, struct, array, pointer, class or Nothing types cannot hold
+ * function values, so tracking them would only waste time.
+ */
+bool IsLambdaTrackedVar(const Decl& decl)
+{
+    if (!(IsLocalVar(decl) || IsMemberVar(decl) || IsGlobalOrStaticVar(decl))) {
+        return false;
+    }
+    auto ty = decl.GetTy();
+    if (!ty) {
+        return true;
+    }
+    if (ty->IsPrimitive() || ty->IsNothing() || ty->IsTuple() || ty->IsStruct() || ty->IsArray() ||
+        ty->kind == TypeKind::TYPE_VARRAY || ty->IsPointer() || ty->IsCString() || ty->IsClass()) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Return the variable referenced directly by `expr` when the expression is a function value read
+ * rather than a call.
+ */
+Ptr<Decl> GetAliasedVarTarget(const Expr& expr)
+{
+    if (auto re = DynamicCast<const RefExpr*>(&expr)) {
+        return re->ref.target;
+    }
+    if (auto ma = DynamicCast<const MemberAccess*>(&expr)) {
+        return ma->target;
+    }
+    return nullptr;
 }
 
 /**
@@ -292,6 +337,8 @@ public:
     {
     }
     void DoCollect(const Package& package);
+    void RegisterLambdaAssignments(const Package& package);
+    void RegisterLambdaNode(Ptr<const Node> node);
     void DoCheck(const Package& package);
 
     ~GlobalVarChecker()
@@ -303,6 +350,9 @@ private:
     template <typename DeclType> void CollectForStaticVar(const Decl& structDecl);
     VisitAction CollectAssignment(const AssignExpr& ae, std::queue<Ptr<const Node>>& worklist);
     void CollectLeftValueUsage(const AssignExpr& ae, std::queue<Ptr<const Node>>& worklist);
+    void CollectLambdasOfVar(const Decl& var, std::queue<Ptr<const Node>>& worklist);
+    void CollectLambdasOfDecl(const Decl& var, std::queue<Ptr<const Node>>& worklist,
+        std::vector<Ptr<const Decl>>& pending);
     VisitAction CollectReference(const RefExpr& re, std::queue<Ptr<const Node>>& worklist);
     VisitAction CollectMember(const MemberAccess& ma, std::queue<Ptr<const Node>>& worklist);
     void CollectForVar(const Decl& decl);
@@ -324,10 +374,18 @@ private:
     DefUseGraph graph;
     Ptr<DefNode> currentNode{nullptr};
     int visitOrder = 0;
+    /** Lambdas assigned to local, member, global or static variables, pre-registered before collection. */
+    std::unordered_map<Ptr<const Decl>, std::vector<Ptr<const LambdaExpr>>> lambdaAssignments;
+    /** For a variable initialized or assigned from another function value variable, maps to the source. */
+    std::unordered_map<Ptr<const Decl>, std::vector<Ptr<const Decl>>> lambdaAliases;
 };
 
 void GlobalVarChecker::DoCollect(const Package& package)
 {
+    // Pre-register lambda assignments from the whole package so results do not depend on
+    // traversal order. At this point functions reached during initialization are unknown,
+    // so assignments in functions not called during initialization are included conservatively.
+    RegisterLambdaAssignments(package);
     // Register all global and static pattern declarations (e.g. `let (a, b) = ...`) first,
     // so that a variable bound by a pattern is mapped to its pattern declaration
     // even when it is used before the pattern declaration is visited.
@@ -486,6 +544,48 @@ void GlobalVarChecker::CollectVarUsageBFS(const Node& node)
     }
 }
 
+void GlobalVarChecker::RegisterLambdaAssignments(const Package& package)
+{
+    std::function<VisitAction(Ptr<const Node>)> visitor = [this, &visitor](Ptr<const Node> node) {
+        if (auto expr = DynamicCast<Expr*>(node); expr && expr->desugarExpr) {
+            Walker(expr->desugarExpr.get(), visitor).Walk();
+            return VisitAction::SKIP_CHILDREN;
+        }
+        RegisterLambdaNode(node);
+        return VisitAction::WALK_CHILDREN;
+    };
+    for (auto& file : package.files) {
+        if (file == nullptr) {
+            continue;
+        }
+        ConstWalker walker(file.get(), visitor);
+        walker.Walk();
+    }
+}
+
+void GlobalVarChecker::RegisterLambdaNode(Ptr<const Node> node)
+{
+    if (auto ae = DynamicCast<const AssignExpr*>(node); ae && ae->leftValue && ae->rightExpr) {
+        auto lhs = ae->leftValue->GetTarget();
+        if (!lhs || !IsLambdaTrackedVar(*lhs)) {
+            return;
+        }
+        if (ae->rightExpr->astKind == ASTKind::LAMBDA_EXPR) {
+            lambdaAssignments[lhs].push_back(ae->rightExpr.get().StaticCast<const LambdaExpr>());
+            return;
+        }
+        if (auto src = GetAliasedVarTarget(*ae->rightExpr); src && IsLambdaTrackedVar(*src)) {
+            lambdaAliases[lhs].push_back(src);
+        }
+        return;
+    }
+    if (auto vd = DynamicCast<const VarDecl*>(node); vd && vd->initializer && IsLambdaTrackedVar(*vd)) {
+        if (auto src = GetAliasedVarTarget(*vd->initializer); src && IsLambdaTrackedVar(*src)) {
+            lambdaAliases[vd].push_back(src);
+        }
+    }
+}
+
 VisitAction GlobalVarChecker::CollectAssignment(const AssignExpr& ae,
     std::queue<Ptr<const Node>>& worklist)
 {
@@ -537,6 +637,40 @@ void GlobalVarChecker::CollectLeftValueUsage(const AssignExpr& ae,
     }
 }
 
+void GlobalVarChecker::CollectLambdasOfVar(const Decl& var,
+    std::queue<Ptr<const Node>>& worklist)
+{
+    std::vector<Ptr<const Decl>> pending{&var};
+    std::unordered_set<Ptr<const Decl>> visited;
+    while (!pending.empty()) {
+        auto current = pending.back();
+        pending.pop_back();
+        if (!current || !visited.insert(current).second) {
+            continue;
+        }
+        CollectLambdasOfDecl(*current, worklist, pending);
+    }
+}
+
+void GlobalVarChecker::CollectLambdasOfDecl(const Decl& var,
+    std::queue<Ptr<const Node>>& worklist, std::vector<Ptr<const Decl>>& pending)
+{
+    if (auto vd = DynamicCast<const VarDecl*>(&var); vd && vd->initializer &&
+        vd->initializer->astKind == ASTKind::LAMBDA_EXPR) {
+        worklist.push(vd->initializer.get());
+    }
+    if (auto it = lambdaAssignments.find(&var); it != lambdaAssignments.end()) {
+        for (auto lambda : it->second) {
+            worklist.push(lambda);
+        }
+    }
+    if (auto it = lambdaAliases.find(&var); it != lambdaAliases.end()) {
+        for (auto src : it->second) {
+            pending.push_back(src);
+        }
+    }
+}
+
 VisitAction GlobalVarChecker::CollectReference(const RefExpr& re,
     std::queue<Ptr<const Node>>& worklist)
 {
@@ -545,12 +679,17 @@ VisitAction GlobalVarChecker::CollectReference(const RefExpr& re,
     if (auto target = GetTargetIfShouldCollect(re)) {
         worklist.push(target);
     }
-    // If referring a local variable initialized by a lambda, collect the lambda.
+    // If referring a local variable initialized or assigned by a lambda, collect the lambda.
+    // The lambda is analyzed when the variable is referred, not only when it is called, because
+    // it may escape and be called later. This is conservative and also analyzes a function value
+    // which is only stored and never called.
     if (re.ref.target && IsLocalVar(*re.ref.target)) {
-        const auto& vd = StaticCast<const VarDecl&>(*re.ref.target);
-        if (vd.initializer && vd.initializer->astKind == ASTKind::LAMBDA_EXPR) {
-            worklist.push(vd.initializer.get());
-        }
+        CollectLambdasOfVar(*re.ref.target, worklist);
+    }
+    // A member variable accessed through implicit this, or a global/static function value variable,
+    // is also a RefExpr; analyze its lambda on any reference as well.
+    if (re.ref.target && (IsMemberVar(*re.ref.target) || IsGlobalOrStaticVar(*re.ref.target))) {
+        CollectLambdasOfVar(*re.ref.target, worklist);
     }
     return VisitAction::SKIP_CHILDREN;
 }
@@ -562,6 +701,11 @@ VisitAction GlobalVarChecker::CollectMember(const MemberAccess& ma,
         worklist.push(target);
     }
     CollectInMemberAccessExpr(ma);
+    // A member variable may hold a lambda. Analyze it on any reference, including reads which
+    // pass the function value elsewhere, since it may be called after escaping.
+    if (ma.target && IsMemberVar(*ma.target)) {
+        CollectLambdasOfVar(*ma.target, worklist);
+    }
     return VisitAction::WALK_CHILDREN;
 }
 
@@ -597,7 +741,6 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
             // However, this pattern can only be guranteed for VarDecl and AssignExpr.
             // For a local variable, the lambda is analyzed where the variable is referred (see `REF_EXPR`),
             // since the lambda may be called right away or escape the function and be called later.
-            // A lambda assigned to a local variable is analyzed conservatively.
             // If a lambda is passed as an argument, it's hard to analyze whether it is called or not,
             // so we treat lambda exprs (as arguments) called conservatively.
             case ASTKind::VAR_DECL: {
