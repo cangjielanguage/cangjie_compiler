@@ -350,7 +350,7 @@ struct ASTHasherImpl {
     template <int whatTypeToHash> void HashFuncParamList(const FuncParamList& fpl)
     {
         HashNode<whatTypeToHash>(fpl);
-        SUPERHash<whatTypeToHash>(fpl.params, fpl.variadicArgIndex, fpl.hasVariableLenArg);
+        SUPERHash<whatTypeToHash>(fpl.params, fpl.thisParam, fpl.variadicArgIndex, fpl.hasVariableLenArg);
     }
 
     template <int whatTypeToHash> void HashGeneric(const Generic& ge)
@@ -1145,7 +1145,7 @@ struct ASTHasherImpl {
         SUPERHash<NON_POSITION>(decl.identifier.Val());
         SUPERHash<NON_POSITION>(decl.generic);
         if (auto func = DynamicCast<FuncDecl*>(&decl)) {
-            SUPERHash<NON_POSITION>(func->funcBody->paramLists[0]->params);
+            SUPERHash<NON_POSITION>(func->funcBody->paramLists[0]->params, func->funcBody->paramLists[0]->thisParam);
             if (func->funcBody->retType) {
                 SUPERHash<NON_POSITION>(func->funcBody->retType);
             } else {
@@ -1252,6 +1252,13 @@ ASTHasher::hash_type ASTHasher::SigHash(const Decl& decl)
         if (auto generic = decl.GetGeneric()) {
             a.CombineHash<NON_POSITION>(generic->typeParameters);
             a.HashConstraints(*generic);
+        }
+    }
+    if (auto func = DynamicCast<FuncDecl*>(&decl)) {
+        // The modal of the explicit `this` parameter is part of the function signature, but it is not encoded in
+        // the mangled name, so hash it explicitly here.
+        if (func->funcBody && !func->funcBody->paramLists.empty()) {
+            (void)a.Hash<NON_POSITION>(func->funcBody->paramLists[0]->thisParam.get());
         }
     }
     if (auto typeAlias = DynamicCast<TypeAliasDecl*>(&decl)) {

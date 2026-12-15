@@ -720,7 +720,21 @@ bool TypeChecker::TypeCheckerImpl::ChkLamExpr(ASTContext& ctx, ModalTy target, L
     CJC_ASSERT(le.funcBody != nullptr && !le.funcBody->paramLists.empty());
     ClearInvalidTypeCheckCache(ctx, le, target);
     ctx.lastTargetTypeMap[&le] = target;
-    if ((target && target->IsAny()) || (le.TestAttr(AST::Attribute::C) && target && target->IsCType())) {
+    if (target && target->IsAny()) {
+        le.SetTy(Synthesize({ctx, SynPos::EXPR_ARG}, &le));
+        (void)ReplaceIdealTy(le);
+        if (!le.GetTy().IsCorrect()) {
+            return false;
+        }
+        if (!typeManager.IsSubtype(le.GetTy(), target)) {
+            // not subtype when the lambda is inferred to not have @~local
+            DiagMismatchedTypesWithFoundTy(diag, le, target, le.GetTy());
+            le.SetTy({TypeManager::GetInvalidTy()});
+            return false;
+        }
+        return true;
+    }
+    if (le.TestAttr(AST::Attribute::C) && target && target->IsCType()) {
         le.SetTy(Synthesize({ctx, SynPos::EXPR_ARG}, &le));
         (void)ReplaceIdealTy(le);
         return le.GetTy().IsCorrect();

@@ -274,6 +274,7 @@ bool GlobalOptions::PerformPostActions()
     success = success && CheckOutputModeOptions();
     success = success && ReprocessObfuseOption();
     success = success && CheckCJMPOptions();
+    success = success && CheckLocalModeIncompatibleOptions();
     RefactJobs();
     RefactAggressiveParallelCompileOption();
     DisableStaticStdForOhos();
@@ -732,6 +733,35 @@ bool GlobalOptions::CheckCJMPOptions() const
     }
 
     return ok;
+}
+
+bool GlobalOptions::CheckLocalModeIncompatibleOptions() const
+{
+    if (!enableLocalMode) {
+        return true;
+    }
+    // Local mode is only supported by the ordinary compilation flow. CJMP drops modal attributes when
+    // a package is split into common/specific parts, the incremental compiler reuses CHIR from
+    // previous builds and mock rewrites declarations in the test mode; combining any of them with
+    // local mode produces undefined behavior, so reject the combination while checking options.
+    DiagnosticEngine diag;
+    if (IsCompilingCJMP()) {
+        diag.DiagnoseRefactor(
+            DiagKindRefactor::driver_conflicting_options, DEFAULT_POSITION, "--enable-local-mode", "CJMP");
+        return false;
+    }
+    if (enIncrementalCompilation) {
+        diag.DiagnoseRefactor(DiagKindRefactor::driver_conflicting_options, DEFAULT_POSITION, "--enable-local-mode",
+            "--incremental-compile");
+        return false;
+    }
+    if (mock == MockMode::ON || mock == MockMode::RUNTIME_ERROR ||
+        (enableCompileTest && mock == MockMode::DEFAULT)) {
+        diag.DiagnoseRefactor(
+            DiagKindRefactor::driver_conflicting_options, DEFAULT_POSITION, "--enable-local-mode", "--mock");
+        return false;
+    }
+    return true;
 }
 
 void GlobalOptions::RefactJobs()
