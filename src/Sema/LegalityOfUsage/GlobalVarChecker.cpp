@@ -103,6 +103,15 @@ Ptr<Decl> GetGetterIfShouldCollect(const Expr& leftValue)
 }
 
 /**
+ * Whether `decl` is a local variable, i.e. neither a global/static variable nor a member variable.
+ */
+bool IsLocalVar(const Decl& decl)
+{
+    return decl.astKind == ASTKind::VAR_DECL && !decl.TestAnyAttr(Attribute::GLOBAL, Attribute::STATIC) &&
+        decl.outerDecl == nullptr;
+}
+
+/**
  * Only functions whose bodies are not available here can be ignored: imported ones and foreign (FFI) ones.
  * An `unsafe` function implemented in Cangjie is analyzed like any other function,
  * since calling it during the initialization may read uninitialized global variables as well.
@@ -536,6 +545,13 @@ VisitAction GlobalVarChecker::CollectReference(const RefExpr& re,
     if (auto target = GetTargetIfShouldCollect(re)) {
         worklist.push(target);
     }
+    // If referring a local variable initialized by a lambda, collect the lambda.
+    if (re.ref.target && IsLocalVar(*re.ref.target)) {
+        const auto& vd = StaticCast<const VarDecl&>(*re.ref.target);
+        if (vd.initializer && vd.initializer->astKind == ASTKind::LAMBDA_EXPR) {
+            worklist.push(vd.initializer.get());
+        }
+    }
     return VisitAction::SKIP_CHILDREN;
 }
 
@@ -579,6 +595,9 @@ void GlobalVarChecker::CollectVarUsageBFSImpl(const Node& node, std::queue<Ptr<c
             // E.g., if a lambda expr is assigned: `a = { global_x }`,
             // we should analyze it only when `a()` where `a` ref to the lambda expr.
             // However, this pattern can only be guranteed for VarDecl and AssignExpr.
+            // For a local variable, the lambda is analyzed where the variable is referred (see `REF_EXPR`),
+            // since the lambda may be called right away or escape the function and be called later.
+            // A lambda assigned to a local variable is analyzed conservatively.
             // If a lambda is passed as an argument, it's hard to analyze whether it is called or not,
             // so we treat lambda exprs (as arguments) called conservatively.
             case ASTKind::VAR_DECL: {
