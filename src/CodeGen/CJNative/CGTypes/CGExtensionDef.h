@@ -53,8 +53,6 @@ public:
         bool isForExternalType = false);
     static bool FoundGenericTypeAndCollectPath(
         const CHIR::Type& srcType, CHIR::GenericType& gt, std::vector<size_t>& path);
-    static llvm::Value* GetTypeArgsForExtendedType(
-        IRBuilder2& irBuilder, const CHIR::Type& type, llvm::Value* typeInfo);
     static llvm::Value* GetTypeInfoWithPath(IRBuilder2& irBuilder, const CHIR::Type& type, llvm::Value* entryTypeArgs,
         std::queue<size_t>&& remainPath, std::unordered_map<const CHIR::Type*, InnerTiInfo>& innerTypeMap);
 

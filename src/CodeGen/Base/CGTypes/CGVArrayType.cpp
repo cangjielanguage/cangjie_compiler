@@ -31,9 +31,7 @@ llvm::Type* CGVArrayType::GenLLVMType()
     llvmType = llvm::ArrayType::get(
         CGType::GetOrCreate(cgMod, varrElementType)->GetLLVMType(), static_cast<uint64_t>(varrSize));
 
-    auto elementName = varrElementType->IsGenericRelated()
-        ? GetTypeQualifiedName(*varrElementType) : MangleType(*varrElementType);
-    auto layoutName = "VArray." + std::to_string(varrType.GetSize()) + elementName;
+    auto layoutName = "VArray." + std::to_string(varrType.GetSize()) + MangleType(*varrElementType);
     layoutType = llvm::StructType::getTypeByName(cgCtx.GetLLVMContext(), layoutName);
     if (layoutType && cgCtx.IsGeneratedStructType(layoutName)) {
         return llvmType;

@@ -2321,8 +2321,6 @@ DataTy TypeManager::GetTyForExtendMap(Ty& ty)
     auto baseTy = &ty;
     if (ty.IsArray()) {
         baseTy = GetArrayTy();
-    } else if (auto arrayTy = DynamicCast<VArrayTy>(&ty)) {
-        baseTy = GetVArrayTy(*GetInvalidTy(), arrayTy->size);
     } else if (ty.IsPointer()) {
         baseTy = GetPointerTy(GetInvalidTy());
     } else if (genericTy != nullptr) {

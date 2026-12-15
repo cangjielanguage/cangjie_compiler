@@ -714,7 +714,7 @@ bool Ty::IsExtendable() const
             !typeAliasDecl->TestAttr(Attribute::IN_REFERENCE_CYCLE) && typeAliasDecl->type->GetTy()->IsExtendable();
     }
     return kind == TypeKind::TYPE_CLASS || kind == TypeKind::TYPE_ENUM || kind == TypeKind::TYPE_STRUCT || IsArray() ||
-        IsPointer() || IsPrimitive() || IsCString() || Is<VArrayTy>(*this);
+        IsPointer() || IsPrimitive() || IsCString();
 }
 
 bool Ty::IsNumeric() const

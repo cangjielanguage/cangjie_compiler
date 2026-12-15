@@ -1025,8 +1025,6 @@ private:
 
 class VArrayType : public BuiltinType {
 public:
-    const std::vector<ExtendDef*>& GetExtends(CHIRBuilder* builder = nullptr) const override;
-
     std::string ToString() const override;
     std::string ToSrcCodeString() const override;
 

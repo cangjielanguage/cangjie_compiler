@@ -254,7 +254,7 @@ void DeclAttributeChecker::CheckExtendAttribute(ExtendDecl& ed) const
                 member->astKind != ASTKind::PROP_DECL) {
                 diag.DiagnoseRefactor(
                     DiagKindRefactor::sema_invalid_mut_modifier_extend_of_struct, *mutDecl, extendedDecl->identifier);
-            } else if (ed.GetTy()->IsPrimitive() || Is<VArrayTy>(*ed.GetTy())) {
+            } else if (ed.GetTy()->IsPrimitive()) {
                 diag.DiagnoseRefactor(
                     DiagKindRefactor::sema_invalid_mut_modifier_extend_of_struct, *mutDecl, ed.GetTy().String());
             }

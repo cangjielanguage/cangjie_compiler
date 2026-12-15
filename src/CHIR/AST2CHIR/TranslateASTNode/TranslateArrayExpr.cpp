@@ -84,13 +84,18 @@ CHIR::Type* Translator::GetExactParentType(
         result =
             classTy->GetExactParentType(funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
     } else {
+        std::unordered_map<const GenericType*, Type*> replaceTable;
+        auto classInstArgs = fuzzyParentType.GetTypeArgs();
         auto extendDefs = fuzzyParentType.GetExtends(&builder);
         CJC_ASSERT(!extendDefs.empty());
         // extend def
         for (auto ex : extendDefs) {
-            auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(fuzzyParentType);
-            if (!matched) {
-                continue;
+            auto classGenericArgs = ex->GetExtendedType()->GetTypeArgs();
+            CJC_ASSERT(classInstArgs.size() == classGenericArgs.size());
+            for (size_t i = 0; i < classInstArgs.size(); ++i) {
+                if (auto genericTy1 = DynamicCast<GenericType*>(classGenericArgs[i])) {
+                    replaceTable.emplace(genericTy1, classInstArgs[i]);
+                }
             }
             auto func = ex->GetExpectedFunc(
                 funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);
