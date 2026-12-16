@@ -532,10 +532,15 @@ std::vector<Ptr<FuncDecl>> SyntaxFilterCandidates(const CallExpr& ce, const std:
             }
             ModalTy paramTy{};
             if (ce.args[i]->name.Empty()) {
-                paramTy = UnboxOptionType(paramTys[i]);
+                paramTy = paramTys[i];
             } else if (auto res = GetParamTyAccordingToArgName(*fd, ce.args[i]->name)) {
-                paramTy = UnboxOptionType(res.value().first);
+                paramTy = res.value().first;
             }
+            // A lambda may convert to Extern<T>. Let argument checking decide which overloads apply.
+            if (paramTy && paramTy->IsCoreExternType()) {
+                return candidates;
+            }
+            paramTy = UnboxOptionType(paramTy);
             // Do not use size of lambda's parameters as filter condition, since it may be better matched than others.
             if (!paramTy ||
                 !Utils::In(paramTy->kind, {TypeKind::TYPE_FUNC, TypeKind::TYPE_ANY, TypeKind::TYPE_GENERICS})) {
