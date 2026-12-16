@@ -273,6 +273,7 @@ inline bool DeclaredInDifferentFiles(const AST::Decl& d1, const AST::Decl& d2)
 
 bool Translator::ShouldTranslateMember(const AST::Decl& decl, const AST::Decl& member) const
 {
+    // UsedDeclMarker::MarkNominalRetentionMembers already marks virtual and overriding methods as used.
     // Instance fields are needed for layout, even when no expression refers to them.
     bool isInstanceVar = member.astKind == AST::ASTKind::VAR_DECL && !member.TestAttr(AST::Attribute::STATIC);
     if (!isInstanceVar && IsUnusedImportedDecl(member)) {

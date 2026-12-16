@@ -191,20 +191,14 @@ bool IsLocalVarDecl(const AST::Decl& decl)
         !decl.TestAttr(AST::Attribute::STATIC) && !decl.TestAttr(AST::Attribute::GLOBAL);
 }
 
-bool IsSrcImportedDecl(const AST::Decl& decl, const GlobalOptions& opts)
-{
-    // Shared with Sema import marking so that "body compiled here" cannot drift between the two stages.
-    return Modules::IsImportedDeclBodyCompiled(decl, opts);
-}
-
 bool IsSrcCodeImportedGlobalDecl(const AST::Decl& decl, const GlobalOptions& opts)
 {
-    return IsSrcImportedDecl(decl, opts) && !IsLocalVarDecl(decl);
+    return Modules::IsImportedDeclBodyCompiled(decl, opts) && !IsLocalVarDecl(decl);
 }
 
 bool IsSymbolImportedDecl(const AST::Decl& decl, const GlobalOptions& opts)
 {
-    return decl.TestAttr(AST::Attribute::IMPORTED) && !IsSrcImportedDecl(decl, opts);
+    return decl.TestAttr(AST::Attribute::IMPORTED) && !Modules::IsImportedDeclBodyCompiled(decl, opts);
 }
 
 AST::Decl* GetOuterDecl(const AST::Decl& decl)
