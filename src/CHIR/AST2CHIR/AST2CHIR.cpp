@@ -172,29 +172,12 @@ std::pair<InitOrder, bool> AST2CHIR::SortGlobalVarDecl(const AST::Package& pkg)
 
     auto analysis = GlobalDeclAnalysis(
         diag, gim, kind, funcsAndVars, localConstVars, staticInitFuncInfoMap, outputCHIR, mergingSpecific);
-    auto initOrder = analysis.Run(nodesWithDeps, fileAndVarMap, cachedInfo);
+    auto initOrder = analysis.Run(nodesWithDeps, fileAndVarMap, cachedInfo, localConstFuncs);
 
-    // Speically, now we want to flattern the local const VarWithPattern decl which will be useful in translation later.
-    // Also we need to set these local const vars with `Recompile` flag for the sake of incremental compilation.
-    ElementList<Ptr<const AST::Decl>> flatternedLocalConstVars;
+    // Local constants are always recompiled, including the declarations owning pattern initializers.
     for (auto& element : localConstVars.stableOrderValue) {
-        if (element->astKind == AST::ASTKind::VAR_DECL) {
-            (const_cast<AST::Decl*>(element.get()))->toBeCompiled = true;
-            flatternedLocalConstVars.AddElement(element);
-        } else if (auto varWithPattern = DynamicCast<const AST::VarWithPatternDecl*>(element)) {
-            (const_cast<AST::VarWithPatternDecl*>(varWithPattern))->toBeCompiled = true;
-            auto allPatterns = FlattenVarWithPatternDecl(*varWithPattern);
-            for (auto pattern : allPatterns) {
-                if (pattern->astKind != AST::ASTKind::VAR_PATTERN) {
-                    continue;
-                }
-                auto varPattern = StaticCast<AST::VarPattern*>(pattern);
-                varPattern->varDecl->toBeCompiled = true;
-                flatternedLocalConstVars.AddElement(varPattern->varDecl);
-            }
-        }
+        const_cast<AST::Decl*>(element.get())->toBeCompiled = true;
     }
-    localConstVars = std::move(flatternedLocalConstVars);
 
     // If we find circular dependency, return false
     bool result = diag.GetErrorCount() == 0;
@@ -204,6 +187,7 @@ std::pair<InitOrder, bool> AST2CHIR::SortGlobalVarDecl(const AST::Package& pkg)
 void AST2CHIR::CreateGlobalVarSignature(const std::vector<Ptr<const AST::Decl>>& decls, bool isLocalConst)
 {
     auto tr = CreateTranslator();
+    std::vector<Ptr<const AST::Decl>> localBindings;
     for (auto& decl : decls) {
         CJC_ASSERT(decl->astKind == AST::ASTKind::VAR_DECL || decl->astKind == AST::ASTKind::VAR_WITH_PATTERN_DECL);
         if (decl->astKind == AST::ASTKind::VAR_DECL) {
@@ -221,6 +205,10 @@ void AST2CHIR::CreateGlobalVarSignature(const std::vector<Ptr<const AST::Decl>>&
             FlatternPattern(
                 *(StaticCast<const AST::VarWithPatternDecl*>(decl)->irrefutablePattern), isLocalConst, varDecls);
             for (auto varDecl : varDecls) {
+                if (isLocalConst) {
+                    varDecl->toBeCompiled = true;
+                    localBindings.emplace_back(varDecl);
+                }
                 auto gv = CreateAndCacheGlobalVar(*varDecl, isLocalConst);
                 // we have to use VarWithPatternDecl, not VarDecl, because it's difficult for SEMA to pass
                 // the annotation info and initializer to the sub var decls，maybe we can improve SEMA later.
@@ -232,6 +220,9 @@ void AST2CHIR::CreateGlobalVarSignature(const std::vector<Ptr<const AST::Decl>>&
             }
         }
     }
+    // Keep the pattern so its local translation is skipped. Register the bindings for global lookup
+    // after iterating decls, which aliases localConstVars.stableOrderValue for lifted constants.
+    localConstVars.AddElements(localBindings);
 }
 
 void AST2CHIR::FlatternPattern(const AST::Pattern& pattern, bool isLocalConst, std::vector<AST::VarDecl*>& varDecls)

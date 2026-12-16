@@ -21,11 +21,11 @@ public:
     * @param rootIsGlobalDecl 1st param is global or local decl
     */
     void Collect(const std::vector<Ptr<const AST::Decl>>& decls, bool rootIsGlobalDecl);
-    const std::vector<const AST::VarDecl*>& GetLocalConstVarDecls() const;
+    const std::vector<const AST::VarDeclAbstract*>& GetLocalConstVarDecls() const;
     const std::vector<const AST::FuncDecl*>& GetLocalConstFuncDecls() const;
 
 private:
-    std::vector<const AST::VarDecl*> localConstVarDecls;
+    std::vector<const AST::VarDeclAbstract*> localConstVarDecls;
     std::vector<const AST::FuncDecl*> localConstFuncDecls;
 };
 }
