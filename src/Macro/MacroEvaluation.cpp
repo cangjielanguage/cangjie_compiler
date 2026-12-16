@@ -27,6 +27,9 @@ using namespace InvokeRuntime;
 
 namespace {
 
+std::mutex g_usedMacroPkgLibMutex;
+std::unordered_map<const MacroEvaluation*, std::unordered_map<std::string, std::string>> g_usedMacroPkgLibPaths;
+
 /*
  * Preprocess Tokens to deal with escape for @.
  */
@@ -749,6 +752,7 @@ void MacroEvaluation::CheckDeprecatedMacrosUsage(MacroCall& macCall) const
 void MacroEvaluation::SaveUsedMacros(MacroCall& macCall)
 {
     SaveUsedMacroPkgs(macCall.packageName);
+    SaveUsedMacroPkgLibPath(macCall.packageName, macCall.libPath);
     auto node = macCall.GetNode();
     auto decl = macCall.GetDefinition();
     if (!node || !node->curFile || !decl) {
@@ -763,6 +767,38 @@ void MacroEvaluation::SaveUsedMacroPkgs(const std::string packageName)
         return;
     }
     usedMacroPkgs[packageName] = false;
+}
+
+void MacroEvaluation::SaveUsedMacroPkgLibPath(const std::string& packageName, const std::string& libPath)
+{
+    if (packageName.empty() || libPath.empty()) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock(g_usedMacroPkgLibMutex);
+    auto& libPaths = g_usedMacroPkgLibPaths[this];
+    if (libPaths.find(packageName) == libPaths.end()) {
+        (void)libPaths.emplace(packageName, libPath);
+    }
+}
+
+std::string MacroEvaluation::GetUsedMacroPkgLibPath(const std::string& packageName) const
+{
+    std::unique_lock<std::mutex> lock(g_usedMacroPkgLibMutex);
+    auto evaluatorIter = g_usedMacroPkgLibPaths.find(this);
+    if (evaluatorIter == g_usedMacroPkgLibPaths.end()) {
+        return "";
+    }
+    auto libPathIter = evaluatorIter->second.find(packageName);
+    if (libPathIter == evaluatorIter->second.end()) {
+        return "";
+    }
+    return libPathIter->second;
+}
+
+void MacroEvaluation::ClearUsedMacroPkgLibPaths()
+{
+    std::unique_lock<std::mutex> lock(g_usedMacroPkgLibMutex);
+    (void)g_usedMacroPkgLibPaths.erase(this);
 }
 
 bool MacroEvaluation::NeedCreateMacroCallTree(MacroCall& macCall, bool reEval)
@@ -1119,12 +1155,14 @@ void MacroEvaluation::ReEvalAfterEvalMacroCalls()
 void MacroEvaluation::EvalMacros()
 {
     Utils::ProfileRecorder::Start("MacroExpand", "Evaluate Macros");
+    ClearUsedMacroPkgLibPaths();
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
     CollectMacroLibs();
 #endif
     CreateMacroCallsTree();
     EvalMacroCalls();
     ReEvalAfterEvalMacroCalls();
+    ClearUsedMacroPkgLibPaths();
     Utils::ProfileRecorder::Stop("MacroExpand", "Evaluate Macros");
 }
 

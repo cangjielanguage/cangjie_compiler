@@ -230,12 +230,17 @@ public:
      */
     void UpdateFileNodeImportInfo(AST::Package& package, const AST::File& file, OwnedPtr<AST::File>& newFile);
 
-    std::vector<std::string> GetImportedStdMacroPackages() const
+    static const std::vector<std::string>& GetStdMacroPackages()
     {
         static const std::vector<std::string> STD_MACRO_PACKAGES{
             "std.unittest.testmacro", "std.unittest.mock.mockmacro", "std.deriving"};
+        return STD_MACRO_PACKAGES;
+    }
+
+    std::vector<std::string> GetImportedStdMacroPackages() const
+    {
         std::vector<std::string> importedMacroPackages;
-        for (auto& packageName : STD_MACRO_PACKAGES) {
+        for (auto& packageName : GetStdMacroPackages()) {
             if (auto pd = GetPackageDecl(packageName)) {
                 importedMacroPackages.push_back(packageName);
             }

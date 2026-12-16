@@ -7,6 +7,7 @@
 #include "cangjie/Macro/InvokeUtil.h"
 #include "cangjie/Basic/Print.h"
 #include "cangjie/Macro/InvokeConfig.h"
+#include "cangjie/Utils/FileUtil.h"
 #include "cangjie/Utils/Utils.h"
 #include "cangjie/Utils/StdUtils.h"
 
@@ -22,7 +23,14 @@ const static std::string G_RELEASE_HANDLE_FROM_C = "ReleaseHandle";
 using CangjieInitFromC = int64_t (*)(ConfigParam*);
 using CangjieFiniFromC = int64_t (*)();
 std::vector<HANDLE> g_openedLibHandles;
+std::unordered_map<std::string, HANDLE> g_openedMacroLibHandles;
 std::mutex g_openedLibMutex;
+
+std::string GetMacroLibHandleKey(const std::string& libPath)
+{
+    auto absPath = FileUtil::GetAbsPath(libPath);
+    return FileUtil::NormalizePath(absPath.has_value() ? absPath.value() : libPath);
+}
 
 #ifdef _WIN32
 // environment variable names in windows is case-insensitive, so they all uppercase in frontend global option
@@ -146,6 +154,33 @@ void InvokeRuntime::ClearOpenedLibHandles()
 {
     std::unique_lock<std::mutex> lock(g_openedLibMutex);
     g_openedLibHandles.clear();
+    g_openedMacroLibHandles.clear();
+}
+
+HANDLE InvokeRuntime::OpenMacroLibSymbolTable(const std::string& libPath)
+{
+    auto key = GetMacroLibHandleKey(libPath);
+    {
+        std::unique_lock<std::mutex> lock(g_openedLibMutex);
+        auto iter = g_openedMacroLibHandles.find(key);
+        if (iter != g_openedMacroLibHandles.end()) {
+            return iter->second;
+        }
+    }
+    auto handle = OpenSymbolTable(libPath);
+    if (handle == nullptr) {
+        return nullptr;
+    }
+    std::unique_lock<std::mutex> lock(g_openedLibMutex);
+    auto result = g_openedMacroLibHandles.emplace(key, handle);
+    if (!result.second) {
+        auto existing = result.first->second;
+        lock.unlock();
+        (void)CloseSymbolTable(handle);
+        return existing;
+    }
+    (void)g_openedLibHandles.emplace_back(handle);
+    return handle;
 }
 
 int64_t InvokeRuntime::CallRuntime(

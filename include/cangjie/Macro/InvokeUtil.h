@@ -133,6 +133,15 @@ namespace InvokeRuntime {
     HANDLE OpenSymbolTableSafely(const std::string& path);
 
     /**
+     * @brief Open a macro library or reuse the handle already opened for the same
+     *        physical path. The handle is registered once in the opened library list.
+     *
+     * @param libPath Macro library path.
+     * @return HANDLE Handle for the dynamic library, or nullptr on failure.
+     */
+    HANDLE OpenMacroLibSymbolTable(const std::string& libPath);
+
+    /**
      * @brief get libs that has been open.
      *
      * @return std::vector<HANDLE> opened llibrary Handle.
