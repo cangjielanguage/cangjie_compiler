@@ -238,6 +238,13 @@ OwnedPtr<Expr> ASTFactory::WrapEntity(OwnedPtr<Expr> expr, Ty& wrapTy, Retain wi
     if (IsObjCBlock(wrapTy)) {
         CJC_ASSERT(expr->GetTy()->IsPointer());
         CJC_ASSERT(wrapTy.typeArgs.size() == 1);
+        
+        if (withRetain == Retain::RETAINED) {
+            expr = CreateObjCRetainBlockCall(std::move(expr));
+        } else {
+            expr = ApplyRetain(std::move(expr), withRetain);
+        }
+
         auto ctor = bridge.GetObjCBlockConstructorFromObjC();
         CJC_ASSERT(ctor);
         auto ctorRef = CreateRefExpr(*ctor, *expr);
@@ -1960,4 +1967,11 @@ OwnedPtr<Expr> ASTFactory::CreateGetRegistryIdCall(OwnedPtr<Expr> id)
     auto curFile = id->curFile;
     auto getRegistryIdDecl = bridge.GetGetRegistryIdDecl();
     return CreateCall(std::move(getRegistryIdDecl), curFile, std::move(id));
+}
+
+OwnedPtr<Expr> ASTFactory::CreateObjCRetainBlockCall(OwnedPtr<Expr> value)
+{
+    auto curFile = value->curFile;
+    auto objCRetainBlockDecl = bridge.GetObjCRetainBlockDecl();
+    return CreateCall(std::move(objCRetainBlockDecl), curFile, std::move(value));
 }

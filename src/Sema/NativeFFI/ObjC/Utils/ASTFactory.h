@@ -250,6 +250,8 @@ public:
 
     OwnedPtr<AST::Expr> CreateGetRegistryIdCall(OwnedPtr<AST::Expr> id);
 
+    OwnedPtr<AST::Expr> CreateObjCRetainBlockCall(OwnedPtr<AST::Expr> value);
+
 private:
     /// The shared body of the two base ctor factories above; @p withMarker appends the `$mrk` param.
     OwnedPtr<AST::FuncDecl> CreateBaseCtorDecl(AST::ClassDecl& target, bool withMarker);
