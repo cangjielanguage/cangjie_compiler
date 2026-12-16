@@ -15,6 +15,7 @@
 
 #include "TypeCheckerImpl.h"
 
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -60,7 +61,16 @@ private:
     bool CheckInitInRefExpr(const AST::RefExpr& re);
     bool CheckInitInMemberAccess(AST::MemberAccess& ma);
     bool CheckInitInAssignExpr(const AST::AssignExpr& ae);
-    bool CheckInitInTryExpr(const AST::TryExpr& te);
+    using TryExitAssignments = std::unordered_map<Ptr<AST::TryExpr>, std::unordered_set<Ptr<AST::Decl>>>;
+    static void GetAssignedDeclsInExpr(Ptr<AST::Node> node, std::unordered_set<Ptr<AST::Decl>>& assignedDecls,
+        const TryExitAssignments* normalExits = nullptr);
+    bool CheckInitInTryExpr(AST::TryExpr& te);
+    bool CheckInitInTryBranches(
+        const AST::TryExpr& te, const std::function<void(Ptr<AST::Node>)>& checkBranch);
+    void CheckInitInTryBranch(Ptr<AST::Node> branch, const std::unordered_set<Ptr<AST::Decl>>& uninitsDecls,
+        std::unordered_set<Ptr<AST::Decl>>& commonInitedDeclsOfBranches, bool& firstInitBranchInited,
+        const std::unordered_set<Ptr<AST::Decl>>& prefixInits,
+        std::unordered_set<Ptr<AST::Decl>>* outInits = nullptr);
     bool CheckInitInBinaryExpr(const AST::BinaryExpr& be);
     bool CheckInitInCondition(AST::Expr& e);
     bool CheckInitInForInExpr(const AST::ForInExpr& fie);
@@ -202,6 +212,18 @@ private:
     size_t optionalCtxDepth{0};
     /** When current is inside the tryBlock, 'tryDepth' plus 1. */
     size_t tryDepth{0};
+    /**
+     * Declarations assigned in a try branch that may already be initialized when a catch or handler branch is
+     * entered. Used to reject a second assignment to an immutable declaration on that path.
+     */
+    std::unordered_set<Ptr<AST::Decl>> maybeInitializedInTry;
+    // Assignments reaching the normal exit of each directly nested try in the current try expression.
+    std::vector<TryExitAssignments> tryExitStack;
+    /**
+     * Static initializers are skipped by the CHIR variable-initialization check, so the detailed try-branch
+     * tracking is only needed there.
+     */
+    bool inStaticInit{false};
 };
 } // namespace Cangjie
 #endif

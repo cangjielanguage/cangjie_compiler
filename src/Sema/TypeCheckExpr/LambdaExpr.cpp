@@ -61,8 +61,9 @@ void ClearLambdaBodyForReCheck(const LambdaExpr& le)
             // The `Ty` of `GenericParamDecl` was set by `SetDeclTy`.
             return VisitAction::SKIP_CHILDREN;
         } else if (Is<FuncParam>(node) && node->TestAttr(AST::Attribute::HAS_INITIAL)) {
-            // The sugar for default parameter was set by `AddDefaultFunction` in the `PrepareTypeCheck` stage.
-            return VisitAction::SKIP_CHILDREN;
+            // Keep the parameter itself, as clearing it drops the `HAS_INITIAL` marker needed by the call check.
+            // Its default value and desugar function may use the lambda parameter, so they are re-checked.
+            return VisitAction::WALK_CHILDREN;
         } else {
             node->Clear();
             return VisitAction::WALK_CHILDREN;

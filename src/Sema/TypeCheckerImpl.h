@@ -297,6 +297,12 @@ private:
     void ResolveBuiltinDeclMembers(const std::vector<AST::Symbol*>& syms);
     void ResolveTypeAlias(const std::vector<Ptr<ASTContext>>& contexts);
     /**
+     * Register every class-like declaration as a direct subtype of the types it inherits.
+     * Must run after 'ResolveNames', which resolves parent types written through a type alias.
+     * @param ctx type Checker context.
+     */
+    void RegisterDirectSubtypes(ASTContext& ctx);
+    /**
      * 1.Set declaration's semantic types only by its ASTKind, name and type arguments.
      * 2.Check declaration's attributes.
      * @param ctx type Checker context.

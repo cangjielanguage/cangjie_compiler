@@ -13,15 +13,12 @@
 #include "Diags.h"
 
 #include <algorithm>
-#include <memory>
 #include <string>
 #include <vector>
 
 #include "TypeCheckUtil.h"
-
 #include "TypeCheckerImpl.h"
 #include "cangjie/AST/AttributePack.h"
-#include "cangjie/AST/Match.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
@@ -476,14 +473,14 @@ void DiagCannotHaveDefaultParam(DiagnosticEngine& diag, const FuncDecl& fd, cons
 
 void DiagCannotInheritSealed(DiagnosticEngine& diag, const Decl& child, const Type& sealed, const bool& isCommon)
 {
-    Ptr<const Decl> target = TypeCheckUtil::GetRealTarget(sealed.GetTarget());
+    Ptr<const Decl> target = GetRealTarget(sealed.GetTarget());
     CJC_NULLPTR_CHECK(target);
     bool isImplement = child.astKind == ASTKind::CLASS_DECL && target->astKind == ASTKind::INTERFACE_DECL;
     auto range = MakeRange(child.identifier);
     if (child.astKind == ASTKind::EXTEND_DECL) {
         const ExtendDecl& ed = StaticCast<const ExtendDecl&>(child);
         if (ed.extendedType) {
-            Ptr<const Decl> extendedDecl = TypeCheckUtil::GetRealTarget(ed.extendedType->GetTarget());
+            Ptr<const Decl> extendedDecl = GetRealTarget(ed.extendedType->GetTarget());
             if (extendedDecl && extendedDecl->astKind != ASTKind::INTERFACE_DECL) {
                 isImplement = true;
             }

@@ -12,7 +12,7 @@
 
 #include "InitializationChecker.h"
 
-#include <queue>
+#include <algorithm>
 #include <unordered_set>
 
 #include "Diags.h"
@@ -24,8 +24,6 @@
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
-#include "cangjie/Basic/Print.h"
-#include "cangjie/Frontend/CompilerInstance.h"
 #include "cangjie/Utils/Utils.h"
 
 using namespace Cangjie;
@@ -135,6 +133,87 @@ void GetInitsInExpr(Ptr<Node> node, std::unordered_set<Ptr<Decl>>& initedNodes)
     walker.Walk();
 }
 
+// Whether 'node' always ends with a control transfer, so that the code after it is not reached on this path.
+bool NeverCompletesNormally(const Node& node)
+{
+    if (Is<Expr>(node) && node.GetTy() && node.GetTy()->IsNothing()) {
+        return true;
+    }
+    switch (node.astKind) {
+        case ASTKind::RETURN_EXPR:
+        case ASTKind::JUMP_EXPR:
+        case ASTKind::THROW_EXPR:
+            return true;
+        case ASTKind::BLOCK: {
+            auto& block = StaticCast<const Block&>(node);
+            // Skip the trailing unit literal of a block, if any.
+            auto last = std::find_if(block.body.rbegin(), block.body.rend(),
+                [](const auto& stmt) { return stmt->astKind != ASTKind::LIT_CONST_EXPR; });
+            return last != block.body.rend() && NeverCompletesNormally(**last);
+        }
+        case ASTKind::FUNC_BODY: {
+            auto& funcBody = StaticCast<const FuncBody&>(node);
+            return funcBody.body && NeverCompletesNormally(*funcBody.body);
+        }
+        case ASTKind::IF_EXPR: {
+            auto& ifExpr = StaticCast<const IfExpr&>(node);
+            return ifExpr.elseBody && NeverCompletesNormally(*ifExpr.thenBody) &&
+                NeverCompletesNormally(*ifExpr.elseBody);
+        }
+        default:
+            return false;
+    }
+}
+} // namespace
+
+// Collect all possible assignments for exception paths. For normal paths, use the exit sets of nested tries
+// and skip terminating blocks. Nested functions are checked separately.
+void InitializationChecker::GetAssignedDeclsInExpr(
+    Ptr<Node> node, std::unordered_set<Ptr<Decl>>& assignedDecls, const TryExitAssignments* normalExits)
+{
+    if (!node) {
+        return;
+    }
+    if (auto lambda = DynamicCast<LambdaExpr>(node)) {
+        node = lambda->funcBody ? lambda->funcBody->body.get() : nullptr;
+    } else if (auto funcBody = DynamicCast<FuncBody>(node)) {
+        node = funcBody->body.get();
+    }
+    if (!node) {
+        return;
+    }
+    Walker(node, [&assignedDecls, normalExits](Ptr<Node> n) {
+        if (normalExits) {
+            // Reuse the inner merge. Walking all children would restore assignments on rethrown paths.
+            if (auto nested = DynamicCast<TryExpr>(n)) {
+                auto it = normalExits->find(nested);
+                if (it != normalExits->end()) {
+                    assignedDecls.insert(it->second.begin(), it->second.end());
+                    return VisitAction::SKIP_CHILDREN;
+                }
+            }
+            // A loop can consume a break or continue.
+            if (Is<ForInExpr>(n) || Is<WhileExpr>(n) || Is<DoWhileExpr>(n)) {
+                GetAssignedDeclsInExpr(n, assignedDecls);
+                return VisitAction::SKIP_CHILDREN;
+            }
+            if (Is<Block>(n) && NeverCompletesNormally(*n)) {
+                return VisitAction::SKIP_CHILDREN;
+            }
+        }
+        if (Is<FuncDecl>(n) || Is<LambdaExpr>(n)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (auto assign = DynamicCast<AssignExpr>(n); assign && assign->leftValue) {
+            if (auto target = assign->leftValue->GetTarget()) {
+                assignedDecls.insert(target);
+            }
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+}
+
+namespace {
 void GetUnInitsInExpr(Ptr<Node> node, std::unordered_set<Ptr<Decl>>& unInitedNodes)
 {
     auto visitor = [&unInitedNodes](Ptr<Node> n) {
@@ -166,10 +245,11 @@ inline bool IsImutFieldInCtorOfCommonClassStruct(const VarDecl& vd, bool inInitF
         vd.TestAttr(Attribute::COMMON));
 }
 
-inline bool NotAssignableVariable(const VarDecl& vd, bool inInitFunction)
+inline bool NotAssignableVariable(const VarDecl& vd, bool inInitFunction, bool maybeInitializedInTry = false)
 {
     return !vd.isVar &&
-        (vd.TestAnyAttr(Attribute::GLOBAL, Attribute::INITIALIZED, Attribute::ENUM_CONSTRUCTOR) ||
+        (maybeInitializedInTry ||
+            vd.TestAnyAttr(Attribute::GLOBAL, Attribute::INITIALIZED, Attribute::ENUM_CONSTRUCTOR) ||
             (vd.TestAnyAttr(Attribute::IN_STRUCT, Attribute::IN_CLASSLIKE, Attribute::IN_EXTEND) && !inInitFunction) ||
             IsImutFieldInCtorOfCommonClassStruct(vd, inInitFunction));
 }
@@ -624,6 +704,9 @@ void InitializationChecker::CheckInitInExtendDecl(const ExtendDecl& ed)
 
 void InitializationChecker::CheckInitInFuncBody(const FuncBody& fb)
 {
+    auto savedMaybeInits = std::move(maybeInitializedInTry);
+    auto savedInStaticInit = inStaticInit;
+    inStaticInit = fb.funcDecl && IsStaticInitializer(*fb.funcDecl);
     if (fb.generic) {
         for (auto& it : fb.generic->typeParameters) {
             CheckInitialization(it.get());
@@ -642,6 +725,8 @@ void InitializationChecker::CheckInitInFuncBody(const FuncBody& fb)
     } else {
         CheckInitialization(fb.body.get());
     }
+    inStaticInit = savedInStaticInit;
+    maybeInitializedInTry = savedMaybeInits;
 }
 
 void InitializationChecker::CheckInitInVarWithPatternDecl(VarWithPatternDecl& vpd)
@@ -694,7 +779,8 @@ void InitializationChecker::CheckLetFlag(const Expr& ae, const Expr& expr)
     switch (expr.astKind) {
         case ASTKind::REF_EXPR:
             if (auto vd = DynamicCast<VarDecl*>(expr.GetTarget());
-                vd && (NotAssignableVariable(*vd, inInitFunction) || IsAssignLetDefinedOuterLoop(ctx, *vd, ae))) {
+                vd && (NotAssignableVariable(*vd, inInitFunction, maybeInitializedInTry.count(vd) != 0) ||
+                    IsAssignLetDefinedOuterLoop(ctx, *vd, ae))) {
                 if (vd->TestAttr(Attribute::COMMON) && inInitFunction) {
                     DiagCJMPCannotAssignToImmutableCommonInCtor(diag, ae, expr);
                 } else {
@@ -734,7 +820,7 @@ void InitializationChecker::CheckLetFlagInMemberAccess(const Expr& ae, const Mem
             return;
         }
         bool isStructBase = realBaseExpr->GetTy() && realBaseExpr->GetTy()->IsStruct();
-        if (NotAssignableVariable(*vd, inInitFunction)) {
+        if (NotAssignableVariable(*vd, inInitFunction, maybeInitializedInTry.count(vd) != 0)) {
             DiagCannotAssignToImmutable(diag, ae, ma);
         }
         if (Utils::In(realBaseExpr->astKind, {ASTKind::CALL_EXPR, ASTKind::SUBSCRIPT_EXPR}) && isStructBase) {
@@ -1137,38 +1223,214 @@ bool InitializationChecker::CheckInitInForInExpr(const ForInExpr& fie)
     return result;
 }
 
-bool InitializationChecker::CheckInitInTryExpr(const TryExpr& te)
+namespace {
+inline void UpdateInitCondition(
+    const std::unordered_set<Ptr<Decl>>& commonInitedDecls, const std::unordered_set<Ptr<Decl>>& uninitsDecls)
 {
-    bool result = true;
+    for (auto decl : commonInitedDecls) {
+        if (uninitsDecls.find(decl) != uninitsDecls.end()) {
+            decl->EnableAttr(Attribute::INITIALIZED);
+        }
+    }
+}
+
+// Whether the expression is simple enough to be evaluated without an exception.
+bool IsNonThrowingExpr(const Expr& expr)
+{
+    switch (expr.astKind) {
+        case ASTKind::LIT_CONST_EXPR:
+            return StaticCast<LitConstExpr>(expr).siExpr == nullptr;
+        case ASTKind::REF_EXPR: {
+            auto& ref = StaticCast<const RefExpr&>(expr);
+            if (ref.isThis || ref.isSuper) {
+                return true;
+            }
+            auto target = ref.GetTarget();
+            return target && target->astKind != ASTKind::PROP_DECL && DynamicCast<const VarDecl>(target) != nullptr &&
+                !target->TestAttr(Attribute::ENUM_CONSTRUCTOR);
+        }
+        case ASTKind::PAREN_EXPR: {
+            auto& paren = StaticCast<ParenExpr>(expr);
+            return paren.expr && IsNonThrowingExpr(*paren.expr);
+        }
+        case ASTKind::UNARY_EXPR: {
+            auto& unary = StaticCast<UnaryExpr>(expr);
+            return unary.op == TokenKind::NOT && unary.GetTy().IsCorrect() && unary.GetTy()->IsPrimitive() &&
+                unary.expr && unary.expr->GetTy().IsCorrect() && unary.expr->GetTy()->IsPrimitive() &&
+                IsNonThrowingExpr(*unary.expr);
+        }
+        default:
+            return false;
+    }
+}
+
+// Collect declarations definitely initialized by the leading non-throwing statements of a branch. Their
+// initialization remains valid on exception paths, which can only enter after that prefix.
+void CollectSafeInitPrefix(Node& branch, std::unordered_set<Ptr<Decl>>& inits)
+{
+    Ptr<const Block> body = nullptr;
+    if (auto block = DynamicCast<Block>(&branch)) {
+        body = block;
+    } else if (auto funcBody = DynamicCast<FuncBody>(&branch)) {
+        body = funcBody->body.get();
+    } else if (auto lambda = DynamicCast<LambdaExpr>(&branch)) {
+        body = lambda->funcBody ? lambda->funcBody->body.get() : nullptr;
+    }
+    if (!body) {
+        return;
+    }
+    for (auto& statement : body->body) {
+        if (auto assign = DynamicCast<AssignExpr>(statement.get())) {
+            if (!assign->leftValue || !assign->rightExpr || assign->isCompound || assign->desugarExpr ||
+                !IsNonThrowingExpr(*assign->rightExpr)) {
+                break;
+            }
+            auto target = assign->leftValue->GetTarget();
+            if (!target || target->astKind != ASTKind::VAR_DECL) {
+                break;
+            }
+            if (auto member = DynamicCast<MemberAccess>(assign->leftValue.get());
+                member && (!member->baseExpr || !IsNonThrowingExpr(*member->baseExpr))) {
+                break;
+            }
+            inits.insert(target);
+            continue;
+        }
+        if (auto vd = DynamicCast<VarDecl>(statement.get())) {
+            if (vd->initializer) {
+                if (!IsNonThrowingExpr(*vd->initializer)) {
+                    break;
+                }
+                inits.insert(vd);
+            }
+            continue;
+        }
+        break;
+    }
+}
+} // namespace
+
+// An exception can be thrown at any point of the try block, so an assignment in it is not guaranteed to be
+// executed on a catch path. Like if/match, only assignments made on all paths remain initialized.
+bool InitializationChecker::CheckInitInTryExpr(TryExpr& te)
+{
     if (!te.resourceSpec.empty()) {
         for (auto& re : te.resourceSpec) {
             CheckInitialization(re.get());
         }
     }
-    ++tryDepth;
-    if (te.tryLambda) {
-        CheckInitialization(te.tryLambda.get());
-    } else {
-        CheckInitialization(te.tryBlock.get());
+    // Outside static initializers the CHIR variable-initialization check covers try expressions, so keep the
+    // cheap sequential check here and let CHIR report the errors that need control-flow analysis.
+    if (!inStaticInit) {
+        bool result = CheckInitInTryBranches(te, [this](Ptr<Node> branch) { CheckInitialization(branch); });
+        if (te.finallyBlock) {
+            CheckInitialization(te.finallyBlock.get());
+        }
+        return result;
     }
+    bool needBranchAnalysis = !te.catchBlocks.empty() || !te.handlers.empty() || te.finallyBlock != nullptr;
+    std::unordered_set<Ptr<Decl>> uninitsDecls;
+    std::unordered_set<Ptr<Decl>> commonInitedDeclsOfBranches;
+    // Only assignments guaranteed to precede every exceptional exit are visible on exception paths.
+    std::unordered_set<Ptr<Decl>> prefixInits;
+    std::unordered_set<Ptr<Decl>> tryBranchInits;
+    bool firstInitBranchInited{false};
+    if (needBranchAnalysis) {
+        GetUnInitsInExpr(&te, uninitsDecls);
+        Ptr<Node> tryBranch = te.tryLambda ? Ptr<Node>(te.tryLambda.get()) : Ptr<Node>(te.tryBlock.get());
+        // Resource acquisition can transfer control to a catch or finally block before the try body runs.
+        if (tryBranch && std::all_of(te.resourceSpec.begin(), te.resourceSpec.end(), [](const auto& resource) {
+                return resource->initializer && IsNonThrowingExpr(*resource->initializer);
+            })) {
+            CollectSafeInitPrefix(*tryBranch, prefixInits);
+        }
+    }
+    const auto outerMaybeInits = maybeInitializedInTry;
+    tryExitStack.emplace_back();
+    std::unordered_set<Ptr<Decl>> normalInits;
+    auto finallyInits = outerMaybeInits;
+    bool checkingTryBranch = true;
+    auto checkBranch = [this, &te, needBranchAnalysis, &uninitsDecls, &commonInitedDeclsOfBranches, &prefixInits,
+        &tryBranchInits, &firstInitBranchInited, &outerMaybeInits, &normalInits, &finallyInits,
+        &checkingTryBranch](Ptr<Node> branch) {
+        maybeInitializedInTry = outerMaybeInits;
+        if (!needBranchAnalysis) {
+            CheckInitialization(branch);
+            GetAssignedDeclsInExpr(branch, normalInits, &tryExitStack.back());
+            return;
+        }
+        if (!checkingTryBranch) {
+            // Assignments before a throw are visible to every exception branch.
+            maybeInitializedInTry.insert(tryBranchInits.begin(), tryBranchInits.end());
+        }
+        std::unordered_set<Ptr<Decl>> branchInits;
+        CheckInitInTryBranch(branch, uninitsDecls, commonInitedDeclsOfBranches, firstInitBranchInited,
+            prefixInits, &branchInits);
+        if (te.finallyBlock) {
+            finallyInits.insert(branchInits.begin(), branchInits.end());
+            finallyInits.insert(maybeInitializedInTry.begin(), maybeInitializedInTry.end());
+        }
+        if (checkingTryBranch) {
+            checkingTryBranch = false;
+            tryBranchInits = std::move(branchInits);
+        } else if (branch && !NeverCompletesNormally(*branch)) {
+            // A recovering catch can carry assignments made before the throw past the try.
+            normalInits.insert(tryBranchInits.begin(), tryBranchInits.end());
+        }
+        GetAssignedDeclsInExpr(branch, normalInits, &tryExitStack.back());
+    };
+    bool result = CheckInitInTryBranches(te, checkBranch);
+    if (needBranchAnalysis) {
+        UpdateInitCondition(commonInitedDeclsOfBranches, uninitsDecls);
+    }
+    if (te.finallyBlock) {
+        // A finally block can be entered from any point of the try and catch bodies. Only declarations initialized
+        // before the try expression or by its leading non-throwing prefix are guaranteed to be initialized there.
+        for (auto decl : uninitsDecls) {
+            if (prefixInits.count(decl) == 0) {
+                decl->DisableAttr(Attribute::INITIALIZED);
+            }
+        }
+        maybeInitializedInTry = std::move(finallyInits);
+        CheckInitialization(te.finallyBlock.get());
+        GetAssignedDeclsInExpr(te.finallyBlock.get(), normalInits, &tryExitStack.back());
+        // The code after try/finally is reached only when the try expression completes normally.
+        UpdateInitCondition(commonInitedDeclsOfBranches, uninitsDecls);
+    }
+    tryExitStack.pop_back();
+    // Publish only assignments from this expression, never the state inherited from a catch or finally.
+    if (!tryExitStack.empty()) {
+        if (NeverCompletesNormally(te)) {
+            normalInits.clear();
+        }
+        tryExitStack.back()[&te] = normalInits;
+    }
+    normalInits.insert(outerMaybeInits.begin(), outerMaybeInits.end());
+    maybeInitializedInTry = std::move(normalInits);
+    return result;
+}
+
+bool InitializationChecker::CheckInitInTryBranches(
+    const TryExpr& te, const std::function<void(Ptr<Node>)>& checkBranch)
+{
+    bool result = true;
+    ++tryDepth;
+    checkBranch(te.tryLambda ? Ptr<Node>(te.tryLambda.get()) : Ptr<Node>(te.tryBlock.get()));
     --tryDepth;
     if (!te.catchBlocks.empty()) {
         for (auto& catchPattern : te.catchPatterns) {
             result = result && CheckInitInExpr(catchPattern.get());
         }
         for (auto& catchBlock : te.catchBlocks) {
-            CheckInitialization(catchBlock.get());
+            checkBranch(catchBlock.get());
         }
     }
     if (!te.handlers.empty()) {
         // If there are handlers, we need to check them
         for (const auto& handler : te.handlers) {
             result = result && CheckInitInExpr(handler.commandPattern.get());
-            CheckInitialization(handler.desugaredLambda.get());
+            checkBranch(handler.desugaredLambda.get());
         }
-    }
-    if (te.finallyBlock) {
-        CheckInitialization(te.finallyBlock.get());
     }
     return result;
 }
@@ -1291,10 +1553,12 @@ std::unordered_set<Ptr<Decl>> InitializationChecker::CheckAndGetConditionalInitD
 void InitializationChecker::CheckInitInCondBlock(Expr& expr, const std::unordered_set<Ptr<Decl>>& uninitsDecls,
     std::unordered_set<Ptr<Decl>>& commonInitedDeclsOfBranches, bool& firstInitBranchInited)
 {
+    const auto savedMaybeInits = maybeInitializedInTry;
     std::unordered_set<Ptr<Decl>> initedInIfBlock = CheckAndGetConditionalInitDecls(expr, uninitsDecls);
     // If the checked scope is terminated by controflow expression,
     // the update of common inited decls should be ignored for strict checking.
     if (MetControlTransferExpr(expr)) {
+        maybeInitializedInTry = savedMaybeInits;
         return;
     }
     if (!firstInitBranchInited) {
@@ -1310,19 +1574,10 @@ void InitializationChecker::CheckInitInCondBlock(Expr& expr, const std::unordere
         }
         commonInitedDeclsOfBranches = tmpInitedInIfBlock;
     }
+    maybeInitializedInTry = savedMaybeInits;
 }
 
 namespace {
-inline void UpdateInitCondition(
-    const std::unordered_set<Ptr<Decl>>& commonInitedDecls, const std::unordered_set<Ptr<Decl>>& uninitsDecls)
-{
-    for (auto decl : commonInitedDecls) {
-        if (uninitsDecls.find(decl) != uninitsDecls.end()) {
-            decl->EnableAttr(Attribute::INITIALIZED);
-        }
-    }
-}
-
 std::unordered_set<Ptr<Decl>> GetReferencedDeclsBeforeJumpExpr(const Block& b)
 {
     std::unordered_set<Ptr<Decl>> decls;
@@ -1339,7 +1594,44 @@ std::unordered_set<Ptr<Decl>> GetReferencedDeclsBeforeJumpExpr(const Block& b)
     }).Walk();
     return decls;
 }
+
 } // namespace
+
+// Check a branch of try expression and intersect the decls initialized in it with 'commonInitedDeclsOfBranches'.
+void InitializationChecker::CheckInitInTryBranch(Ptr<Node> branch, const std::unordered_set<Ptr<Decl>>& uninitsDecls,
+    std::unordered_set<Ptr<Decl>>& commonInitedDeclsOfBranches, bool& firstInitBranchInited,
+    const std::unordered_set<Ptr<Decl>>& prefixInits, std::unordered_set<Ptr<Decl>>* outInits)
+{
+    CheckInitialization(branch);
+    if (branch == nullptr) {
+        return;
+    }
+    std::unordered_set<Ptr<Decl>> initedInBranch;
+    GetInitsInExpr(branch, initedInBranch);
+    auto maybeInitedInBranch = initedInBranch;
+    GetAssignedDeclsInExpr(branch, maybeInitedInBranch);
+    if (outInits != nullptr) {
+        *outInits = maybeInitedInBranch;
+    }
+    // Each branch is checked with the initialization status before the try expression. Declarations already
+    // initialized by the safe prefix of the try block stay initialized on exception paths.
+    for (auto decl : uninitsDecls) {
+        if (initedInBranch.count(decl) != 0 && prefixInits.count(decl) == 0) {
+            decl->DisableAttr(Attribute::INITIALIZED);
+        }
+    }
+    if (NeverCompletesNormally(*branch)) {
+        return;
+    }
+    if (!firstInitBranchInited) {
+        commonInitedDeclsOfBranches = std::move(initedInBranch);
+        firstInitBranchInited = true;
+    } else {
+        Utils::EraseIf(commonInitedDeclsOfBranches, [&initedInBranch](auto decl) {
+            return initedInBranch.count(decl) == 0;
+        });
+    }
+}
 
 bool InitializationChecker::CheckInitInBinaryExpr(const BinaryExpr& be)
 {
