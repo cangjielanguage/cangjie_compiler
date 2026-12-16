@@ -1921,6 +1921,7 @@ private:
     void CheckForbiddenMemberAccess(const ASTContext& ctx, const AST::MemberAccess& ma, const AST::Decl& target) const;
     void CheckMutationInStruct(const ASTContext& ctx, const AST::Expr& expr) const;
     void CheckLetInstanceAccessMutableFunc(const ASTContext& ctx, const AST::MemberAccess& ma, const AST::Decl& target);
+    void CheckImplicitRefAccessMutableFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& target);
     bool CheckIfUseInout(const AST::FuncDecl& decl);
     void CheckConstEvaluation(AST::Package& pkg);
 

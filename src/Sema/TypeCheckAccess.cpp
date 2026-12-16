@@ -359,3 +359,43 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
         CheckMutationInStruct(ctx, *ma.baseExpr);
     }
 }
+
+// An implicit member reference `a` inside a member function uses the current instance as receiver.
+// Like explicit `this.a`, a struct's mut function cannot be used as a function value (only called).
+void TypeChecker::TypeCheckerImpl::CheckImplicitRefAccessMutableFunc(
+    const ASTContext& ctx, const RefExpr& re, const Decl& target)
+{
+    if (target.astKind != ASTKind::FUNC_DECL || !target.TestAttr(Attribute::MUT) || re.callOrPattern ||
+        target.TestAnyAttr(Attribute::STATIC, Attribute::GLOBAL) || !target.IsMemberDecl()) {
+        return;
+    }
+    auto outerDecl = TypeCheckUtil::GetCurInheritableDecl(ctx, re.scopeName);
+    if (!outerDecl) {
+        return;
+    }
+    // In a static context, the non-static member access diagnostic takes precedence over the mut
+    // method reference check.
+    auto curFuncBody = TypeCheckUtil::GetCurFuncBody(ctx, re.scopeName);
+    if (curFuncBody && curFuncBody->TestAttr(Attribute::STATIC)) {
+        return;
+    }
+    // A non-mut instance function already reports that it cannot access a mut function; do not emit
+    // a second diagnostic for the same implicit reference there.
+    auto funcSrc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC, re.scopeName);
+    if (funcSrc && Is<FuncDecl>(funcSrc->node)) {
+        auto outerFd = RawStaticCast<FuncDecl*>(funcSrc->node);
+        if (!outerFd->TestAttr(Attribute::MUT) && !outerFd->TestAttr(Attribute::CONSTRUCTOR) &&
+            !outerFd->TestAttr(Attribute::PRIMARY_CONSTRUCTOR) && outerFd->outerDecl &&
+            !outerFd->TestAttr(Attribute::STATIC)) {
+            return;
+        }
+    }
+    auto receiverTy = GetReceiverTy(ctx, re);
+    if (!receiverTy.IsCorrect() || !MaybeStruct(*receiverTy)) {
+        return;
+    }
+    auto range = MakeRange(re.ref.identifier);
+    auto builder =
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_use_mutable_func_alone, re, range, re.ref.identifier.Val());
+    builder.AddNote(target, MakeRangeForDeclIdentifier(target), "'" + target.identifier + "' is a mutable funciton");
+}

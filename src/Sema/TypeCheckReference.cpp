@@ -728,6 +728,7 @@ void TypeChecker::TypeCheckerImpl::CheckAccessLegalityOfRefExpr(const ASTContext
         CheckForbiddenFuncReferenceAccess(re.begin, *outerFd, *decl);
     }
     if (decl->IsFunc()) {
+        CheckImplicitRefAccessMutableFunc(ctx, re, *decl);
         if (re.isAlone) {
             (void)CheckFuncAccessControl(ctx, re, re.ref.targets);
             // The unsafe or intrinsic function can only be called rather than as name reference
