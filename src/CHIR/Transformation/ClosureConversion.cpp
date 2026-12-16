@@ -941,38 +941,6 @@ std::vector<Type*> GetInstFuncTypeArgsOfAutoEnvWrapper(ClassDef& autoEnvWrapperD
     instFuncTypeArgs.erase(instFuncTypeArgs.begin());
     return instFuncTypeArgs;
 }
-
-// Place the environment early for recursive references without crossing a local region boundary.
-void PlaceAutoEnvAllocation(Expression& alloc, Expression& user, bool isLocal)
-{
-    auto& parent = *user.GetParentBlock();
-    if (isLocal) {
-        Expression* boundary = nullptr;
-        for (auto e : parent.GetExpressions()) {
-            if (e == &user) {
-                break;
-            }
-            if (Is<StartRegion>(e) || Is<EndRegion>(e)) {
-                boundary = e;
-            }
-        }
-        if (boundary) {
-            alloc.MoveAfter(boundary);
-        } else {
-            parent.InsertExprIntoHead(alloc);
-        }
-        return;
-    }
-    auto entry = parent.GetParentBlockGroup()->GetEntryBlock();
-    CJC_NULLPTR_CHECK(entry);
-    for (auto e : entry->GetExpressions()) {
-        if (Is<StartRegion>(e)) {
-            alloc.MoveAfter(e);
-            return;
-        }
-    }
-    parent.InsertExprIntoHead(alloc);
-}
 } // namespace
 
 ClosureConversion::ClosureConversion(Package& package, CHIRBuilder& builder, const GlobalOptions& opts,
@@ -1054,13 +1022,25 @@ Ptr<LocalVar> ClosureConversion::CreateAutoEnvImplObject(
     Expression* expr = builder.CreateExpression<Allocate>(refType, instantiateClassTy, &parent);
     auto obj = expr->GetResult();
     // Place Allocate as early as possible for recursive-lambda / default-arg visibility.
-    // Local AutoEnv must stay in the user's block and after its region boundaries.
+    // Local AutoEnv must stay after StartRegion (inserted by SetMemRegion); heap AutoEnv can
+    // sit at the block head.
     // Example that needs early placement:
     //   func foo1() {
     //       func foo2(a!: Int32 = 1) { foo2(); return 1}
     //       foo2()
     //   }
-    PlaceAutoEnvAllocation(*expr, user, instantiateClassTy->IsLocalRegion(builder));
+    auto placeAllocate = [&parent](Expression& alloc) {
+        auto entry = parent.GetParentBlockGroup()->GetEntryBlock();
+        CJC_NULLPTR_CHECK(entry);
+        for (auto e : entry->GetExpressions()) {
+            if (Is<StartRegion>(e)) {
+                alloc.MoveAfter(e);
+                return;
+            }
+        }
+        parent.InsertExprIntoHead(alloc);
+    };
+    placeAllocate(*expr);
     uint64_t index = 0;
     for (auto env : envs) {
         auto store = builder.CreateExpression<StoreElementRef>(
