@@ -220,6 +220,16 @@ OwnedPtr<Decl> ParserImpl::ParseVarWithPatternDecl(
     ret->isConst = keyToken == "const";
     ret->keywordPos = keyToken.Begin();
     ret->begin = keyToken.Begin();
+    // Keep pattern-based variable declarations subject to the same scope gate as
+    // ordinary variable declarations; without this check, declarations such as
+    // `let _ = 1` in interface/extend/enum bodies are accepted here and crash
+    // later compiler stages on the unvalidated AST.
+    // When scope check is disabled (std.ast public APIs such as parseDecl build
+    // ASTs with UNKNOWN_SCOPE roots and nested member scopes), keep the
+    // historical behavior: return the AST instead of reporting an error.
+    if (!diag.ignoreScopeCheck) {
+        CheckDeclarationInScope(scopeKind, DefKind::VARIABLE);
+    }
     auto attrs = CheckDeclModifiers(modifiers, scopeKind, DefKind::VARIABLE);
     for (auto& it : attrs) {
         ret->EnableAttr(it);
