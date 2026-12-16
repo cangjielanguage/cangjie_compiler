@@ -1128,6 +1128,12 @@ void TypeChecker::TypeCheckerImpl::DiagnoseDeprecatedUsage(
                 range.end = end;
             }
         }
+    } else if (auto ie = DynamicCast<InterpolationExpr>(usage); ie && ie->block) {
+        // The implicit toString call converts the value of the block's final expression.
+        auto result = DynamicCast<Expr>(ie->block->GetLastExprOrDecl());
+        if (result && !result->begin.IsZero() && !result->end.IsZero()) {
+            range = MakeRange(result->begin, result->end);
+        }
     }
 
     auto diagnoseKind = strict
@@ -1528,11 +1534,14 @@ VisitAction TypeChecker::TypeCheckerImpl::RestoreDeprecatedContext(const Ptr<Nod
     return VisitAction::KEEP_DECISION;
 }
 
-void TypeChecker::TypeCheckerImpl::CheckUsageOfDeprecated(
-    Node& node
-)
+void TypeChecker::TypeCheckerImpl::CheckUsageOfDeprecated(const ASTContext& ctx, Node& node)
 {
-    auto enterVisitor = [this](const Ptr<Node> usage) { return CheckDeprecatedUsageNode(usage); };
+    auto enterVisitor = [this, &ctx](const Ptr<Node> usage) {
+        if (auto literal = As<ASTKind::LIT_CONST_EXPR>(usage)) {
+            CheckDeprecatedInterpolation(ctx, *literal);
+        }
+        return CheckDeprecatedUsageNode(usage);
+    };
     auto exitVisitor = [this](const Ptr<Node> usage) { return RestoreDeprecatedContext(usage); };
 
     Walker(&node, enterVisitor, exitVisitor).Walk();
