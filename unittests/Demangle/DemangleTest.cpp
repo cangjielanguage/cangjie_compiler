@@ -11,6 +11,7 @@
 #define private public
 
 #include "Demangler.h"
+#include "DeCompression.h"
 #include "StdString.h"
 
 using namespace Cangjie;
@@ -131,14 +132,21 @@ TEST(DemangleTest, ParamInitNoDuplicatedParamList)
 {
     // _CPI (default-param init): the owner renders its own parameter list, and the innermost
     // (param) decl renders its own list exactly once.
-    const char* mangled = "_CPI9pkg1.pkg212global_test3HlllE1cHll";
-    Demangler<StdString> demangler(mangled, ".");
-    auto di = demangler.Demangle();
-    ASSERT_TRUE(di.IsValid());
-    const char* expectedFull = "pkg1.pkg2.global_test3(Int64, Int64, Int64).c(Int64, Int64)";
-    std::string full =
-        std::string(di.GetPkgName().Str()) + "." + std::string(di.GetFullName(demangler.ScopeResolution()).Str());
-    EXPECT_STREQ(expectedFull, full.c_str());
+    struct Case {
+        const char* mangled;
+        const char* expectedFull;
+    };
+    for (auto c :
+        {Case{"_CPI9pkg1.pkg212global_test3HlllE1cHll", "pkg1.pkg2.global_test3(Int64, Int64, Int64).c(Int64, Int64)"},
+            Case{"_CPI9pkg1.Ykg212global_test3HlllE1cHll",
+                "pkg1.Ykg2.global_test3(Int64, Int64, Int64).c(Int64, Int64)"}}) {
+        Demangler<StdString> demangler(c.mangled, ".");
+        auto di = demangler.Demangle();
+        ASSERT_TRUE(di.IsValid()) << c.mangled;
+        std::string full =
+            std::string(di.GetPkgName().Str()) + "." + std::string(di.GetFullName(demangler.ScopeResolution()).Str());
+        EXPECT_STREQ(c.expectedFull, full.c_str()) << c.mangled;
+    }
 }
 
 TEST(DemangleTest, GlobalVarInitNoParentheses)
@@ -418,4 +426,47 @@ TEST(DemangleTest, WrappedFunctionSuffixBeforeSingleParamList)
         std::string(di.GetPkgName().Str()) + "::" + std::string(di.GetFullName(demangler.ScopeResolution()).Str());
     EXPECT_STREQ("std.deriving::LoggerImpl::log<compiler generated>(std.ast::Tokens, std.core::String, Bool)",
         full.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Crafted compressed names: a truncated type section or an identifier length that does
+// not fit in the name must be treated as invalid, never read past the end of the name.
+// ---------------------------------------------------------------------------
+
+TEST(DemangleTest, CraftedCompressedNamesRejected)
+{
+    struct Case {
+        const char* mangled;
+        const char* expected;
+    };
+    for (auto c : {Case{"_CN1a1bXCN1a9bY0_E", "_CN1a1bXCN1a9bY0_E"}, // class type name longer than the name
+           Case{"_CN1a1bHF0llY0_", "_CN1a1bHF0llY0_"},             // function type truncated
+           Case{"_CN1a1bHT2_lY0_", "_CN1a1bHT2_lY0_"},             // tuple type truncated
+           Case{"_CN1a1bHCN1a1bIlY0_", "_CN1a1bHCN1a1bIlY0_"},     // generic types truncated
+           Case{"_CN1aY0_XCN1a1", "_CN1aY0_XCN1a1"},               // identifier length digits at the end
+           Case{"_CN1aY0_X", "_CN1aY0_X"},                         // type truncated after the extend prefix
+           Case{"_CN1aY0_XCN1a", "_CN1aY0_XCN1a"},                 // compressed prefix at the end of the name
+           Case{"@CN1aY0_XCN1a", "@CN1aY0_XCN1a"},                 // "@C" is not a mangled name prefix
+           Case{"_C", "_C"},                                       // nothing after the mangled prefix
+           Case{"_CN1a1bHC", "_CN1a1bHC"},                         // class type name truncated after the prefix
+           Case{"_CNaa", "_CNaa"},                                 // std package prefix consumes the rest
+           Case{"_CN1aY0_XCN1a99999999999999999999", "_CN1aY0_XCN1a99999999999999999999"}}) { // length overflow
+        Demangler<StdString> demangler(c.mangled, ".");
+        auto di = demangler.Demangle();
+        EXPECT_FALSE(di.IsValid()) << c.mangled;
+        EXPECT_STREQ(c.expected, di.GetFullName(demangler.ScopeResolution()).Str()) << c.mangled;
+    }
+}
+
+TEST(DemangleTest, IsSamePrefixRejectsOutOfRangeIndex)
+{
+    // An index past the end of either side is not a match. Skipping the comparison instead
+    // would report a short name, or one whose '@' was stripped, as carrying the prefix.
+    StdString cangjiePrefix = "_C";
+    DeCompression<StdString> decompression(cangjiePrefix);
+    EXPECT_TRUE(decompression.IsSamePrefix(cangjiePrefix, StdString("_C"), 0));
+    EXPECT_FALSE(decompression.IsSamePrefix(cangjiePrefix, StdString("_C"), 1));
+    EXPECT_FALSE(decompression.IsSamePrefix(cangjiePrefix, StdString("_C"), cangjiePrefix.Length()));
+    StdString atPrefixed = "@C";
+    EXPECT_FALSE(decompression.IsSamePrefix(atPrefixed, StdString("_C"), 1));
 }
