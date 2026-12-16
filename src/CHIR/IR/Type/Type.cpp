@@ -242,17 +242,31 @@ bool Type::IsCopyable(CHIRBuilder& builder) const
 
 bool Type::IsLocalRegion(CHIRBuilder& builder) const
 {
-    return IsModal() && !IsCopyable(builder);
+    // A box lives in the region of the value it holds: the modal sits on the box's base type,
+    // not on the wrapper itself (same as RefType).
+    if (IsBox()) {
+        return StaticCast<const CHIR::BoxType*>(this)->GetBaseType()->IsLocalRegion(builder);
+    } else {
+        return IsModal() && !IsCopyable(builder);
+    }
 }
 
 bool Type::IsMustLocalRegion(CHIRBuilder& builder) const
 {
-    return modal.Local() == Mode::MUST && !IsCopyable(builder);
+    if (IsBox()) {
+        return StaticCast<const CHIR::BoxType*>(this)->GetBaseType()->IsMustLocalRegion(builder);
+    } else {
+        return modal.Local() == Mode::MUST && !IsCopyable(builder);
+    }
 }
 
 bool Type::IsMaybeLocalRegion(CHIRBuilder& builder) const
 {
-    return modal.Local() == Mode::MAYBE && !IsCopyable(builder);
+    if (IsBox()) {
+        return StaticCast<const CHIR::BoxType*>(this)->GetBaseType()->IsMaybeLocalRegion(builder);
+    } else {
+        return modal.Local() == Mode::MAYBE && !IsCopyable(builder);
+    }
 }
 
 bool Type::IsReferenceTypeWithRefDims(size_t dims) const

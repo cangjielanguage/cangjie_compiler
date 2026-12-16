@@ -367,6 +367,14 @@ public:
 
     bool IsCopyable(CHIRBuilder& builder) const;
 
+    /*
+     * @brief Whether an object of this type lives in the local region.
+     *
+     * A box type carries no modal of its own: the modal of the boxed value lives on its base
+     * type, so `Box<T @local!>` is a local-region type and the box belongs to the region of the
+     * value it holds. Callers must pass a non-reference type (strip references first, e.g. with
+     * StripAllRefs()); a reference type carries no modal, and the query answers `false` for it.
+     */
     bool IsLocalRegion(CHIRBuilder& builder) const;
 
     /*
