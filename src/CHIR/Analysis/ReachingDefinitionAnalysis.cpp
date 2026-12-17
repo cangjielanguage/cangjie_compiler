@@ -25,6 +25,11 @@ const Value* GetRootRefLocation(const Value* val)
             break;
         }
         auto expr = localVar->GetExpr();
+        if (auto cast = DynamicCast<const ClassStaticCast*>(expr);
+            cast && cast->GetSourceType()->IsRef() && cast->GetTargetType()->IsRef()) {
+            val = cast->GetSourceValue();
+            continue;
+        }
         if (auto getElemRef = DynamicCast<const GetElementRef*>(expr)) {
             val = getElemRef->GetBase();
             continue;

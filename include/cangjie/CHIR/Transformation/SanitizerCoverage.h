@@ -51,7 +51,9 @@ private:
     // for memory compare IR generator
     std::vector<Value*> GenerateCStringMemCmp(const std::string& fuzzName, Value& oper1, Value& oper2, Apply& apply);
     std::vector<Value*> GenerateStringMemCmp(const std::string& fuzzName, Value& oper1, Value& oper2, Apply& apply);
-    std::vector<Value*> GenerateArrayCmp(const std::string& fuzzName, Value& oper1, Value& oper2, Apply& apply);
+    std::vector<Value*> GenerateArrayCmp(const std::string& fuzzName, Value& oper1, Value& oper2, Apply& apply,
+        Value* length1 = nullptr, Value* length2 = nullptr);
+    Value* CreateMinimumLength(Value& length1, Value& length2, Apply& apply);
     std::pair<Value*, Value*> CastArrayListToArray(Value& oper1, Value& oper2, Apply& apply);
     Expression* CreateOneCPointFromList(Value& array, Apply& apply, Type& elementType, Type& startType);
     std::pair<std::string, std::vector<Value*>> GetMemFuncSymbols(Value& oper1, Value& oper2, Apply& apply);
@@ -91,6 +93,8 @@ private:
     std::unordered_map<std::string, Function*> funcBag;
     // global var Bag imported needed by fuzz
     std::unordered_map<std::string, GlobalVar*> globalVarBag;
+    // Raw data acquired for the current comparison hook, released before the original call.
+    std::vector<Intrinsic*> comparisonAcquires;
     // bb counter overall package
     int64_t bbCounter{0};
 

@@ -236,6 +236,9 @@ Value* Translator::WrapMemberMethodByLambda(
     auto lambdaType = builder.GetType<FuncType>(lambdaParamTypes, instFuncType.instRetTy);
     Lambda* lambda = CreateAndAppendExpression<Lambda>(
         lambdaType, lambdaType, currentBlock, false, lambdaMangledName, funcDecl.identifier);
+    if (AST::HasModifier(funcDecl.modifiers, TokenKind::EXCLAVE)) {
+        lambda->EnableAttr(Attribute::EXCLAVE);
+    }
     
     // init body
     auto lambdaBlockGroup = builder.CreateBlockGroup(*topLevelFunc);

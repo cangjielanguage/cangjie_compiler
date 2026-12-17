@@ -923,8 +923,9 @@ ClassType* InstantiateAutoEnvGenericBaseType(ClassType& closureType, const Expre
     std::unordered_map<const GenericType*, Type*> replaceTable;
     CJC_ASSERT(autoEnvTypeArgs.size() == funcTypeArgs.size());
     for (size_t i = 0; i < funcTypeArgs.size(); ++i) {
-        if (autoEnvTypeArgs[i]->IsGeneric() && !funcTypeArgs[i]->IsGeneric()) {
-            replaceTable.emplace(Cangjie::StaticCast<GenericType*>(autoEnvTypeArgs[i]), funcTypeArgs[i]);
+        auto mapping = autoEnvTypeArgs[i]->CalculateGenericTyMapping(*funcTypeArgs[i]);
+        if (mapping.first) {
+            replaceTable.merge(mapping.second);
         }
     }
     return StaticCast<ClassType*>(ReplaceRawGenericArgType(closureType, replaceTable, builder));
@@ -1022,23 +1023,34 @@ Ptr<LocalVar> ClosureConversion::CreateAutoEnvImplObject(
     Expression* expr = builder.CreateExpression<Allocate>(refType, instantiateClassTy, &parent);
     auto obj = expr->GetResult();
     // Place Allocate as early as possible for recursive-lambda / default-arg visibility.
-    // Local AutoEnv must stay after StartRegion (inserted by SetMemRegion); heap AutoEnv can
-    // sit at the block head.
+    // Keep the allocation in its original block so loops create distinct environments.
+    // Preserve the active region at the use, including an exclave's EndRegion.
     // Example that needs early placement:
     //   func foo1() {
     //       func foo2(a!: Int32 = 1) { foo2(); return 1}
     //       foo2()
     //   }
-    auto placeAllocate = [&parent](Expression& alloc) {
-        auto entry = parent.GetParentBlockGroup()->GetEntryBlock();
-        CJC_NULLPTR_CHECK(entry);
-        for (auto e : entry->GetExpressions()) {
-            if (Is<StartRegion>(e)) {
-                alloc.MoveAfter(e);
-                return;
+    auto placeAllocate = [&parent, &user](Expression& alloc) {
+        Expression* boundary = nullptr;
+        // Scan from the block's beginning up to (but not including) user, keeping
+        // the last StartRegion/EndRegion before the lambda's use. Allocate after
+        // that boundary to match user's active region: inside the region opened by
+        // StartRegion, or outside the one closed by EndRegion (possibly in an outer
+        // region). With no preceding boundary, block entry has the same region state
+        // as user. Capture stores are inserted immediately before user.
+        for (auto e : parent.GetExpressions()) {
+            if (e == &user) {
+                break;
+            }
+            if (Is<StartRegion>(e) || Is<EndRegion>(e)) {
+                boundary = e;
             }
         }
-        parent.InsertExprIntoHead(alloc);
+        if (boundary != nullptr) {
+            alloc.MoveAfter(boundary);
+        } else {
+            parent.InsertExprIntoHead(alloc);
+        }
     };
     placeAllocate(*expr);
     uint64_t index = 0;
