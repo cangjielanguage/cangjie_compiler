@@ -8,6 +8,7 @@
 
 #include "cangjie/AST/Utils.h"
 #include "cangjie/CHIR/Utils/Utils.h"
+#include "cangjie/Modules/ModulesUtils.h"
 
 namespace Cangjie {
 namespace CHIR {
@@ -184,54 +185,20 @@ bool IsStructMutFunction(const AST::FuncDecl& function)
     return false;
 }
 
-bool CollectFrozenFuncDecl(const AST::FuncDecl& funcDecl, const GlobalOptions& opts)
-{
-    return opts.IsCHIROptimizationLevelOverO2() && funcDecl.isFrozen && !funcDecl.TestAttr(AST::Attribute::ABSTRACT);
-}
-
 bool IsLocalVarDecl(const AST::Decl& decl)
 {
     return decl.astKind == AST::ASTKind::VAR_DECL &&
         !decl.TestAttr(AST::Attribute::STATIC) && !decl.TestAttr(AST::Attribute::GLOBAL);
 }
 
-bool IsSrcImportedDecl(const AST::Decl& decl, const GlobalOptions& opts)
-{
-    if (!decl.TestAttr(AST::Attribute::IMPORTED)) {
-        return false;
-    }
-    // 1. imported const func or var
-    if (decl.IsConst()) {
-        return true;
-    }
-    // 2. imported frozen func
-    if (decl.astKind == AST::ASTKind::FUNC_DECL) {
-        if (CollectFrozenFuncDecl(StaticCast<const AST::FuncDecl&>(decl), opts)) {
-            return true;
-        }
-    }
-    // 3. static member var, need to check static init func
-    if (decl.TestAttr(AST::Attribute::STATIC) && decl.astKind == AST::ASTKind::VAR_DECL &&
-        decl.outerDecl != nullptr && decl.outerDecl->IsNominalDecl()) {
-        for (auto& member : decl.outerDecl->GetMemberDecls()) {
-            if (member->TestAttr(AST::Attribute::CONSTRUCTOR) && member->TestAttr(AST::Attribute::STATIC)) {
-                if (IsSrcCodeImportedGlobalDecl(*member, opts)) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
 bool IsSrcCodeImportedGlobalDecl(const AST::Decl& decl, const GlobalOptions& opts)
 {
-    return IsSrcImportedDecl(decl, opts) && !IsLocalVarDecl(decl);
+    return Modules::IsImportedDeclBodyCompiled(decl, opts) && !IsLocalVarDecl(decl);
 }
 
 bool IsSymbolImportedDecl(const AST::Decl& decl, const GlobalOptions& opts)
 {
-    return decl.TestAttr(AST::Attribute::IMPORTED) && !IsSrcImportedDecl(decl, opts);
+    return decl.TestAttr(AST::Attribute::IMPORTED) && !Modules::IsImportedDeclBodyCompiled(decl, opts);
 }
 
 AST::Decl* GetOuterDecl(const AST::Decl& decl)
@@ -427,6 +394,11 @@ ModalInfo ASTModal2CHIRModal(const Cangjie::ModalInfo& astModal)
             CJC_ABORT();
             return ModalInfo(Mode::NONE);
     }
+}
+
+bool IsUnusedImportedDecl(const AST::Decl& decl)
+{
+    return decl.TestAttr(AST::Attribute::IMPORTED) && !decl.isUsedImports;
 }
 } // namespace CHIR
 } // namespace Cangjie

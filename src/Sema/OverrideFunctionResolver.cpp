@@ -20,10 +20,6 @@
 using namespace Cangjie;
 using namespace AST;
 
-// Initialize static cache
-std::unordered_map<std::pair<DataTy, std::string>, MemberFuncsWithInstTys, HashPair>
-    OverrideFunctionResolver::instTy2MembersCache;
-
 MemberFuncsWithInstTys OverrideFunctionResolver::GetInstMemberFuncWithInstTy(
     DataTy instBaseTy, const std::string& identifier)
 {
@@ -237,6 +233,7 @@ bool OverrideFunctionResolver::IsImplementationFunc(const FuncDecl& srcFunc, con
 void OverrideFunctionResolver::ClearCache()
 {
     instTy2MembersCache.clear();
+    topOverridenCache.clear();
 }
 
 Ptr<Ty> OverrideFunctionResolver::GetMatchedFuncInstTyByGivenTarget(
@@ -288,6 +285,21 @@ bool OverrideFunctionResolver::IsImplementationFunc(const AST::FuncDecl& srcFunc
     if (fastQuit) {
         return false;
     }
+    // Apply the cheap checks before computing promotions/instantiations. Most super members cannot override
+    // 'srcFunc', so this avoids the expensive type work for the vast majority of member pairs.
+    if (!IsVirtualMember(superFunc)) {
+        return false;
+    }
+    bool noRelation = srcFunc.TestAttr(Attribute::STATIC) != superFunc.TestAttr(Attribute::STATIC) ||
+        srcFunc.TestAttr(Attribute::GENERIC) != superFunc.TestAttr(Attribute::GENERIC) ||
+        srcFunc.identifier != superFunc.identifier;
+    if (noRelation) {
+        return false;
+    }
+    if (TypeManager::HasThisParam(srcFunc) && TypeManager::HasThisParam(superFunc) &&
+        TypeManager::GetThisParamMode(srcFunc) != TypeManager::GetThisParamMode(superFunc)) {
+        return false;
+    }
     auto srcFuncTy = StaticCast<FuncTy>(srcFunc.DataTy());
     // Handle code: 'class B<T1> { func a(a: T1): Unit {} }; class A<T2> <: B<T2> { func a(a: T): Unit {} }', we need
     // get mapping if [T1 |-> T2], and substitute function type '(T1)->Unit' to '(T2)->Unit'.
@@ -304,28 +316,37 @@ bool OverrideFunctionResolver::IsImplementationFunc(const AST::FuncDecl& srcFunc
 
 MemberFuncSet OverrideFunctionResolver::GetTopOverriddenFuncs(AST::Ty& instBaseTy, const AST::FuncDecl& funcDecl)
 {
-    TopOverriddenFuncsCache cache;
-    return GetTopOverriddenFuncs(instBaseTy, funcDecl, cache);
+    TopOverriddenInProgress inProgress;
+    return GetTopOverriddenFuncs(instBaseTy, funcDecl, inProgress);
 }
 
 MemberFuncSet OverrideFunctionResolver::GetTopOverriddenFuncs(
-    AST::Ty& instBaseTy, const AST::FuncDecl& funcDecl, TopOverriddenFuncsCache& cache)
+    AST::Ty& instBaseTy, const AST::FuncDecl& funcDecl, TopOverriddenInProgress& inProgress)
 {
     CJC_NULLPTR_CHECK(typeManager);
     auto key = std::make_pair(DataTy(&instBaseTy), Ptr<const AST::FuncDecl>(&funcDecl));
-    // Register the subproblem before descending: in a cyclic inheritance hierarchy (already diagnosed in the
-    // pre-check) the walk can reach this same type and function again, and must stop instead of recursing.
-    auto [cached, isNew] = cache.emplace(key, MemberFuncSet{});
-    // Element references survive rehashing, unlike iterators: the recursive calls below may insert into
-    // the cache and invalidate @c cached.
-    MemberFuncSet& cachedResult = cached->second;
-    if (!isNew) {
-        return cachedResult;
+    // Completed subproblems are shared by all queries in this compilation; cleared by ClearCache().
+    if (auto found = topOverridenCache.find(key); found != topOverridenCache.end()) {
+        return found->second;
     }
     auto baseDecl = AST::Ty::GetDeclPtrOfTy<AST::InheritableDecl>(&instBaseTy);
+    // IN_REFERENCE_CYCLE marks participation in a cycle, not the current stack position. Re-entering
+    // such a declaration must return the in-progress result; acyclic declarations need no tracking.
+    const bool inCycle = baseDecl && baseDecl->TestAttr(Attribute::IN_REFERENCE_CYCLE);
+    if (inCycle && !inProgress.emplace(key).second) {
+        return {};
+    }
+    TopOverriddenInProgressGuard guard{inProgress, key, inCycle};
+    auto result = CollectTopOverriddenInSupers(instBaseTy, baseDecl, funcDecl, inProgress);
+    topOverridenCache.emplace(key, result);
+    return result;
+}
+
+MemberFuncSet OverrideFunctionResolver::CollectTopOverriddenInSupers(AST::Ty& instBaseTy,
+    Ptr<AST::InheritableDecl> baseDecl, const AST::FuncDecl& funcDecl, TopOverriddenInProgress& inProgress)
+{
     std::set<Ptr<ClassLikeDecl>> superDecls;
     std::set<Ptr<AST::ExtendDecl>> extendDecls;
-    MemberFuncSet result;
     if (baseDecl) {
         auto superDeclsVec = baseDecl->GetAllSuperDecls(true);
         superDecls.insert(superDeclsVec.begin(), superDeclsVec.end());
@@ -337,16 +358,17 @@ MemberFuncSet OverrideFunctionResolver::GetTopOverriddenFuncs(
         auto superDeclsVec = extendDecl->GetAllSuperDecls(true);
         superDecls.insert(superDeclsVec.begin(), superDeclsVec.end());
     }
+    MemberFuncSet result;
     for (auto superDecl : superDecls) {
         if (superDecl == baseDecl) {
             continue;
         }
-        auto visit = [this, &funcDecl, &superDecl, &result, &cache](AST::Decl& memberFunc) {
+        auto visit = [this, &funcDecl, &superDecl, &result, &inProgress](AST::Decl& memberFunc) {
             auto parentFunc = DynamicCast<FuncDecl>(&memberFunc);
             if (!parentFunc || parentFunc == &funcDecl || !IsImplementationFunc(funcDecl, *parentFunc)) {
                 return;
             }
-            auto parentTops = GetTopOverriddenFuncs(*superDecl->GetTy(), *parentFunc, cache);
+            auto parentTops = GetTopOverriddenFuncs(*superDecl->GetTy(), *parentFunc, inProgress);
             if (parentTops.empty()) {
                 result.emplace(parentFunc);
             } else {
@@ -355,6 +377,5 @@ MemberFuncSet OverrideFunctionResolver::GetTopOverriddenFuncs(
         };
         TypeCheckUtil::WorkForMembersOfDecl(*superDecl, visit);
     }
-    cachedResult = result;
     return result;
 }

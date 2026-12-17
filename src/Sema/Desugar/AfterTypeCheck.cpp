@@ -25,7 +25,6 @@
 #include "TypeCheckUtil.h"
 #include "TypeCheckerImpl.h"
 
-#include "cangjie/AST/ASTCasting.h"
 #include "cangjie/AST/Clone.h"
 #include "cangjie/AST/Create.h"
 #include "cangjie/AST/Match.h"
@@ -35,10 +34,10 @@
 #include "cangjie/Driver/StdlibMap.h"
 #include "cangjie/Frontend/CompilerInstance.h"
 #include "cangjie/Modules/ImportManager.h"
+#include "cangjie/Sema/TestManager.h"
 #include "cangjie/Sema/TypeManager.h"
 #include "cangjie/Utils/CheckUtils.h"
 #include "cangjie/Utils/Utils.h"
-#include "cangjie/Utils/ProfileRecorder.h"
 
 using namespace Cangjie;
 using namespace AST;
@@ -387,6 +386,13 @@ void TypeChecker::TypeCheckerImpl::PerformDesugarAfterSema(std::vector<Ptr<AST::
     // Affects exception stack line numbers, coverage hit lines, and cjdb jump/source locations.
     if (ci->invocation.globalOptions.enableCompileDebug || ci->invocation.globalOptions.displayLineInfo) {
         UpdatePosForMacroExpandedNodes(pkgs);
+    }
+    // The mock transformation generates declarations and rewrites calls into accessor calls. It must run
+    // before generic instantiation, and incremental builds skip it.
+    if (!ci->invocation.globalOptions.enIncrementalCompilation && ci->testManager) {
+        for (auto& pkg : pkgs) {
+            ci->testManager->PrepareToMock(*pkg);
+        }
     }
 }
 

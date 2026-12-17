@@ -307,6 +307,9 @@ const CustomTypeDef* GetParentCustomTypeDef(const Value& value)
 bool CheckInheritDeclGlobalMember(
     const AST::Decl& decl, const CustomTypeDef& chirNode, const AST2CHIRNodeMap<Value>& globalCache)
 {
+    if (IsUnusedImportedDecl(decl)) {
+        return true;
+    }
     auto chirCache = globalCache.TryGet(decl);
     if (chirCache == nullptr && decl.TestAttr(AST::Attribute::COMMON)) {
         return true;

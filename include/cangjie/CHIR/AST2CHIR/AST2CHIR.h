@@ -362,7 +362,7 @@ private:
     // Check whether the decl need be translated for CJMP.
     inline bool NeedTranslate(const AST::Decl& decl) const
     {
-        return noNeedToTranslateDecls.find(&decl) == noNeedToTranslateDecls.end();
+        return !IsUnusedImportedDecl(decl) && noNeedToTranslateDecls.find(&decl) == noNeedToTranslateDecls.end();
     }
     void ProcessCommonAndSpecificExtends();
     void ProcessClassStructVarInits(Translator& trans);

@@ -132,6 +132,13 @@ private:
     Generic2InsMap instantiatedDeclsMap;
     /** Key: generic decl & instantiated types. Value: instantiated decl. */
     std::unordered_multimap<GenericInfo, Ptr<AST::Decl>, GenericInfoHash, GenericInfoEqual> declInstantiationByTypeMap;
+    /** On-demand member clones, keyed by their instantiated parent declaration then generic member. */
+    std::unordered_map<Ptr<AST::Decl>, std::unordered_map<Ptr<AST::Decl>, Ptr<AST::Decl>>> contextualMembers;
+    /**
+     * On-demand member clones that are not attached to their parent nominal yet. They are kept out of the
+     * parent's member list while instantiation walks it, then attached once the walk has finished.
+     */
+    std::vector<std::pair<Ptr<AST::InheritableDecl>, OwnedPtr<AST::Decl>>> pendingContextualMembers;
     std::unordered_map<Ptr<AST::Decl>, size_t> membersIndexMap;
     /** Node kinds which should be ignored in walker. */
     inline static const std::unordered_set<AST::ASTKind> ignoreKinds = {
@@ -225,6 +232,11 @@ private:
     /** Instantiate imported partial instantiated member decl. */
     Ptr<AST::Decl> ReinstantiatedPartialMemberDecl(
         const GenericInfo& genericInfo, AST::Decl& structDecl, AST::Decl& genericMember, size_t memberIndex);
+    /** Instantiate a member function on demand in the context of its instantiated parent type. */
+    Ptr<AST::Decl> InstantiateMemberInContext(
+        const GenericInfo& parentInfo, AST::InheritableDecl& parent, AST::Decl& genericMember);
+    /** Attach the clones created on demand to their parent nominal after the instantiation walk. */
+    void AttachContextualMembers();
 
     /** Rearrange the ptr of outer references' target to the instantiated decl. */
     void RearrangeTypeReference(AST::Type& type);
@@ -240,6 +252,14 @@ private:
     Ptr<AST::Decl> GetInstantiatedTarget(
         AST::ModalTy baseTy, AST::Decl& target, const std::vector<AST::ModalTy>& instTys, AST::ModalTy upperTy = {});
     Ptr<AST::Decl> GetInstantiatedMemberTarget(AST::ModalTy baseTy, AST::Decl& target, bool inRearrange = false);
+    /** Return the on-demand clone of @p targetToFind for @p structDecl, or nullptr when none exists. */
+    Ptr<AST::Decl> FindContextualMember(Ptr<AST::Decl> structDecl, Ptr<AST::Decl> targetToFind, bool isGetter);
+    /** Whether a member missing from the instantiated nominal can be cloned on demand. */
+    bool ShouldInstantiateMemberOnDemand(
+        const AST::Decl& targetToFind, bool inRearrange, const AST::Decl& structDecl) const;
+    /** Re-instantiate a partially instantiated imported member if needed and return the used member decl. */
+    Ptr<AST::Decl> FinalizeInstantiatedMember(const GenericInfo& genericInfo, AST::Decl& structDecl,
+        AST::Decl& targetToFind, bool isGetter, Ptr<AST::Decl> resultDecl, size_t memberIndex);
 
     /** Build interface function to implemented function map for all type decls */
     void BuildAbstractFuncMap();

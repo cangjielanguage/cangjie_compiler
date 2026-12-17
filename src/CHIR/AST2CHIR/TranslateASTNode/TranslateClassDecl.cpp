@@ -273,6 +273,12 @@ inline bool DeclaredInDifferentFiles(const AST::Decl& d1, const AST::Decl& d2)
 
 bool Translator::ShouldTranslateMember(const AST::Decl& decl, const AST::Decl& member) const
 {
+    // UsedDeclMarker::MarkNominalRetentionMembers already marks virtual and overriding methods as used.
+    // Instance fields are needed for layout, even when no expression refers to them.
+    bool isInstanceVar = member.astKind == AST::ASTKind::VAR_DECL && !member.TestAttr(AST::Attribute::STATIC);
+    if (!isInstanceVar && IsUnusedImportedDecl(member)) {
+        return false;
+    }
     if (!mergingSpecific) {
         return true;
     }
@@ -301,7 +307,7 @@ bool Translator::ShouldTranslateMember(const AST::Decl& decl, const AST::Decl& m
 
 void Translator::AddMemberMethodToCustomTypeDef(const AST::FuncDecl& decl, CustomTypeDef& def)
 {
-    if (IsStaticInit(decl)) {
+    if (IsStaticInit(decl) || IsUnusedImportedDecl(decl)) {
         return;
     }
     auto func = StaticCast<Function>(GetSymbolTable(decl));
@@ -358,6 +364,9 @@ inline bool Translator::IsOpenSpecificReplaceAbstractCommon(ClassDef& classDef, 
 
 void Translator::TranslateClassLikeMemberFuncDecl(ClassDef& classDef, const AST::FuncDecl& decl)
 {
+    if (IsUnusedImportedDecl(decl)) {
+        return;
+    }
     // Handle member function during specific merging with deserialized classes
     if (SkipMemberFuncInSpecificMerging(classDef, decl)) {
         return;
@@ -421,11 +430,17 @@ void Translator::AddMemberPropDecl(CustomTypeDef& def, const AST::PropDecl& decl
     } else {
         // prop defined within STRUCT or ENUM can't be abstract, so just put into method
         for (auto& getter : decl.getters) {
+            if (IsUnusedImportedDecl(*getter)) {
+                continue;
+            }
             auto func = StaticCast<Function>(GetSymbolTable(*getter));
             def.AddMethod(func);
             CreateAnnoFactoryFuncsForFuncDecl(StaticCast<AST::FuncDecl>(*getter), &def);
         }
         for (auto& setter : decl.setters) {
+            if (IsUnusedImportedDecl(*setter)) {
+                continue;
+            }
             auto func = StaticCast<Function>(GetSymbolTable(*setter));
             def.AddMethod(func);
             CreateAnnoFactoryFuncsForFuncDecl(StaticCast<AST::FuncDecl>(*setter), &def);

@@ -13,9 +13,7 @@
 #ifndef CANGJIE_SEMA_TYPE_MANAGER_H
 #define CANGJIE_SEMA_TYPE_MANAGER_H
 
-#include <cassert>
 #include <mutex>
-#include <stack>
 #include <unordered_map>
 
 #include "cangjie/AST/Types.h"
@@ -38,6 +36,7 @@ const size_t INT32_SIZE = 4;
 
 class TyVarScope;
 class InstCtxScope;
+class OverrideFunctionResolver;
 enum class ModalMatchMode {
     SUBTYPE,  // Modal subtype, including copy-type mode erasure.
     EXACT,    // Exact mode match (copy type may still erase mode).
@@ -321,6 +320,11 @@ public:
      */
     Ptr<const AST::FuncDecl> GetTopOverriddenFuncDecl(const AST::FuncDecl* funcDecl);
     /**
+     * The per-compilation override resolver. All override/member lookup call sites (Sema, GIM,
+     * desugar, CHIR) share this object and therefore its cache.
+     */
+    OverrideFunctionResolver& GetOverrideResolver();
+    /**
      * whether the decl is override the funcDecl.
      */
     bool IsFuncDeclSubType(const AST::FuncDecl& decl, const AST::FuncDecl& funcDecl);
@@ -603,6 +607,8 @@ private:
     AST::DataTy GetExtendInterfaceSuperTy(AST::ClassTy& classTy, const AST::Ty& interfaceTy);
 
     mutable std::mutex overrideResolverImplMutex;
+    /** Long-lived resolver shared by all override queries of this compilation. */
+    OwnedPtr<OverrideFunctionResolver> overrideResolver;
 
     /**
      * The class is used to store typeMapping and ctxVars as context condition of the recursive instantiation.

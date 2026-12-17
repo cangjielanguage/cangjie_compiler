@@ -4,6 +4,7 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 #include "cangjie/AST/PrintNode.h"
 #include "cangjie/AST/Walker.h"
 #include "cangjie/Basic/Match.h"
+#include "../../src/Sema/TypeCheckUtil.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -1017,4 +1019,241 @@ main(): Int64 {
     ASSERT_TRUE(alias->type);
     EXPECT_TRUE(Ty::IsInitialTy(alias->type->GetTy().Ty()));
     EXPECT_EQ(alias->type->GetTarget(), nullptr);
+}
+
+namespace {
+Ptr<Decl> FindImplicitRuntimeMember(const Decl& typeDecl, std::string_view memberName)
+{
+    for (auto member : typeDecl.GetMemberDeclPtrs()) {
+        auto func = DynamicCast<FuncDecl*>(member);
+        if (!func || func->identifier.Val() != memberName || !func->funcBody ||
+            func->funcBody->paramLists.empty()) {
+            continue;
+        }
+        // Only parameterless constructors are emitted implicitly, overloads need real call sites.
+        if (memberName == "init" && !func->funcBody->paramLists[0]->params.empty()) {
+            continue;
+        }
+        return member;
+    }
+    return nullptr;
+}
+
+Ptr<Decl> FindMemberByIdentifier(const Decl& decl, std::string_view memberName)
+{
+    for (auto member : decl.GetMemberDeclPtrs()) {
+        if (member->identifier == memberName) {
+            return member;
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
+// The implicit runtime declaration table is the single source shared by import marking, eager generic
+// instantiation and CodeGen. Guard it against silent divergence from std.core: every entry must resolve
+// and must be marked used by a plain compilation.
+TEST_F(TypeCheckerTest, ImplicitRuntimeDeclsResolveAndAreMarkedUsed)
+{
+    instance->code = "main(): Int64 { 0 }";
+    instance->invocation.globalOptions.implicitPrelude = true;
+    ASSERT_TRUE(instance->Compile(CompileStage::GENERIC_INSTANTIATION));
+    ASSERT_EQ(diag.GetErrorCount(), 0);
+
+    ASSERT_FALSE(Cangjie::TypeCheckUtil::GetImplicitRuntimeDecls().empty());
+    for (const auto& entry : Cangjie::TypeCheckUtil::GetImplicitRuntimeDecls()) {
+        if (entry.sancovOnly) {
+            continue;
+        }
+        if (entry.typeName.empty()) {
+            auto decl = instance->importManager->GetCoreDecl(std::string(entry.memberName));
+            ASSERT_TRUE(decl != nullptr) << entry.memberName;
+            EXPECT_TRUE(decl->isUsedImports) << entry.memberName;
+            continue;
+        }
+        auto typeDecl = instance->importManager->GetCoreDecl(std::string(entry.typeName));
+        ASSERT_TRUE(typeDecl != nullptr) << entry.typeName;
+        EXPECT_TRUE(typeDecl->isUsedImports) << entry.typeName;
+        auto member = FindImplicitRuntimeMember(*typeDecl, entry.memberName);
+        ASSERT_TRUE(member != nullptr) << entry.typeName << "." << entry.memberName;
+        EXPECT_TRUE(member->isUsedImports) << entry.typeName << "." << entry.memberName;
+    }
+}
+
+// Sanitizer coverage members are emitted by a CHIR pass after import marking, so they are marked only
+// when a coverage option is enabled.
+TEST_F(TypeCheckerTest, SancovRuntimeDeclsAreMarkedOnlyWhenCoverageEnabled)
+{
+    instance->code = "main(): Int64 { 0 }";
+    instance->invocation.globalOptions.implicitPrelude = true;
+    instance->invocation.globalOptions.sancovOption.inline8bitCounters = true;
+    ASSERT_TRUE(instance->Compile(CompileStage::GENERIC_INSTANTIATION));
+    ASSERT_EQ(diag.GetErrorCount(), 0);
+
+    for (const auto& entry : Cangjie::TypeCheckUtil::GetImplicitRuntimeDecls()) {
+        if (!entry.sancovOnly) {
+            continue;
+        }
+        auto typeDecl = instance->importManager->GetCoreDecl(std::string(entry.typeName));
+        ASSERT_TRUE(typeDecl != nullptr) << entry.typeName;
+        bool found = false;
+        if (auto member = FindMemberByIdentifier(*typeDecl, entry.memberName); member) {
+            found = true;
+            EXPECT_TRUE(member->isUsedImports) << entry.typeName << "." << entry.memberName;
+        }
+        // Members declared in extensions (e.g. 'CString.size') are not part of the type body.
+        if (!found && Ty::IsTyCorrect(typeDecl->GetTy())) {
+            for (auto extend : instance->typeManager->GetAllExtendsByTy(*typeDecl->GetTy())) {
+                if (auto member = FindMemberByIdentifier(*extend, entry.memberName); member) {
+                    found = true;
+                    EXPECT_TRUE(member->isUsedImports) << entry.typeName << "." << entry.memberName;
+                }
+            }
+        }
+        EXPECT_TRUE(found) << entry.typeName << "." << entry.memberName;
+    }
+}
+
+namespace {
+template <typename T> Ptr<T> FindFirstNode(Ptr<Node> root)
+{
+    Ptr<T> found{nullptr};
+    Walker(root, [&found](Ptr<Node> node) -> VisitAction {
+        if (auto typed = DynamicCast<T*>(node)) {
+            found = typed;
+            return VisitAction::STOP_NOW;
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+    return found;
+}
+
+Ptr<FuncDecl> FindResolvedCall(Ptr<Node> root, const std::string& identifier, bool generic)
+{
+    Ptr<FuncDecl> found{nullptr};
+    Walker(root, [&](Ptr<Node> node) -> VisitAction {
+        if (auto call = DynamicCast<CallExpr*>(node); call && call->resolvedFunction &&
+            call->resolvedFunction->identifier.Val() == identifier &&
+            call->resolvedFunction->TestAttr(Attribute::GENERIC) == generic) {
+            found = call->resolvedFunction;
+            return VisitAction::STOP_NOW;
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+    return found;
+}
+
+bool ContainsFuncDecl(const std::vector<Ptr<FuncDecl>>& decls, const Decl* target)
+{
+    return std::any_of(decls.begin(), decls.end(), [target](Ptr<FuncDecl> decl) { return decl.get() == target; });
+}
+} // namespace
+
+// Regression for the ArrayLit::initFunc import-marking path: Node::GetTarget() returns nullptr for
+// ArrayLit, so only the explicit ArrayLit branch keeps the imported Array constructor alive.
+TEST_F(TypeCheckerTest, ArrayLitInitFuncIsMarkedUsedWhenPruningImports)
+{
+    instance->code = R"(
+main(): Int64 {
+    let values = [1, 2, 3]
+    return values[0]
+}
+)";
+    instance->invocation.globalOptions.implicitPrelude = true;
+    ASSERT_TRUE(instance->Compile(CompileStage::GENERIC_INSTANTIATION));
+    ASSERT_EQ(diag.GetErrorCount(), 0);
+
+    auto file = instance->GetSourcePackages()[0]->files[0].get();
+    auto arrayLit = FindFirstNode<ArrayLit>(file);
+    ASSERT_TRUE(arrayLit != nullptr);
+    ASSERT_TRUE(arrayLit->initFunc != nullptr);
+    EXPECT_TRUE(arrayLit->initFunc->TestAttr(Attribute::IMPORTED));
+    EXPECT_TRUE(arrayLit->initFunc->isUsedImports);
+}
+
+// Import pruning must keep referenced declarations marked used and leave no unused imported
+// declaration inside the package's import lists.
+TEST_F(TypeCheckerTest, ImportPruningKeepsUsedDeclsAndDropsUnused)
+{
+    instance->code = R"(
+main(): Int64 {
+    println("used")
+    return 0
+}
+)";
+    instance->invocation.globalOptions.implicitPrelude = true;
+    ASSERT_TRUE(instance->Compile(CompileStage::GENERIC_INSTANTIATION));
+    ASSERT_EQ(diag.GetErrorCount(), 0);
+
+    auto& pkg = *instance->GetSourcePackages()[0];
+    auto usedPrintln = FindResolvedCall(pkg.files[0].get(), "println", false);
+    ASSERT_TRUE(usedPrintln != nullptr);
+    EXPECT_TRUE(usedPrintln->TestAttr(Attribute::IMPORTED));
+    EXPECT_TRUE(usedPrintln->isUsedImports);
+
+    auto unusedReadln = instance->importManager->GetCoreDecl("readln");
+    ASSERT_TRUE(unusedReadln != nullptr);
+    EXPECT_TRUE(unusedReadln->TestAttr(Attribute::IMPORTED));
+    EXPECT_FALSE(unusedReadln->isUsedImports);
+    EXPECT_TRUE(std::none_of(pkg.srcImportedNonGenericDecls.begin(), pkg.srcImportedNonGenericDecls.end(),
+        [target = unusedReadln.get()](Ptr<Decl> decl) { return decl.get() == target; }));
+    EXPECT_FALSE(ContainsFuncDecl(pkg.inlineFuncDecls, unusedReadln.get()));
+
+    for (auto decl : pkg.srcImportedNonGenericDecls) {
+        ASSERT_TRUE(decl != nullptr);
+        EXPECT_TRUE(decl->isUsedImports) << decl->identifier;
+    }
+    for (auto decl : pkg.inlineFuncDecls) {
+        ASSERT_TRUE(decl != nullptr);
+        EXPECT_TRUE(decl->isUsedImports) << decl->identifier;
+    }
+}
+
+// At -O0 the symbol-only path may skip an imported function body, but the function itself and its
+// signature dependencies must stay used, including generic functions and generic type constructors.
+TEST_F(TypeCheckerTest, ImportedGenericUsageAtO0KeepsUsedDecls)
+{
+    instance->code = R"(
+main(): Int64 {
+    let values = Array<Int64>(2, repeat: 0)
+    print<Int64>(values[0])
+    return 0
+}
+)";
+    instance->invocation.globalOptions.implicitPrelude = true;
+    instance->invocation.globalOptions.optimizationLevel = GlobalOptions::OptimizationLevel::O0;
+    ASSERT_TRUE(instance->Compile(CompileStage::GENERIC_INSTANTIATION));
+    ASSERT_EQ(diag.GetErrorCount(), 0);
+
+    auto& pkg = *instance->GetSourcePackages()[0];
+    auto genericPrint = FindResolvedCall(pkg.files[0].get(), "print", true);
+    ASSERT_TRUE(genericPrint != nullptr);
+    EXPECT_TRUE(genericPrint->TestAttr(Attribute::GENERIC));
+    EXPECT_TRUE(genericPrint->TestAttr(Attribute::IMPORTED));
+    EXPECT_TRUE(genericPrint->isUsedImports);
+
+    for (auto decl : pkg.srcImportedNonGenericDecls) {
+        ASSERT_TRUE(decl != nullptr);
+        EXPECT_TRUE(decl->isUsedImports) << decl->identifier;
+    }
+    for (auto decl : pkg.inlineFuncDecls) {
+        ASSERT_TRUE(decl != nullptr);
+        EXPECT_TRUE(decl->isUsedImports) << decl->identifier;
+    }
+}
+
+// CJMP keeps every imported declaration (no pruning), including declarations that are otherwise
+// only reachable through codegen/runtime.
+TEST_F(TypeCheckerTest, CjmpMarksImportedDeclsUsed)
+{
+    instance->code = "main(): Int64 { 0 }";
+    instance->invocation.globalOptions.implicitPrelude = true;
+    instance->invocation.globalOptions.outputMode = GlobalOptions::OutputMode::CHIR;
+    ASSERT_TRUE(instance->Compile(CompileStage::GENERIC_INSTANTIATION));
+    ASSERT_EQ(diag.GetErrorCount(), 0);
+
+    auto readln = instance->importManager->GetCoreDecl("readln");
+    ASSERT_TRUE(readln != nullptr);
+    EXPECT_TRUE(readln->TestAttr(Attribute::IMPORTED));
+    EXPECT_TRUE(readln->isUsedImports);
 }

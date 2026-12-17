@@ -233,6 +233,10 @@ std::pair<Type*, bool> GetInstMemberTypeByNameCheckingReadOnly(
 Type* AddRefIfFuncIsMutOrClass(Type& thisType, const AST::FuncDecl& funcDecl, CHIRBuilder& builder);
 
 ModalInfo ASTModal2CHIRModal(const Cangjie::ModalInfo& astModal);
+
+// Unreachable imported declarations have no CHIR symbols. Instance fields and enum constructors
+// must still be retained when translating type layouts, irrespective of this predicate.
+bool IsUnusedImportedDecl(const AST::Decl& decl);
 } // namespace CHIR
 } // namespace Cangjie
 
