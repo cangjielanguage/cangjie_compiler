@@ -17423,10 +17423,10 @@ index 000000000..a4eb8ad8c
 +#endif
 diff --git a/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieCompilerInstance.cpp b/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieCompilerInstance.cpp
 new file mode 100644
-index 000000000..60406782c
+index 000000000..4c3212198
 --- /dev/null
 +++ b/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieCompilerInstance.cpp
-@@ -0,0 +1,1267 @@
+@@ -0,0 +1,1269 @@
 +//===-- CangjieCompilerInstance.cpp ---------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -17450,6 +17450,7 @@ index 000000000..60406782c
 +#include "cangjie/CodeGen/EmitPackageIR.h"
 +#include "lldb/Utility/Log.h"
 +#include "lldb/Utility/LLDBLog.h"
++#include "llvm/ADT/StringRef.h"
 +
 +using namespace Cangjie;
 +using namespace AST;
@@ -17541,9 +17542,10 @@ index 000000000..60406782c
 +    auto vaType = RawStaticCast<AST::VArrayType *>(type.get());
 +    auto constType = RawStaticCast<AST::ConstantType *>(vaType->constantType.get());
 +    auto le = RawStaticCast<AST::LitConstExpr *>(constType->constantExpr.get());
-+    auto vaSize = stoll(le->stringValue);
++    int64_t vaSize = 0;
 +    // Max size of varray: 65536
-+    if (vaSize < 0 || vaSize > 65536) {
++    if (llvm::StringRef(le->stringValue).getAsInteger(10, vaSize) ||
++        vaSize < 0 || vaSize > 65536) {
 +      vaSize = 0;
 +    }
 +    CheckTypeAndAddTy(vaType->typeArgument);
@@ -23109,10 +23111,10 @@ index 53a01cfc4..646750708 100644
  
 diff --git a/lldb/source/Plugins/Language/CPlusPlus/CjTypes.cpp b/lldb/source/Plugins/Language/CPlusPlus/CjTypes.cpp
 new file mode 100644
-index 000000000..8e050d58b
+index 000000000..7cac6d583
 --- /dev/null
 +++ b/lldb/source/Plugins/Language/CPlusPlus/CjTypes.cpp
-@@ -0,0 +1,967 @@
+@@ -0,0 +1,1016 @@
 +//===-- CjTypes.cpp ---------------------------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -23677,7 +23679,11 @@ index 000000000..8e050d58b
 +  if (!array_len) {
 +    return "0";
 +  }
-+  auto len = array_len->GetValueAsSigned(INT64_MAX);
++  bool success = false;
++  auto len = array_len->GetValueAsSigned(0, &success);
++  // Keep the size calculation in BigInt::ToString representable.
++  if (!success || len < 0 || len > INT64_MAX / 32 - 2)
++    return "";
 +  if (len == 0) {
 +    std::string result = std::to_string(value_int);
 +    if (value_negSign == 1) {
@@ -23697,24 +23703,42 @@ index 000000000..8e050d58b
 +  }
 +
 +  auto m_elements = rawptr->GetChildMemberWithName(ConstString("elements"), true);
++  if (!m_elements)
++    return "";
 +  CompilerType element_type = m_elements->GetCompilerType();
++  if (!element_type.IsValid())
++    return "";
 +  uint64_t element_size = 4; // UInt32's size is 4.
++
++  auto start = m_start->GetValueAsSigned(0, &success);
++  addr_t base_addr = m_elements->GetAddressOf();
++  if (!success || start < 0 || base_addr == LLDB_INVALID_ADDRESS ||
++      static_cast<uint64_t>(start) >
++          (UINT64_MAX - base_addr) / element_size ||
++      static_cast<uint64_t>(len) >
++          (UINT64_MAX - base_addr) / element_size - start)
++    return "";
 +
 +  std::vector<uint32_t> big_intArr;
 +  for (size_t idx = 0; idx < len; idx++) {
-+    addr_t addr = m_elements->GetAddressOf() + (m_start->GetValueAsUnsigned(0) + idx) * element_size;
++    addr_t addr = base_addr + (static_cast<uint64_t>(start) + idx) * element_size;
 +    ValueObjectSP valobj_sp(
 +      ValueObject::CreateValueObjectFromAddress("tmp", addr, m_elements->GetExecutionContextRef(), element_type));
 +
-+    if (valobj_sp)
-+      valobj_sp->SetSyntheticChildrenGenerated(true);
++    if (!valobj_sp)
++      return "";
++    valobj_sp->SetSyntheticChildrenGenerated(true);
 +
 +    if (valobj_sp->IsPointerType()) {
 +      Status error;
 +      valobj_sp = valobj_sp->Dereference(error);
++      if (error.Fail() || !valobj_sp)
++        return "";
 +      valobj_sp->SetName(ConstString(valobj_sp->GetName().GetStringRef().ltrim('*').str()));
 +    }
-+    auto tmpU32 = valobj_sp->GetValueAsUnsigned(UINT32_MAX);
++    auto tmpU32 = valobj_sp->GetValueAsUnsigned(0, &success);
++    if (!success || tmpU32 > UINT32_MAX)
++      return "";
 +    big_intArr.emplace_back(tmpU32);
 +  }
 +  auto bigint = BigInt(value_int, big_intArr, len, value_negSign);
@@ -23733,20 +23757,25 @@ index 000000000..8e050d58b
 +    DecimalToString(int32_t scale, int64_t precision, std::string bigInt, int64_t sign)
 +        : _scale(scale), _precision(precision), _bigInt(bigInt), _sign(sign) {}
 +  std::string ToString() {
++    if (_bigInt.empty())
++      return "";
 +    if (_scale < 0) {
 +      if (_sign == 0) {
 +        return "0";
 +      }
-+      std::string decimalStrArr(_bigInt.length() - _scale, '0');
-+      decimalStrArr = _bigInt + decimalStrArr;
-+      return decimalStrArr;
-+    }
-+    if (_scale > INT32_MAX) {
-+      return "";
++      const auto zeros = static_cast<uint64_t>(-int64_t(_scale));
++      const auto max_size = _bigInt.max_size();
++      if (zeros > max_size ||
++          _bigInt.size() > (max_size - zeros) / 2)
++        return "";
++      // Preserve the existing negative-scale summary representation.
++      return _bigInt + std::string(_bigInt.size() + zeros, '0');
 +    }
 +    std::string unscaleValStrArr = _bigInt;
 +    // scale value bigger than 0, need insert decimal point to corresponding position.
 +    // precision is bigger than 0 and scale range [0, Int32.Max]
++    if (_precision < INT64_MIN + int64_t(_scale))
++      return "";
 +    auto decimalPointIndex = _precision - _scale;
 +    std::string decimalStrArr(unscaleValStrArr);
 +    if (decimalPointIndex == 0) {
@@ -23758,6 +23787,11 @@ index 000000000..8e050d58b
 +        decimalStrArr.insert(1, 1, '.');
 +      }
 +    } else if (decimalPointIndex > 0) {
++      size_t index = static_cast<size_t>(decimalPointIndex) +
++                     (unscaleValStrArr[0] == '-' ? 1 : 0);
++      if (index > decimalStrArr.size() ||
++          decimalStrArr.size() == decimalStrArr.max_size())
++        return "";
 +      if (unscaleValStrArr[0] == '-') {
 +        decimalStrArr.insert(decimalPointIndex + 1, 1, '.');
 +      } else {
@@ -23765,19 +23799,25 @@ index 000000000..8e050d58b
 +      }
 +    } else {
 +      // decimalPointIndex less than 0, decimal point in the left of bigint value.
-+      // when decimalPointIndex less than 0, it's range [-Int32.Max, 0], abs will nerver overflow.
-+      std::string temp(unscaleValStrArr.size() + abs(decimalPointIndex) + 3, '0');
++      const uint64_t distance = uint64_t(-(decimalPointIndex + 1)) + 1;
++      const auto max_size = unscaleValStrArr.max_size();
++      if (max_size < 3 || distance > max_size - 3)
++        return "";
++      size_t padding = static_cast<size_t>(distance) + 3;
++      if (unscaleValStrArr.size() > max_size - padding)
++        return "";
++      std::string temp(unscaleValStrArr.size() + padding, '0');
 +      decimalStrArr = temp;
 +      if (unscaleValStrArr[0] == '-') {
 +        decimalStrArr[0] = '-';
 +        decimalStrArr[2] = '.'; // Index 2.
 +        for (int64_t i = 1; i < unscaleValStrArr.size(); i++) {
-+          decimalStrArr[abs(decimalPointIndex) + 3 + i] = unscaleValStrArr[i]; // Offset 3.
++          decimalStrArr[distance + 3 + i] = unscaleValStrArr[i]; // Offset 3.
 +        }
 +      } else {
 +        decimalStrArr[1] = '.';
 +        for (int64_t i = 0; i < unscaleValStrArr.size(); i++) {
-+          decimalStrArr[abs(decimalPointIndex) + 2 + i] = unscaleValStrArr[i]; // Offset 2.
++          decimalStrArr[distance + 2 + i] = unscaleValStrArr[i]; // Offset 2.
 +        }
 +      }
 +    }
@@ -23812,15 +23852,26 @@ index 000000000..8e050d58b
 +  if (!scale || !precision || !value || !sign) {
 +    return false;
 +  }
-+  auto dscale = scale->GetValueAsSigned(INT64_MAX);
++  bool success = false;
++  auto dscale = scale->GetValueAsSigned(0, &success);
++  if (!success || dscale < INT32_MIN || dscale > INT32_MAX)
++    return false;
 +  std::string unscaleValStrArr = GetBigIntvalue(*value.get());
++  if (unscaleValStrArr.empty())
++    return false;
 +  if (dscale == 0) {
 +    stream.Printf("%s", unscaleValStrArr.c_str());
 +    return true;
 +  }
-+  auto dsign = sign->GetValueAsSigned(INT64_MAX);
-+  auto dprecision = precision->GetValueAsSigned(INT64_MAX);
++  auto dsign = sign->GetValueAsSigned(0, &success);
++  if (!success)
++    return false;
++  auto dprecision = precision->GetValueAsSigned(0, &success);
++  if (!success)
++    return false;
 +  std::string tmp = DecimalToString(dscale, dprecision, unscaleValStrArr, dsign).ToString();
++  if (tmp.empty())
++    return false;
 +  stream.Printf("%s", tmp.c_str());
 +  return true;
 +}
@@ -28173,7 +28224,7 @@ index 000000000..38530e2f6
 +target_link_directories(lldbPluginPlatformOHOS PUBLIC ${CMAKE_SOURCE_DIR}/../utils/boundscheck/lib/${ARCH_NAME})
 diff --git a/lldb/source/Plugins/Platform/OHOS/HdcClient.cpp b/lldb/source/Plugins/Platform/OHOS/HdcClient.cpp
 new file mode 100644
-index 000000000..ac5a69034
+index 000000000..d35338186
 --- /dev/null
 +++ b/lldb/source/Plugins/Platform/OHOS/HdcClient.cpp
 @@ -0,0 +1,935 @@
@@ -28779,6 +28830,8 @@ index 000000000..ac5a69034
 +  if (EC)
 +    return Status("Unable to open local file %s", local_file_path.c_str());
 +
++  llvm::raw_fd_ostream dst_file(dst_file_fd, true);
++
 +  std::stringstream cmd;
 +  cmd << "file recv remote -m";
 +  cmd << " " << EscapeHdcPath(src.GetPath()) << " " << EscapeHdcPath(dst.GetPath());
@@ -28791,8 +28844,6 @@ index 000000000..ac5a69034
 +  error = FileCheck(dst_file_fd, all_size);
 +  if (error.Fail())
 +    return error;
-+
-+  llvm::raw_fd_ostream dst_file(dst_file_fd, true);
 +
 +  std::vector<char> buf;
 +  while (cur_size < all_size) {
@@ -29247,7 +29298,7 @@ index 000000000..084f2912a
 +#endif // LLDB_SOURCE_PLUGINS_PLATFORM_OHOS_HDCCLIENT_H
 diff --git a/lldb/source/Plugins/Platform/OHOS/PlatformOHOS.cpp b/lldb/source/Plugins/Platform/OHOS/PlatformOHOS.cpp
 new file mode 100644
-index 000000000..2ad6fdb41
+index 000000000..00184a719
 --- /dev/null
 +++ b/lldb/source/Plugins/Platform/OHOS/PlatformOHOS.cpp
 @@ -0,0 +1,343 @@
@@ -29544,7 +29595,7 @@ index 000000000..2ad6fdb41
 +        destination_spec.GetCString(false));
 +  }
 +
-+  HdcClient hdc(m_device_id);
++  HdcClient hdc(m_connect_addr, m_device_id);
 +  Status error = hdc.SendFile(source, destination_spec);
 +  return error;
 +}
@@ -31188,10 +31239,10 @@ index 000000000..b8e5b7ef4
 +}
 diff --git a/lldb/source/Target/CJThread.cpp b/lldb/source/Target/CJThread.cpp
 new file mode 100644
-index 000000000..7267e4684
+index 000000000..e87936282
 --- /dev/null
 +++ b/lldb/source/Target/CJThread.cpp
-@@ -0,0 +1,712 @@
+@@ -0,0 +1,724 @@
 +//===-- CJThread.cpp ---------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
@@ -31861,7 +31912,19 @@ index 000000000..7267e4684
 +
 +  do {
 +    StreamString stream_after_resume;
-+    process_sp->ResumeSynchronous(&stream_after_resume);
++    error = process_sp->ResumeSynchronous(&stream_after_resume);
++    if (error.Fail())
++      return false;
++
++    const auto state = process_sp->GetState();
++    if (state == lldb::eStateExited || state == lldb::eStateDetached ||
++        state == lldb::eStateInvalid || state == lldb::eStateCrashed ||
++        state == lldb::eStateUnloaded) {
++      error.SetErrorString(
++          "process exited, detached, crashed, unloaded or became invalid while "
++          "waiting for cjthread");
++      return false;
++    }
 +    lldb::ThreadSP sel_thread = process_sp->GetThreadList().GetSelectedThread();
 +    if (!sel_thread)
 +      continue;
@@ -33414,7 +33477,7 @@ index 19e00e111..324854824 100644
      if (llvm::Expected<APFloat::opStatus> op =
              f.convertFromString(value_str, APFloat::rmNearestTiesToEven)) {
 diff --git a/lldb/source/Version/Version.cpp b/lldb/source/Version/Version.cpp
-index b391fe1ea..9c8ab2616 100644
+index b391fe1ea..5995a101e 100644
 --- a/lldb/source/Version/Version.cpp
 +++ b/lldb/source/Version/Version.cpp
 @@ -4,6 +4,12 @@
@@ -33470,7 +33533,7 @@ index b391fe1ea..9c8ab2616 100644
        g_version_str += "\n  llvm revision ";
        g_version_str += llvm_rev;
      }
-+    g_version_str += "\n  cangjie 1.3.0-alpha.13";
++    g_version_str += "\n  cangjie 1.3.0-alpha.14";
    }
  
    return g_version_str.c_str();
@@ -72695,10 +72758,10 @@ index 000000000..170460913
 +}
 diff --git a/llvm/lib/Transforms/Scalar/CJBarrierOpt.cpp b/llvm/lib/Transforms/Scalar/CJBarrierOpt.cpp
 new file mode 100644
-index 000000000..5321c8bed
+index 000000000..61e269006
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJBarrierOpt.cpp
-@@ -0,0 +1,915 @@
+@@ -0,0 +1,937 @@
 +//===- CJBarrierOpt.cpp - optimize cangjie write barriers -----------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -73298,24 +73361,27 @@ index 000000000..5321c8bed
 +        Barrier->getIntrinsicID() == Intrinsic::cj_maybe_local_write_struct) {
 +      auto Src = Barrier->getArgOperand(2)->stripPointerCasts();
 +      // 64 is 64-bit integer
-+      APInt Offset(DL.getIndexSizeInBits(0u), -1);
++      APInt Offset(DL.getIndexSizeInBits(0u), 0);
++      bool hasOffset = true;
 +      StructType *ST = nullptr;
 +      auto Size = dyn_cast<ConstantInt>(Barrier->getArgOperand(3));
 +      if (auto AI = dyn_cast<AllocaInst>(Src)) {
-+        Offset = 0;
 +        ST = dyn_cast<StructType>(AI->getAllocatedType());
 +      } else if (auto GEP = dyn_cast<GetElementPtrInst>(Src)) {
-+        if (!GEP->accumulateConstantOffset(DL, Offset))
-+          Offset = -1;
++        // accumulateConstantOffset adds to Offset, so it has to start at zero.
++        // Starting from the -1 sentinel shifted the checked range one byte to
++        // the front and made the range cover fields that are not copied.
++        hasOffset = GEP->accumulateConstantOffset(DL, Offset);
 +        ST = dyn_cast<StructType>(GEP->getPointerOperand()
 +                                      ->getType()
 +                                      ->getNonOpaquePointerElementType());
 +      } else if (auto Arg = dyn_cast<Argument>(Src)) {
-+        Offset = 0;
 +        ST = dyn_cast<StructType>(
 +            Arg->getType()->getNonOpaquePointerElementType());
++      } else {
++        hasOffset = false;
 +      }
-+      if (Offset != -1 && ST != nullptr && Size != nullptr &&
++      if (hasOffset && ST != nullptr && Size != nullptr &&
 +          !containsRefInStruct(ST, Offset.getSExtValue(),
 +                               Offset.getSExtValue() + Size->getSExtValue())) {
 +        replaceBarrier(Barrier);
@@ -73417,11 +73483,26 @@ index 000000000..5321c8bed
 +                          uint64_t CurPos) {
 +    bool Result = false;
 +    Type *ElementTy = AT->getElementType();
-+    if (isGCPointerType(ElementTy)) {
-+      return true;
-+    } else if (auto AST = dyn_cast<StructType>(ElementTy)) {
-+      for (unsigned Idx = 0; Idx < AT->getNumElements(); Idx++) {
-+        Result |= containsRefInStruct(AST, Start, End, CurPos);
++    uint64_t stride = DL.getTypeAllocSize(ElementTy).getFixedSize();
++    for (unsigned Idx = 0; Idx < AT->getNumElements(); Idx++) {
++      // The scan offset has to advance by one element stride per element and
++      // each element is filtered by its own byte extent [eleBase, eleBase +
++      // stride). Scanning every element at CurPos only ever examines the
++      // layout of the first element, so references in the following elements
++      // are missed.
++      uint64_t eleBase = CurPos + Idx * stride;
++      if (eleBase + stride <= Start)
++        continue;
++
++      if (eleBase >= End)
++        break;
++
++      if (isGCPointerType(ElementTy)) {
++        return true;
++      } else if (auto AST = dyn_cast<StructType>(ElementTy)) {
++        Result |= containsRefInStruct(AST, Start, End, eleBase);
++      } else if (auto EAT = dyn_cast<ArrayType>(ElementTy)) {
++        Result |= containsRefInArray(EAT, Start, End, eleBase);
 +      }
 +    }
 +    return Result;
@@ -73433,13 +73514,17 @@ index 000000000..5321c8bed
 +    bool Result = false;
 +    for (uint32_t STNum = 0; STNum < ST->getNumElements(); STNum++) {
 +      uint64_t Pos = Layout->getElementOffset(STNum) + CurPos;
-+      if (Pos < Start)
++      auto ET = ST->getElementType(STNum);
++      // Filter by the byte extent [Pos, Pos + alloc size) of the field, not by
++      // its start offset: an aggregate field that starts before Start but
++      // extends into [Start, End) still has to be descended into, otherwise a
++      // reference nested inside it is missed.
++      if (Pos + DL.getTypeAllocSize(ET).getFixedSize() <= Start)
 +        continue;
 +
 +      if (Pos >= End)
 +        return Result;
 +
-+      auto ET = ST->getElementType(STNum);
 +      if (isGCPointerType(ET)) {
 +        return true;
 +      } else if (auto EST = dyn_cast<StructType>(ET)) {
@@ -75185,10 +75270,10 @@ index 000000000..4c5703ba7
 +}
 diff --git a/llvm/lib/Transforms/Scalar/CJFillMetadata.cpp b/llvm/lib/Transforms/Scalar/CJFillMetadata.cpp
 new file mode 100644
-index 000000000..07a3c2610
+index 000000000..4ae782271
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJFillMetadata.cpp
-@@ -0,0 +1,1801 @@
+@@ -0,0 +1,1803 @@
 +//===- CJFillMetadata.cpp - Fill Cangjie Metadata ---------------*- C++ -*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -75717,13 +75802,15 @@ index 000000000..07a3c2610
 +  for (auto I = F->user_begin(), E = F->user_end(); I != E;) {
 +    User *U = *(I++);
 +    auto *GetFunc = dyn_cast<CallBase>(U);
-+    if (GetFunc == nullptr) {
-+      // Maybe func stored to other field. Now we can't analysis the type of
-+      // param.
++    // Only a call to F tells the type of its parameter. Any other user means
++    // F's address escapes, and an indirect callee can pass any object.
++    if (GetFunc == nullptr ||
++        GetFunc->getCalledOperand()->stripPointerCasts() != F ||
++        ArgNo >= static_cast<int>(GetFunc->arg_size())) {
 +      TypeVec[nullptr]++;
 +      return;
 +    }
-+    getTypeInfoGV(U->getOperand(ArgNo));
++    getTypeInfoGV(GetFunc->getArgOperand(ArgNo));
 +  }
 +}
 +
@@ -77462,10 +77549,10 @@ index 000000000..331d379b7
 \ No newline at end of file
 diff --git a/llvm/lib/Transforms/Scalar/CJGCLiveAnalysis.cpp b/llvm/lib/Transforms/Scalar/CJGCLiveAnalysis.cpp
 new file mode 100644
-index 000000000..cd3de8b4e
+index 000000000..a96d346e1
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJGCLiveAnalysis.cpp
-@@ -0,0 +1,2265 @@
+@@ -0,0 +1,2271 @@
 +//===- CJGCLiveAnalysis.cpp - GC Live Analysis For Cangjie ------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -77567,7 +77654,13 @@ index 000000000..cd3de8b4e
 +    } else if (auto *SI = dyn_cast<SelectInst>(Ptr)) {
 +      WorkList.insert(SI->getTrueValue());
 +      WorkList.insert(SI->getFalseValue());
-+    } else if (isa<GetElementPtrInst>(Ptr) || isa<CastInst>(Ptr)) {
++    } else if (auto *GEP = dyn_cast<GetElementPtrInst>(Ptr)) {
++      // stripInBoundsOffsets() returns a non-inbounds GEP unchanged, which stops
++      // the walk before the base object is reached.  An inbounds GEP keeps the
++      // original strip, which also follows a call's returned argument.
++      WorkList.insert(GEP->isInBounds() ? Ptr->stripInBoundsOffsets()
++                                        : GEP->getPointerOperand());
++    } else if (isa<CastInst>(Ptr)) {
 +      WorkList.insert(Ptr->stripInBoundsOffsets());
 +    } else if (isa<AllocaInst>(Ptr)) {
 +      if (isMemoryContainsGCPtrType(Ptr->getType())) {
@@ -93923,7 +94016,7 @@ index 1f5bc69ac..731913aba 100644
    ++NumCallSlot;
    return true;
 diff --git a/llvm/lib/Transforms/Scalar/PlaceSafepoints.cpp b/llvm/lib/Transforms/Scalar/PlaceSafepoints.cpp
-index e1cc3fc71..d0f536093 100644
+index e1cc3fc71..bc3897093 100644
 --- a/llvm/lib/Transforms/Scalar/PlaceSafepoints.cpp
 +++ b/llvm/lib/Transforms/Scalar/PlaceSafepoints.cpp
 @@ -47,16 +47,20 @@
@@ -94122,10 +94215,57 @@ index e1cc3fc71..d0f536093 100644
            return true;
      }
  
-@@ -236,6 +335,71 @@ static bool containsUnconditionalCallSafepoint(Loop *L, BasicBlock *Header,
+@@ -236,6 +335,98 @@ static bool containsUnconditionalCallSafepoint(Loop *L, BasicBlock *Header,
    return false;
  }
  
++/// Compute lCount * subCount and return true only when the product fits in
++/// CountedLoopTripWidth bits.  The multiplication has to detect overflow: a
++/// plain 64-bit product wraps around (2^48 * 2^16 is 2^64, i.e. 0), which lets
++/// a long loop nest pass as a short counted loop and lose its backedge
++/// safepoints.
++static bool multiplyTripCounts(const APInt &lCount, const APInt &subCount,
++                               APInt &sumCount)
++{
++  unsigned bitWidth = lCount.getBitWidth() > subCount.getBitWidth()
++                          ? lCount.getBitWidth()
++                          : subCount.getBitWidth();
++  bool overflow = false;
++  APInt product = lCount.zextOrTrunc(bitWidth)
++                      .umul_ov(subCount.zextOrTrunc(bitWidth), overflow);
++  if (overflow || !product.isIntN(CountedLoopTripWidth)) {
++    return false;
++  }
++  sumCount = product;
++  return true;
++}
++
++/// Returns true when the branch weights on pred say that the loop runs less
++/// than 1000 times on average, in which case the backedge poll can be skipped.
++static bool isShortLoopByProfile(Loop *loop, BasicBlock *pred)
++{
++  BranchInst *bi = dyn_cast<BranchInst>(pred->getTerminator());
++  if (!bi) {
++    return false;
++  }
++  MDNode *md = bi->getMetadata(LLVMContext::MD_prof);
++  if (!md) {
++    return false;
++  }
++  BasicBlock *trueBB = bi->getSuccessor(0);
++  uint32_t trueInt =
++      mdconst::extract<ConstantInt>(md->getOperand(1))->getZExtValue();
++  uint32_t falseInt =
++      mdconst::extract<ConstantInt>(md->getOperand(2))->getZExtValue();
++  // When the average number of loop times doesn't reach this ratio of branch
++  // weights, we will reduce safepoint on backedges.
++  const uint32_t shortLoopWeightRatio = 1000;
++  if (loop->contains(trueBB)) {
++    return (trueInt / falseInt) < shortLoopWeightRatio;
++  }
++  return (falseInt / trueInt) < shortLoopWeightRatio;
++}
++
 +static bool mustBeCJFiniteCountedLoop(Loop *L, ScalarEvolution *SE,
 +                                      BasicBlock *Pred, APInt &LoopCount) {
 +  APInt MaxSubLoopCount(64, 1);
@@ -94147,9 +94287,7 @@ index e1cc3fc71..d0f536093 100644
 +  const SCEV *MaxTrips = SE->getConstantMaxBackedgeTakenCount(L);
 +  if (!isa<SCEVCouldNotCompute>(MaxTrips)) {
 +    APInt LCount = SE->getUnsignedRange(MaxTrips).getUnsignedMax();
-+    APInt SumCount(64, LCount.getZExtValue() * MaxSubLoopCount.getZExtValue());
-+    if (SumCount.isIntN(CountedLoopTripWidth)) {
-+      LoopCount = SumCount;
++    if (multiplyTripCounts(LCount, MaxSubLoopCount, LoopCount)) {
 +      return true;
 +    }
 +  }
@@ -94158,33 +94296,15 @@ index e1cc3fc71..d0f536093 100644
 +    const SCEV *MaxExec = SE->getExitCount(L, Pred);
 +    if (!isa<SCEVCouldNotCompute>(MaxExec)) {
 +      APInt LCount = SE->getUnsignedRange(MaxExec).getUnsignedMax();
-+      APInt SumCount(64, LCount.getZExtValue() * MaxSubLoopCount.getZExtValue());
-+      if (SumCount.isIntN(CountedLoopTripWidth)) {
-+        LoopCount = SumCount;
++      if (multiplyTripCounts(LCount, MaxSubLoopCount, LoopCount)) {
 +        return true;
 +      }
 +    }
-+    if (!CJAggressiveSafepoint)
-+      return false;
-+    BranchInst *BI = dyn_cast<BranchInst>(Pred->getTerminator());
-+    if (!BI) {
++    if (!CJAggressiveSafepoint) {
 +      return false;
 +    }
-+    MDNode *MD = BI->getMetadata(LLVMContext::MD_prof);
-+    if (MD) {
-+      BasicBlock *TrueBB = BI->getSuccessor(0);
-+      uint32_t TrueInt =
-+          mdconst::extract<ConstantInt>(MD->getOperand(1))->getZExtValue();
-+      uint32_t FalseInt =
-+          mdconst::extract<ConstantInt>(MD->getOperand(2))->getZExtValue();
-+      // 1000: When average of loop times don't reach 1000, we will reduce
-+      // safepoint on backedges.
-+      if (L->contains(TrueBB)) {
-+        if ((TrueInt / FalseInt) < 1000)
-+            return true;
-+      } else if ((FalseInt / TrueInt) < 1000) {
-+        return true;
-+      }
++    if (isShortLoopByProfile(L, Pred)) {
++      return true;
 +    }
 +  }
 +
@@ -94194,7 +94314,7 @@ index e1cc3fc71..d0f536093 100644
  /// Returns true if this loop is known to terminate in a finite number of
  /// iterations.  Note that this function may return false for a loop which
  /// does actual terminate in a finite constant number of iterations due to
-@@ -322,10 +486,19 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
+@@ -322,10 +513,19 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
      // not.  Note that this is about unburdening the optimizer in loops, not
      // avoiding the runtime cost of the actual safepoint.
      if (!AllBackedges) {
@@ -94218,7 +94338,7 @@ index e1cc3fc71..d0f536093 100644
        }
        if (CallSafepointsEnabled &&
            containsUnconditionalCallSafepoint(L, Header, Pred, *DT, *TLI)) {
-@@ -363,9 +536,14 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
+@@ -363,9 +563,14 @@ bool PlaceBackedgeSafepointsImpl::runOnLoop(Loop *L) {
  static bool doesNotRequireEntrySafepointBefore(CallBase *Call) {
    if (IntrinsicInst *II = dyn_cast<IntrinsicInst>(Call)) {
      switch (II->getIntrinsicID()) {
@@ -94233,7 +94353,7 @@ index e1cc3fc71..d0f536093 100644
        // The can wrap an actual call which may grow the stack by an unbounded
        // amount or run forever.
        return false;
-@@ -380,6 +558,11 @@ static bool doesNotRequireEntrySafepointBefore(CallBase *Call) {
+@@ -380,6 +585,11 @@ static bool doesNotRequireEntrySafepointBefore(CallBase *Call) {
        return true;
      }
    }
@@ -94245,7 +94365,7 @@ index e1cc3fc71..d0f536093 100644
    return false;
  }
  
-@@ -451,6 +634,11 @@ static bool shouldRewriteFunction(Function &F) {
+@@ -451,6 +661,11 @@ static bool shouldRewriteFunction(Function &F) {
      const auto &FunctionGCName = F.getGC();
      const StringRef StatepointExampleName("statepoint-example");
      const StringRef CoreCLRName("coreclr");
@@ -94257,7 +94377,7 @@ index e1cc3fc71..d0f536093 100644
      return (StatepointExampleName == FunctionGCName) ||
             (CoreCLRName == FunctionGCName);
    } else
-@@ -463,7 +651,24 @@ static bool enableEntrySafepoints(Function &F) { return !NoEntry; }
+@@ -463,7 +678,24 @@ static bool enableEntrySafepoints(Function &F) { return !NoEntry; }
  static bool enableBackedgeSafepoints(Function &F) { return !NoBackedge; }
  static bool enableCallSafepoints(Function &F) { return !NoCall; }
  
@@ -94283,7 +94403,7 @@ index e1cc3fc71..d0f536093 100644
    if (F.isDeclaration() || F.empty()) {
      // This is a declaration, nothing to do.  Must exit early to avoid crash in
      // dom tree calculation
-@@ -480,9 +685,6 @@ bool PlaceSafepoints::runOnFunction(Function &F) {
+@@ -480,9 +712,6 @@ bool PlaceSafepoints::runOnFunction(Function &F) {
    if (!shouldRewriteFunction(F))
      return false;
  
@@ -94293,7 +94413,7 @@ index e1cc3fc71..d0f536093 100644
    bool Modified = false;
  
    // In various bits below, we rely on the fact that uses are reachable from
-@@ -588,6 +790,9 @@ bool PlaceSafepoints::runOnFunction(Function &F) {
+@@ -588,6 +817,9 @@ bool PlaceSafepoints::runOnFunction(Function &F) {
    // Now that we've identified all the needed safepoint poll locations, insert
    // safepoint polls themselves.
    for (Instruction *PollLocation : PollsNeeded) {
@@ -94303,7 +94423,7 @@ index e1cc3fc71..d0f536093 100644
      std::vector<CallBase *> RuntimeCalls;
      InsertSafepointPoll(PollLocation, RuntimeCalls, TLI);
      llvm::append_range(ParsePointNeeded, RuntimeCalls);
-@@ -596,11 +801,38 @@ bool PlaceSafepoints::runOnFunction(Function &F) {
+@@ -596,11 +828,38 @@ bool PlaceSafepoints::runOnFunction(Function &F) {
    return Modified;
  }
  
@@ -94345,7 +94465,7 @@ index e1cc3fc71..d0f536093 100644
  }
  
  INITIALIZE_PASS_BEGIN(PlaceBackedgeSafepointsImpl,
-@@ -613,10 +845,11 @@ INITIALIZE_PASS_END(PlaceBackedgeSafepointsImpl,
+@@ -613,10 +872,11 @@ INITIALIZE_PASS_END(PlaceBackedgeSafepointsImpl,
                      "place-backedge-safepoints-impl",
                      "Place Backedge Safepoints", false, false)
  
@@ -94361,7 +94481,7 @@ index e1cc3fc71..d0f536093 100644
  
  static void
  InsertSafepointPoll(Instruction *InsertBefore,
-@@ -637,6 +870,16 @@ InsertSafepointPoll(Instruction *InsertBefore,
+@@ -637,6 +897,16 @@ InsertSafepointPoll(Instruction *InsertBefore,
           "gc.safepoint_poll declared with wrong type");
    assert(!F->empty() && "gc.safepoint_poll must be a non-empty function");
    CallInst *PollCall = CallInst::Create(F, "", InsertBefore);
@@ -110004,6 +110124,119 @@ index 000000000..7ff42d7f3
 +  store i64 %size, i64 addrspace(1)* %23, align 8
 +  ret void
 +}
+diff --git a/llvm/test/Transforms/CJBarrierOpt/barrierremove-struct-subrange.ll b/llvm/test/Transforms/CJBarrierOpt/barrierremove-struct-subrange.ll
+new file mode 100644
+index 000000000..9c2289412
+--- /dev/null
++++ b/llvm/test/Transforms/CJBarrierOpt/barrierremove-struct-subrange.ll
+@@ -0,0 +1,107 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt -passes=cj-barrier-opt -S < %s | FileCheck %s
++
++; A fixed-length copy may only lose its write barrier when the copied byte
++; range really holds no GC reference. References nested in a non-first element
++; of an embedded array, in an aggregate field that starts before the range, or
++; in an array of arrays used to be missed.
++; https://gitcode.com/Cangjie/llvm-project/issues/230
++
++%E = type { i64, i8 addrspace(1)* }
++%Outer = type { i64, [2 x %E] }
++%OuterArrOfArr = type { i64, [2 x [2 x i8 addrspace(1)*]] }
++%OuterRefs = type { i64, [2 x i8 addrspace(1)*] }
++%RefFree = type { i64, i64 }
++%OuterRefFree = type { i64, [2 x %RefFree] }
++%OuterFour = type { [4 x %E] }
++
++declare void @llvm.cj.gcwrite.struct(i8 addrspace(1)*, i8 addrspace(1)*, i8*, i64)
++
++; outer.arr[1] covers bytes 24..40 and holds a reference at 32.
++; CHECK-LABEL: define void @keep_barrier_non_first_element(
++; CHECK: call void @llvm.cj.gcwrite.struct
++; CHECK-NOT: call void @llvm.memcpy
++define void @keep_barrier_non_first_element(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %Outer* %value) gc "cangjie" {
++entry:
++  %src = getelementptr inbounds %Outer, %Outer* %value, i64 0, i32 1, i64 1
++  %src8 = bitcast %E* %src to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 16)
++  ret void
++}
++
++; outer.arr[0] covers bytes 8..24 and holds a reference at 16.
++; CHECK-LABEL: define void @keep_barrier_first_element(
++; CHECK: call void @llvm.cj.gcwrite.struct
++; CHECK-NOT: call void @llvm.memcpy
++define void @keep_barrier_first_element(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %Outer* %value) gc "cangjie" {
++entry:
++  %src = getelementptr inbounds %Outer, %Outer* %value, i64 0, i32 1, i64 0
++  %src8 = bitcast %E* %src to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 16)
++  ret void
++}
++
++; The whole struct is copied and the references live in an array of arrays.
++; CHECK-LABEL: define void @keep_barrier_array_of_array_full(
++; CHECK: call void @llvm.cj.gcwrite.struct
++; CHECK-NOT: call void @llvm.memcpy
++define void @keep_barrier_array_of_array_full(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %OuterArrOfArr* %value) gc "cangjie" {
++entry:
++  %src8 = bitcast %OuterArrOfArr* %value to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 40)
++  ret void
++}
++
++; outer.arr[1] of the array of arrays covers bytes 24..40.
++; CHECK-LABEL: define void @keep_barrier_array_of_array_subrange(
++; CHECK: call void @llvm.cj.gcwrite.struct
++; CHECK-NOT: call void @llvm.memcpy
++define void @keep_barrier_array_of_array_subrange(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %OuterArrOfArr* %value) gc "cangjie" {
++entry:
++  %src = getelementptr inbounds %OuterArrOfArr, %OuterArrOfArr* %value, i64 0, i32 1, i64 1
++  %src8 = bitcast [2 x i8 addrspace(1)*]* %src to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 16)
++  ret void
++}
++
++; An array of references: bytes 16..24 hold the reference of arr[1].
++; CHECK-LABEL: define void @keep_barrier_ref_array_subrange(
++; CHECK: call void @llvm.cj.gcwrite.struct
++; CHECK-NOT: call void @llvm.memcpy
++define void @keep_barrier_ref_array_subrange(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %OuterRefs* %value) gc "cangjie" {
++entry:
++  %src = getelementptr inbounds %OuterRefs, %OuterRefs* %value, i64 0, i32 1, i64 1
++  %src8 = bitcast i8 addrspace(1)** %src to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 8)
++  ret void
++}
++
++; No reference at all in the copied element: the barrier may go away.
++; CHECK-LABEL: define void @drop_barrier_ref_free_element(
++; CHECK-NOT: call void @llvm.cj.gcwrite.struct
++; CHECK: call void @llvm.memcpy
++define void @drop_barrier_ref_free_element(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %OuterRefFree* %value) gc "cangjie" {
++entry:
++  %src = getelementptr inbounds %OuterRefFree, %OuterRefFree* %value, i64 0, i32 1, i64 1
++  %src8 = bitcast %RefFree* %src to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 16)
++  ret void
++}
++
++; Only the Int64 of arr[1] (bytes 16..24) is copied, the reference at 24 is
++; outside the range: the barrier may go away.
++; CHECK-LABEL: define void @drop_barrier_non_ref_part_of_element(
++; CHECK-NOT: call void @llvm.cj.gcwrite.struct
++; CHECK: call void @llvm.memcpy
++define void @drop_barrier_non_ref_part_of_element(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, %OuterFour* %value) gc "cangjie" {
++entry:
++  %src = getelementptr inbounds %OuterFour, %OuterFour* %value, i64 0, i32 0, i64 1
++  %src8 = bitcast %E* %src to i8*
++  call void @llvm.cj.gcwrite.struct(i8 addrspace(1)* %obj, i8 addrspace(1)* %field, i8* %src8, i64 8)
++  ret void
++}
 diff --git a/llvm/test/Transforms/CJBarrierOpt/barrierremove-struct1.ll b/llvm/test/Transforms/CJBarrierOpt/barrierremove-struct1.ll
 new file mode 100644
 index 000000000..10c80c9a7
@@ -114365,6 +114598,89 @@ index 000000000..9d7f76ef0
 +attributes #0 = { argmemonly mustprogress nounwind willreturn }
 +attributes #1 = { argmemonly nounwind readonly willreturn }
 +attributes #2 = { nounwind "cj-heapmalloc" "cj-runtime" }
+diff --git a/llvm/test/Transforms/CJGenericIntrinsicOpt/param_typeinfo_address_taken.ll b/llvm/test/Transforms/CJGenericIntrinsicOpt/param_typeinfo_address_taken.ll
+new file mode 100644
+index 000000000..f83f6383c
+--- /dev/null
++++ b/llvm/test/Transforms/CJGenericIntrinsicOpt/param_typeinfo_address_taken.ll
+@@ -0,0 +1,77 @@
++; RUN: opt -passes=cj-generic-intrinsic-opt --cangjie-pipeline -S < %s | FileCheck %s
++;
++; RefValue::getTypeInfoGVParam walks the users of an internal function F to
++; learn the TypeInfo of one of F's parameters.  A user that is a call but does
++; not call F (F's address is passed as an argument of that call) says nothing
++; about the parameter, and an indirect callee can pass an object of any type.
++; The operand of such a user used to be fed into the inference anyway, so a
++; wrong but unique TypeInfo could be accepted and a generic barrier lowered to
++; a plain memcpy.
++
++%TypeInfo = type { i8*, i8, i8, i16, i32, i8*, i32, i8, i8, i16, i32*, i8*, i8*, i8*, %TypeInfo*, i8**, i8*, i8* }
++
++@"Int64.ti" = external global %TypeInfo #0
++
++declare noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8*, i32) #1
++declare void @llvm.cj.gcwrite.generic(i8 addrspace(1)* nocapture %0, i8 addrspace(1)* nocapture writeonly %1, i8 addrspace(1)* noalias nocapture readonly %2, i32 %3) #2
++declare void @run(void (i8 addrspace(1)*, i8 addrspace(1)*, i8 addrspace(1)*)*, i8 addrspace(1)*, i8 addrspace(1)*)
++declare void @run2(void (i8 addrspace(1)*, i8 addrspace(1)*, i8 addrspace(1)*)*)
++
++; Every user of @direct_callee calls it, so the TypeInfo of %src is known and
++; the barrier is lowered.  This is the behaviour that must be kept.
++; CHECK-LABEL: define internal void @direct_callee(
++; CHECK: %[[SRC:.*]] = getelementptr i8, i8 addrspace(1)* %src, i{{32|64}} 8
++; CHECK-NEXT: call void @llvm.memcpy.p1i8.p1i8.i64(i8 addrspace(1)* align 8 %field, i8 addrspace(1)* align 8 %[[SRC]], i64 8, i1 false)
++define internal void @direct_callee(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src) gc "cangjie" {
++  call void @llvm.cj.gcwrite.generic(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src, i32 8)
++  ret void
++}
++
++define void @direct_caller(i8 addrspace(1)* %b, i8 addrspace(1)* %f) {
++  %o = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @"Int64.ti" to i8*), i32 8)
++  call void @direct_callee(i8 addrspace(1)* %b, i8 addrspace(1)* %f, i8 addrspace(1)* %o)
++  ret void
++}
++
++; @escaped_callee is called directly with an Int64 object as well, but it is
++; also handed to @run, and @run may call it with an object that contains refs.
++; The barrier must stay: the third argument of the call to @run is an Int64
++; object, which used to be mistaken for @escaped_callee's %src and made the
++; inference settle on the primitive TypeInfo of Int64.
++; CHECK-LABEL: define internal void @escaped_callee(
++; CHECK-NEXT: call void @llvm.cj.gcwrite.generic(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src, i32 8)
++define internal void @escaped_callee(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src) gc "cangjie" {
++  call void @llvm.cj.gcwrite.generic(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src, i32 8)
++  ret void
++}
++
++define void @escaped_caller1(i8 addrspace(1)* %b, i8 addrspace(1)* %f) {
++  %o = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @"Int64.ti" to i8*), i32 8)
++  call void @escaped_callee(i8 addrspace(1)* %b, i8 addrspace(1)* %f, i8 addrspace(1)* %o)
++  ret void
++}
++
++define void @escaped_caller2(i8 addrspace(1)* %x) {
++  %o2 = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @"Int64.ti" to i8*), i32 8)
++  call void @run(void (i8 addrspace(1)*, i8 addrspace(1)*, i8 addrspace(1)*)* @escaped_callee, i8 addrspace(1)* %x, i8 addrspace(1)* %o2)
++  ret void
++}
++
++; @oob_callee escapes into @run2, whose argument list is shorter than the
++; parameter index of @oob_callee.  Reading that operand used to run out of
++; range.  The barrier must stay.
++; CHECK-LABEL: define internal void @oob_callee(
++; CHECK-NEXT: call void @llvm.cj.gcwrite.generic(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src, i32 8)
++define internal void @oob_callee(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src) gc "cangjie" {
++  call void @llvm.cj.gcwrite.generic(i8 addrspace(1)* %base, i8 addrspace(1)* %field, i8 addrspace(1)* %src, i32 8)
++  ret void
++}
++
++define void @oob_caller() {
++  call void @run2(void (i8 addrspace(1)*, i8 addrspace(1)*, i8 addrspace(1)*)* @oob_callee)
++  ret void
++}
++
++attributes #0 = { "CFileKlass" }
++attributes #1 = { nounwind "cj-heapmalloc" "cj-runtime" }
++attributes #2 = { argmemonly mustprogress nounwind willreturn }
 diff --git a/llvm/test/Transforms/CJGenericIntrinsicOpt/ti_load_non_icmp_user.ll b/llvm/test/Transforms/CJGenericIntrinsicOpt/ti_load_non_icmp_user.ll
 new file mode 100644
 index 000000000..8eb516d64
@@ -127230,6 +127546,41 @@ index 000000000..204e0e12c
 +
 +declare void @testcase() gc "cangjie"
 +declare void @testcase2(i8 addrspace(1)* %arg0) gc "cangjie"
+diff --git a/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-inbounds-gep-returned.ll b/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-inbounds-gep-returned.ll
+new file mode 100644
+index 000000000..63e6e1b0b
+--- /dev/null
++++ b/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-inbounds-gep-returned.ll
+@@ -0,0 +1,29 @@
++; RUN: opt -cj-rewrite-statepoint -S < %s | FileCheck %s
++; RUN: opt -passes=cj-rewrite-statepoint -S < %s | FileCheck %s
++
++; An inbounds GEP over a call that returns its argument still has to reach the
++; stack object behind that argument. Record the aggregate in struct-live at
++; @ret, but do not relocate its scalar field address at @safepoint.
++
++declare void @safepoint() gc "cangjie"
++declare i8 addrspace(1)* @ret(i8 addrspace(1)*)
++
++define i64 @inbounds_gep_over_returned_call() gc "cangjie" {
++entry:
++  %agg = alloca { i8 addrspace(1)*, i64 }, align 8
++  store { i8 addrspace(1)*, i64 } zeroinitializer, { i8 addrspace(1)*, i64 }* %agg, align 8
++  %agg.p = addrspacecast { i8 addrspace(1)*, i64 }* %agg to i8 addrspace(1)*
++  %c = call i8 addrspace(1)* @ret(i8 addrspace(1)* returned %agg.p)
++  %g = getelementptr inbounds i8, i8 addrspace(1)* %c, i64 8
++  call void @safepoint()
++  %g.i64 = bitcast i8 addrspace(1)* %g to i64 addrspace(1)*
++  %v = load i64, i64 addrspace(1)* %g.i64, align 8
++  ret i64 %v
++}
++
++; CHECK-LABEL: define i64 @inbounds_gep_over_returned_call
++; CHECK: call token (...) @llvm.cj.gc.statepoint({{.*}}@ret{{.*}}"struct-live"({ i8 addrspace(1)*, i64 }* %agg)
++; CHECK: call token (...) @llvm.cj.gc.statepoint({{.*}}void ()* @safepoint
++; CHECK-NOT: "gc-live"
++; CHECK-NOT: @llvm.cj.gc.relocate
++; CHECK: ret i64
 diff --git a/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-invoke.ll b/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-invoke.ll
 new file mode 100644
 index 000000000..f4d1bfc9a
@@ -127431,6 +127782,64 @@ index 000000000..657c4281e
 +declare void @llvm.memset.p0i8.i64(i8* nocapture writeonly, i8, i64, i1 immarg)
 +
 +attributes #0 = { "hasRcdParam" }
+diff --git a/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-non-inbounds-gep.ll b/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-non-inbounds-gep.ll
+new file mode 100644
+index 000000000..bf77b7165
+--- /dev/null
++++ b/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-non-inbounds-gep.ll
+@@ -0,0 +1,52 @@
++; RUN: opt -cj-rewrite-statepoint -S < %s | FileCheck %s
++; RUN: opt -passes=cj-rewrite-statepoint -S < %s | FileCheck %s
++
++; A selected field address remains live across the safepoint for the next loop
++; iteration. The non-inbounds GEP must be traced to its heap base so that the
++; selected address is relocated instead of being reused after GC.
++
++declare void @safepoint() gc "cangjie"
++declare i8 addrspace(1)* @llvm.cj.gcread.ref(i8 addrspace(1)* nocapture, i8 addrspace(1)* addrspace(1)* nocapture)
++
++define i64 @non_inbounds_gep_select(i1 %cond, i8 addrspace(1)* %o2, i8 addrspace(1)* %b1, i64 %n) gc "cangjie" {
++entry:
++  %slot = alloca i8 addrspace(1)*, align 8
++  store i8 addrspace(1)* %b1, i8 addrspace(1)** %slot, align 8
++  %o2.i8 = bitcast i8 addrspace(1)* %o2 to i8* addrspace(1)*
++  %field.gep = getelementptr i8*, i8* addrspace(1)* %o2.i8, i64 2
++  %field = bitcast i8* addrspace(1)* %field.gep to i8 addrspace(1)* addrspace(1)*
++  %slot.as1 = addrspacecast i8 addrspace(1)** %slot to i8 addrspace(1)* addrspace(1)*
++  %selected = select i1 %cond, i8 addrspace(1)* addrspace(1)* %slot.as1, i8 addrspace(1)* addrspace(1)* %field
++  %selected.cast = bitcast i8 addrspace(1)* addrspace(1)* %selected to i8* addrspace(1)* addrspace(1)*
++  br label %loop
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %sum = phi i64 [ 0, %entry ], [ %add, %loop ]
++  %selected.i8 = bitcast i8 addrspace(1)* addrspace(1)* %selected to i8 addrspace(1)*
++  %selected.field = bitcast i8* addrspace(1)* addrspace(1)* %selected.cast to i8 addrspace(1)* addrspace(1)*
++  %object = call i8 addrspace(1)* @llvm.cj.gcread.ref(i8 addrspace(1)* %selected.i8, i8 addrspace(1)* addrspace(1)* %selected.field)
++; CHECK-LABEL: define i64 @non_inbounds_gep_select
++; CHECK: [[SELECTED:%.*]] = phi i8 addrspace(1)* addrspace(1)* [ %selected, %entry ], [ %selected.reloc.casted, %loop ]
++; CHECK: [[SELECTEDCAST:%.*]] = phi i8* addrspace(1)* addrspace(1)* [ %selected.cast, %entry ], [ %selected.cast.reloc.casted, %loop ]
++; CHECK: [[READBASE:%.*]] = bitcast i8 addrspace(1)* addrspace(1)* [[SELECTED]] to i8 addrspace(1)*
++; CHECK: [[READFIELD:%.*]] = bitcast i8* addrspace(1)* addrspace(1)* [[SELECTEDCAST]] to i8 addrspace(1)* addrspace(1)*
++; CHECK: call i8 addrspace(1)* @llvm.cj.gcread.ref(i8 addrspace(1)* [[READBASE]], i8 addrspace(1)* addrspace(1)* [[READFIELD]])
++; CHECK: %token = call token (...) @llvm.cj.gc.statepoint
++; CHECK-SAME: "gc-live"(
++; CHECK-SAME: i8 addrspace(1)* addrspace(1)* [[SELECTED]],
++; CHECK-SAME: "struct-live"(i8 addrspace(1)** %slot)
++; CHECK: %selected.reloc = call coldcc i8 addrspace(1)* @llvm.cj.gc.relocate.p1i8(token %token
++  call void @safepoint()
++  %object.i8 = bitcast i8 addrspace(1)* %object to i8* addrspace(1)*
++  %value.gep = getelementptr i8*, i8* addrspace(1)* %object.i8, i64 1
++  %value.ptr = bitcast i8* addrspace(1)* %value.gep to i64 addrspace(1)*
++  %value = load i64, i64 addrspace(1)* %value.ptr, align 8
++  %add = add i64 %sum, %value
++  %next = add i64 %i, 1
++  %done = icmp eq i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  ret i64 %add
++}
 diff --git a/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-phi-constant.ll b/llvm/test/Transforms/CJRewriteStatepoint/statepoint-record-phi-constant.ll
 new file mode 100644
 index 000000000..76439644f
@@ -133061,6 +133470,209 @@ index 000000000..a118e308d
 +
 +attributes #1 = { argmemonly nounwind readonly }
 \ No newline at end of file
+diff --git a/llvm/test/Transforms/Cangjie/PlaceSafepoints/cj-nested-trip-count-overflow.ll b/llvm/test/Transforms/Cangjie/PlaceSafepoints/cj-nested-trip-count-overflow.ll
+new file mode 100644
+index 000000000..170619f30
+--- /dev/null
++++ b/llvm/test/Transforms/Cangjie/PlaceSafepoints/cj-nested-trip-count-overflow.ll
+@@ -0,0 +1,197 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt < %s -passes=place-safepoints --cangjie-pipeline -S | FileCheck %s
++
++; mustBeCJFiniteCountedLoop multiplies the outer backedge count by the subloop
++; count to decide whether the whole nest is a short counted loop.  The product
++; has to be computed with overflow detection: a plain 64-bit multiply wraps
++; around, so a nest that is effectively endless can pass for a short counted
++; loop and lose its backedge poll, and the thread running it can never reach a
++; safepoint while GC stops the world.
++; https://gitcode.com/Cangjie/llvm-project/issues/241
++
++; The IR below is not hand written.  It is what cjc emits for the following
++; Cangjie program at -O2, captured right before place-safepoints runs
++; (opt -O2 --cangjie-pipeline -S -print-before=place-safepoints):
++;
++;   var arr: Array<Int64> = Array<Int64>(8, repeat: 0)
++;
++;   func nested(): Unit {
++;       var i: Int64 = 0
++;       while (i < 281479271743491) {
++;           var j: Int64 = 0
++;           while (j < 65536) {
++;               arr[(i + j) & 7] = j
++;               j = j + 1
++;           }
++;           i = i + 1
++;       }
++;   }
++;
++;   main(): Int64 {
++;       nested()
++;       return arr[0]
++;   }
++;
++; The outer loop leaves at 281479271743491 and the inner one at 65536, so the
++; backedge counts are 281479271743490 and 65535.  Their product is 2^64 +
++; 65534, which wraps to 65534 in a 64-bit multiply and therefore fits in the
++; 32-bit counted loop width.  Before the fix the outer backedge (bb6) got no
++; poll at all.
++;
++; The array access keeps a bounds check inside the nest, so the outer loop has
++; an exit whose exact count SCEV cannot compute.  getConstantMaxBackedgeTakenCount
++; still bounds the loop, because it only needs the exits that dominate the
++; latch, so the first multiplication is reached here as well: it overflows, and
++; the second multiplication, fed by getExitCount, is then tried with the same
++; count and overflows too.  Leaving either of them without overflow detection
++; fails this test.
++;
++; Only the functions that have nothing to do with the loop nest were dropped,
++; together with the debug info; the loop nest itself is untouched.
++
++; The outer latch is the only place that compares against the outer bound, so
++; anchoring on that comparison is enough to pin the poll to the outer backedge.
++; CHECK-LABEL: define void @_CN7default6nestedHv(
++; CHECK:       icmp eq i64 %{{[0-9]+}}, 281479271743491
++; CHECK-NEXT:  call cangjiegccc void @CJ_MCC_HandleSafepoint()
++; CHECK-NEXT:  br i1
++
++; ModuleID = 'nested_trip_count_overflow'
++source_filename = "0-default"
++target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128"
++target triple = "x86_64-unknown-linux-gnu"
++
++%TypeInfo = type { i8*, i8, i8, i16, i32, %BitMap*, i32, i8, i8, i16, i32*, i8*, i8*, i8*, %TypeInfo*, %ExtensionDef**, i8*, i8* }
++%BitMap = type { i32, [0 x i8] }
++%ExtensionDef = type { i32, i8, i8, i16, i8*, i8*, i8*, i8* }
++%"record.std.core:Array<T>" = type { i8 addrspace(1)*, i64, i64 }
++%Unit.Type = type {}
++%"record.std.core:String" = type { i8 addrspace(1)*, i32, i32 }
++%ArrayLayout.Int64 = type { %ArrayBase, [0 x i64] }
++%ArrayBase = type { i64 }
++
++@_CN7default3arrE = global %"record.std.core:Array<T>" zeroinitializer, align 8, !GlobalVarType !2, !ReflectionGV !3 #1
++@"std.core:IndexOutOfBoundsException.ti" = external global %TypeInfo, !RelatedType !7 #2
++
++define private i32 @"__cj_personality_v0$"(...) {
++entry:
++  ret i32 0
++}
++
++; Function Attrs: noinline
++define void @_CN7default6nestedHv(%Unit.Type* noalias nocapture readnone sret(%Unit.Type) %0) local_unnamed_addr #15 gc "cangjie" personality i32 (...)* @"__cj_personality_v0$" {
++allocas:
++  call cangjiegccc void @CJ_MCC_StackCheck()
++  %1 = alloca %"record.std.core:String", align 8
++  %2 = tail call i8 addrspace(1)* @llvm.cj.gcread.static.ref(i8 addrspace(1)** getelementptr inbounds (%"record.std.core:Array<T>", %"record.std.core:Array<T>"* @_CN7default3arrE, i64 0, i32 0))
++  %.sroa.3.8.copyload = load i64, i64* getelementptr inbounds (%"record.std.core:Array<T>", %"record.std.core:Array<T>"* @_CN7default3arrE, i64 0, i32 1), align 8
++  %.sroa.5.8.copyload = load i64, i64* getelementptr inbounds (%"record.std.core:Array<T>", %"record.std.core:Array<T>"* @_CN7default3arrE, i64 0, i32 2), align 8
++  %ti.payload = getelementptr i8, i8 addrspace(1)* %2, i64 8
++  %3 = bitcast i8 addrspace(1)* %ti.payload to %ArrayLayout.Int64 addrspace(1)*
++  br label %bb5.preheader
++
++bb5.preheader:                                    ; preds = %bb6, %allocas
++  %i.012 = phi i64 [ 0, %allocas ], [ %11, %bb6 ]
++  %4 = and i64 %i.012, 7
++  %5 = tail call i64 @llvm.usub.sat.i64(i64 %.sroa.5.8.copyload, i64 %4)
++  %umin19 = tail call i64 @llvm.umin.i64(i64 %5, i64 65535)
++  %6 = add nuw nsw i64 %umin19, 1
++  %min.iters.check = icmp ult i64 %umin19, 8
++  br label %bb7
++
++bb7:                                              ; preds = %bb10, %bb5.preheader
++  %j.011 = phi i64 [ %10, %bb10 ], [ 0, %bb5.preheader ]
++  %7 = add nuw nsw i64 %i.012, %j.011
++  %and = and i64 %7, 7
++  %icmpuge.not = icmp ult i64 %and, %.sroa.5.8.copyload
++  br i1 %icmpuge.not, label %bb10, label %bb11
++
++bb11:                                             ; preds = %bb7
++  %8 = bitcast %"record.std.core:String"* %1 to i8*
++  call void @llvm.memset.p0i8.i64(i8* nonnull align 8 %8, i8 0, i64 16, i1 false)
++  call void @"_CNatUarray$37arrayIndexOutOfBoundsExceptionMessageHll"(%"record.std.core:String"* noalias nonnull sret(%"record.std.core:String") %1, i64 %.sroa.5.8.copyload, i64 %and)
++  call void @"__cj$exception_tail_helper_string"(%TypeInfo* @"std.core:IndexOutOfBoundsException.ti", void (i8 addrspace(1)*, %"record.std.core:String"*, %TypeInfo*)* @"_CNat25IndexOutOfBoundsException6<init>HRNat6StringE", %"record.std.core:String"* %1) #33
++  unreachable
++
++bb10:                                             ; preds = %bb7
++  %9 = add i64 %.sroa.3.8.copyload, %and
++  %arr.idx.get.gep = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %3, i64 0, i32 1, i64 %9
++  store i64 %j.011, i64 addrspace(1)* %arr.idx.get.gep, align 8
++  %10 = add nuw nsw i64 %j.011, 1
++  %exitcond.not = icmp eq i64 %10, 65536
++  br i1 %exitcond.not, label %bb6, label %bb7, !llvm.loop !20
++
++bb6:                                              ; preds = %bb10
++  %11 = add nuw nsw i64 %i.012, 1
++  %exitcond13.not = icmp eq i64 %11, 281479271743491
++  br i1 %exitcond13.not, label %bb3, label %bb5.preheader
++
++bb3:                                              ; preds = %bb6
++  ret void
++}
++
++declare void @"_CNatUarray$37arrayIndexOutOfBoundsExceptionMessageHll"(%"record.std.core:String"* noalias sret(%"record.std.core:String"), i64, i64) local_unnamed_addr gc "cangjie"
++
++declare void @"_CNat25IndexOutOfBoundsException6<init>HRNat6StringE"(i8 addrspace(1)*, %"record.std.core:String"* nocapture readonly, %TypeInfo*) local_unnamed_addr gc "cangjie"
++
++declare noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8*, i32) #22
++
++declare void @CJ_MCC_ThrowException(i8 addrspace(1)*) #21
++
++declare i8 addrspace(1)* @llvm.cj.gcread.static.ref(i8 addrspace(1)** nocapture) #25
++
++declare i64 @llvm.umin.i64(i64, i64) #27
++
++declare i64 @llvm.usub.sat.i64(i64, i64) #27
++
++; Function Attrs: cold minsize noinline noreturn optsize
++define internal void @"__cj$exception_tail_helper_string"(%TypeInfo* %ti, void (i8 addrspace(1)*, %"record.std.core:String"*, %TypeInfo*)* %ctor, %"record.std.core:String"* %msg) #29 gc "cangjie" personality i32 (...)* @"__cj_personality_v0$" {
++entry:
++  call cangjiegccc void @CJ_MCC_StackCheck()
++  %0 = getelementptr inbounds %TypeInfo, %TypeInfo* %ti, i32 0, i32 4
++  %1 = load i32, i32* %0, align 4
++  %2 = add i32 %1, 15
++  %3 = and i32 %2, -8
++  %4 = bitcast %TypeInfo* %ti to i8*
++  %5 = call i8 addrspace(1)* @CJ_MCC_NewObject(i8* %4, i32 %3)
++  call void %ctor(i8 addrspace(1)* %5, %"record.std.core:String"* %msg, %TypeInfo* %ti)
++  call void @CJ_MCC_ThrowException(i8 addrspace(1)* %5)
++  unreachable
++}
++
++declare void @CJ_MCC_StackCheck() local_unnamed_addr #30
++
++declare void @llvm.memset.p0i8.i64(i8* nocapture writeonly, i8, i64, i1 immarg) #31
++
++attributes #1 = { "CJGlobalValue" }
++attributes #2 = { "CFileKlass" }
++attributes #15 = { "EscapeAnalysis" }
++attributes #21 = { "cj-runtime" "gc-leaf-function" }
++attributes #22 = { argmemonly "cj-heapmalloc" "cj-runtime" }
++attributes #25 = { argmemonly nounwind readonly }
++attributes #27 = { nocallback nofree nosync nounwind readnone speculatable willreturn }
++attributes #29 = { cold minsize noinline noreturn optsize }
++attributes #30 = { "cj-stack-check" }
++attributes #31 = { argmemonly nocallback nofree nounwind willreturn writeonly }
++attributes #33 = { noreturn }
++
++!llvm.module.flags = !{!12, !13, !14, !15}
++!functions = !{}
++!global_variables = !{!3}
++
++!2 = !{!"RNat5ArrayIG_El"}
++!3 = !{!"arr", !"std.core:Array<Int64>.ti", !"_CN7default3arrE", !4}
++!4 = !{!"reflectVersion1", !"none"}
++!7 = !{!"ObjLayout.std.core:IndexOutOfBoundsException"}
++!12 = !{i32 2, !"CJBC", i32 1}
++!13 = !{i32 2, !"Cangjie_OPT", i32 1}
++!14 = !{i32 2, !"Debug Info Version", i32 3}
++!15 = !{i32 2, !"Dwarf Version", i32 4}
++!18 = distinct !{!18, !19}
++!19 = !{!"llvm.loop.isvectorized", i32 1}
++!20 = distinct !{!20, !19}
 diff --git a/llvm/test/Transforms/Cangjie/SROA/sroa-phi-load.ll b/llvm/test/Transforms/Cangjie/SROA/sroa-phi-load.ll
 new file mode 100644
 index 000000000..cbb7c9849
