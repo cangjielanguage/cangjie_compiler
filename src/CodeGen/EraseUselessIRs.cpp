@@ -37,7 +37,7 @@ void TryPropagateLocalConstantVars(llvm::Module& module)
             while (it != gv.user_end()) {
                 auto loadI = llvm::dyn_cast<llvm::LoadInst>(*it);
                 ++it; // to avoid iterator failure, let it self-increase first.
-                if (loadI) {
+                if (loadI && !loadI->isAtomic() && !loadI->isVolatile()) {
                     loadI->replaceAllUsesWith(gv.getInitializer());
                     (void)loadI->eraseFromParent();
                 }
@@ -71,8 +71,11 @@ std::vector<llvm::Instruction*> CollectInstructions(
 
 void EraseUselessLoad(llvm::Function* function)
 {
-    // Erase unused load instruction from function blocks.
-    auto isUnusedLoad = [](const llvm::Instruction& inst) { return llvm::isa<llvm::LoadInst>(inst) && HasNoUse(inst); };
+    // Erase unused non-atomic, non-volatile load instruction from function blocks.
+    auto isUnusedLoad = [](const llvm::Instruction& inst) {
+        auto* loadI = llvm::dyn_cast<llvm::LoadInst>(&inst);
+        return loadI && !loadI->isAtomic() && !loadI->isVolatile() && HasNoUse(inst);
+    };
     std::vector<llvm::Instruction*> insts = CollectInstructions(function, isUnusedLoad);
     std::for_each(insts.begin(), insts.end(), [](auto inst) { inst->eraseFromParent(); });
 }
