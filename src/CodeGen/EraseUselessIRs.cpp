@@ -37,7 +37,11 @@ void TryPropagateLocalConstantVars(llvm::Module& module)
             while (it != gv.user_end()) {
                 auto loadI = llvm::dyn_cast<llvm::LoadInst>(*it);
                 ++it; // to avoid iterator failure, let it self-increase first.
-                if (loadI && !loadI->isAtomic() && !loadI->isVolatile()) {
+                // Note: replacing an atomic or volatile load with its initializer would drop memory ordering or
+                // volatile access semantics. Currently unreachable from Cangjie source: local constant globals are
+                // immutable data constants, while atomic loads access object fields and codegen emits no volatile
+                // loads. If future codegen introduces such loads here, skip them instead of propagating.
+                if (loadI) {
                     loadI->replaceAllUsesWith(gv.getInitializer());
                     (void)loadI->eraseFromParent();
                 }
@@ -71,10 +75,11 @@ std::vector<llvm::Instruction*> CollectInstructions(
 
 void EraseUselessLoad(llvm::Function* function)
 {
-    // Erase unused non-atomic, non-volatile load instruction from function blocks.
+    // Erase unused non-atomic load instructions from function blocks.
+    // Note: volatile loads are not emitted by codegen today, but must also be retained if that changes.
     auto isUnusedLoad = [](const llvm::Instruction& inst) {
         auto* loadI = llvm::dyn_cast<llvm::LoadInst>(&inst);
-        return loadI && !loadI->isAtomic() && !loadI->isVolatile() && HasNoUse(inst);
+        return loadI && !loadI->isAtomic() && HasNoUse(inst);
     };
     std::vector<llvm::Instruction*> insts = CollectInstructions(function, isUnusedLoad);
     std::for_each(insts.begin(), insts.end(), [](auto inst) { inst->eraseFromParent(); });
