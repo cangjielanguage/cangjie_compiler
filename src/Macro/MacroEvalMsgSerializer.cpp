@@ -254,9 +254,15 @@ static void DeserializeTokenFromTokenBuf(Cangjie::Token& tk, const MacroMsgForma
     tk.delimiterNum = tkBuffer.delimiterNum();
     Cangjie::Position begin;
     Cangjie::Position end;
-    DeserializePositionFromPositionBuf(begin, *tkBuffer.begin());
-    DeserializePositionFromPositionBuf(end, *tkBuffer.end());
-    tk.SetValuePos(tkBuffer.value()->str(), begin, end);
+    // Optional fields may be legally absent in a cross-process buffer that
+    // still passes the Verifier; fall back to defaults instead of crashing.
+    if (tkBuffer.begin() != nullptr) {
+        DeserializePositionFromPositionBuf(begin, *tkBuffer.begin());
+    }
+    if (tkBuffer.end() != nullptr) {
+        DeserializePositionFromPositionBuf(end, *tkBuffer.end());
+    }
+    tk.SetValuePos(tkBuffer.value() != nullptr ? tkBuffer.value()->str() : "", begin, end);
 }
 
 static void DeserializeTokensFromOffsetTokenVec(
@@ -266,17 +272,28 @@ static void DeserializeTokensFromOffsetTokenVec(
     uoffset_t num = offsetVec.size();
     Cangjie::Token tmp{TokenKind::ILLEGAL};
     for (uoffset_t i = 0; i < num; i++) {
-        DeserializeTokenFromTokenBuf(tmp, *offsetVec.Get(i));
+        auto tkBuf = offsetVec.Get(i);
+        if (tkBuf == nullptr) {
+            MacroMsgErrorln("DeserializeTokensFromOffsetTokenVec: token entry is null");
+            continue;
+        }
+        DeserializeTokenFromTokenBuf(tmp, *tkBuf);
         tks.push_back(tmp);
     }
 }
 
 static void DeserializeDiagFromDiagBuf(Cangjie::Diagnostic& diag, const MacroMsgFormat::Diagnostic& diagBuffer)
 {
-    DeserializePositionFromPositionBuf(diag.start, *diagBuffer.begin());
-    DeserializePositionFromPositionBuf(diag.end, *diagBuffer.end());
-    diag.errorMessage = diagBuffer.errorMessage()->str();
-    diag.mainHint.str = diagBuffer.mainHint()->str();
+    // Optional fields may be legally absent in a structurally valid buffer;
+    // fall back to defaults instead of dereferencing nullptr.
+    if (diagBuffer.begin() != nullptr) {
+        DeserializePositionFromPositionBuf(diag.start, *diagBuffer.begin());
+    }
+    if (diagBuffer.end() != nullptr) {
+        DeserializePositionFromPositionBuf(diag.end, *diagBuffer.end());
+    }
+    diag.errorMessage = diagBuffer.errorMessage() != nullptr ? diagBuffer.errorMessage()->str() : "";
+    diag.mainHint.str = diagBuffer.mainHint() != nullptr ? diagBuffer.mainHint()->str() : "";
     diag.diagSeverity = static_cast<Cangjie::DiagSeverity>(diagBuffer.diagSeverity());
 }
 
@@ -285,10 +302,59 @@ static void DeserializeDiagsFromOffsetDiagVec(
 {
     diags.clear();
     uoffset_t num = offsetVec.size();
-    Cangjie::Diagnostic tmp{};
     for (uoffset_t i = 0; i < num; i++) {
-        DeserializeDiagFromDiagBuf(tmp, *offsetVec.Get(i));
+        auto diagBuf = offsetVec.Get(i);
+        if (diagBuf == nullptr) {
+            MacroMsgErrorln("DeserializeDiagsFromOffsetDiagVec: diag entry is null");
+            continue;
+        }
+        // Reset per entry so absent begin/end fall back to default positions
+        // instead of reusing the previous diagnostic's position.
+        Cangjie::Diagnostic tmp{};
+        DeserializeDiagFromDiagBuf(tmp, *diagBuf);
         diags.push_back(tmp);
+    }
+}
+
+static bool DeserializeItemFromItemBuf(
+    Cangjie::ItemInfo& item, const MacroMsgFormat::ItemInfo* itemBuf)
+{
+    if (itemBuf == nullptr || itemBuf->key() == nullptr) {
+        MacroMsgErrorln("DeserializeItemsFromItemsBuf item or key is null");
+        return false; // skip item with absent key
+    }
+    item.key = itemBuf->key()->str();
+    auto type = itemBuf->value_type();
+    if (type == OptionValue_NONE || itemBuf->value() == nullptr) {
+        MacroMsgErrorln("DeserializeItemsFromItemsBuf value is absent, key: ", item.key);
+        return false;
+    }
+    switch (type) {
+        case OptionValue_sValue:
+            item.kind = ItemKind::STRING;
+            item.sValue = itemBuf->value_as_sValue()->str();
+            return true;
+        case OptionValue_iValue:
+            item.kind = ItemKind::INT;
+            item.iValue = itemBuf->value_as_iValue()->val();
+            return true;
+        case OptionValue_bValue:
+            item.kind = ItemKind::BOOL;
+            item.bValue = itemBuf->value_as_bValue()->val();
+            return true;
+        case OptionValue_tValue: {
+            auto val = itemBuf->value_as_tValue();
+            if (val->val() == nullptr) {
+                MacroMsgErrorln("DeserializeItemsFromItemsBuf tValue val is null, key: ", item.key);
+                return false;
+            }
+            item.kind = ItemKind::TKS;
+            DeserializeTokensFromOffsetTokenVec(item.tValue, *val->val());
+            return true;
+        }
+        default:
+            MacroMsgErrorln("DeserializeItemsFromItemsBuf value type error, key: ", item.key);
+            return false;
     }
 }
 
@@ -296,36 +362,12 @@ static void DeserializeItemsFromItemsBuf(
     std::vector<Cangjie::ItemInfo>& items, const Vector<Offset<MacroMsgFormat::ItemInfo>>& itemsBuf)
 {
     uoffset_t num = itemsBuf.size();
-    items.resize(num);
+    items.clear();
+    items.reserve(num);
     for (uoffset_t i = 0; i < num; i++) {
-        auto itemBuf = itemsBuf.Get(i);
-        if (itemBuf->key() == nullptr) {
-            MacroMsgErrorln("DeserializeItemsFromItemsBuf key is null");
-            continue; // skip item with empty key
-        }
-        items[i].key = itemBuf->key()->str();
-        switch (itemBuf->value_type()) {
-            case OptionValue_sValue:
-                items[i].kind = ItemKind::STRING;
-                items[i].sValue = itemBuf->value_as_sValue()->str();
-                break;
-            case OptionValue_iValue:
-                items[i].kind = ItemKind::INT;
-                items[i].iValue = itemBuf->value_as_iValue()->val();
-                break;
-            case OptionValue_bValue:
-                items[i].kind = ItemKind::BOOL;
-                items[i].bValue = itemBuf->value_as_bValue()->val();
-                break;
-            case OptionValue_tValue:
-                items[i].kind = ItemKind::TKS;
-                DeserializeTokensFromOffsetTokenVec(items[i].tValue, *(itemBuf->value_as_tValue()->val()));
-                break;
-            case OptionValue_NONE:
-                [[fallthrough]]; // error
-            default:
-                MacroMsgErrorln("DeserializeItemsFromItemsBuf value type error, key: ", items[i].key);
-                break;
+        Cangjie::ItemInfo item{};
+        if (DeserializeItemFromItemBuf(item, itemsBuf.Get(i))) {
+            items.push_back(item);
         }
     }
 }
@@ -462,47 +504,100 @@ void MacroEvalMsgSerializer::DeSerializeDeflibMsg(
 void MacroEvalMsgSerializer::DeSerializeRangeFromCall(
     Position& begin, Position& end, const MacroMsgFormat::MacroCall& callFmt)
 {
-    DeserializePositionFromPositionBuf(begin, *callFmt.begin());
-    DeserializePositionFromPositionBuf(end, *callFmt.end());
+    // Optional fields may be legally absent in a cross-process buffer that
+    // still passes the Verifier; fall back to defaults instead of crashing.
+    if (callFmt.begin() != nullptr) {
+        DeserializePositionFromPositionBuf(begin, *callFmt.begin());
+    }
+    if (callFmt.end() != nullptr) {
+        DeserializePositionFromPositionBuf(end, *callFmt.end());
+    }
 }
 
 void MacroEvalMsgSerializer::DeSerializeIdInfoFromCall(
     std::string& id, Position& pos, const MacroMsgFormat::MacroCall& callFmt)
 {
-    id = callFmt.id()->name()->str();
-    DeserializePositionFromPositionBuf(pos, *callFmt.id()->pos());
+    // Each access below is one link in callFmt -> id -> name/pos; check them in
+    // turn so the log names the first missing link, not a lumped "id/name/pos".
+    auto callId = callFmt.id();
+    if (callId == nullptr) {
+        MacroMsgErrorln("DeSerializeIdInfoFromCall: id is absent");
+        return;
+    }
+    if (callId->name() == nullptr) {
+        MacroMsgErrorln("DeSerializeIdInfoFromCall: id.name is absent");
+        return;
+    }
+    if (callId->pos() == nullptr) {
+        MacroMsgErrorln("DeSerializeIdInfoFromCall: id.pos is absent");
+        return;
+    }
+    id = callId->name()->str();
+    DeserializePositionFromPositionBuf(pos, *callId->pos());
 }
 
 
 void MacroEvalMsgSerializer::DeSerializeArgsFromCall(std::vector<Token>& args, const MacroMsgFormat::MacroCall& callFmt)
 {
+    args.clear();
+    if (callFmt.args() == nullptr) {
+        MacroMsgErrorln("DeSerializeArgsFromCall: args is absent");
+        return;
+    }
     DeserializeTokensFromOffsetTokenVec(args, *callFmt.args());
 }
 
 void MacroEvalMsgSerializer::DeSerializeAttrsFromCall(
     std::vector<Token>& attrs, const MacroMsgFormat::MacroCall& callFmt)
 {
+    attrs.clear();
+    if (callFmt.attrs() == nullptr) {
+        MacroMsgErrorln("DeSerializeAttrsFromCall: attrs is absent");
+        return;
+    }
     DeserializeTokensFromOffsetTokenVec(attrs, *callFmt.attrs());
 }
 
 void MacroEvalMsgSerializer::DeSerializeParentNamesFromCall(
     std::vector<std::string>& parentNames, const MacroMsgFormat::MacroCall& callFmt)
 {
+    parentNames.clear();
+    if (callFmt.parentNames() == nullptr) {
+        MacroMsgErrorln("DeSerializeParentNamesFromCall: parentNames is absent");
+        return;
+    }
     uoffset_t num = callFmt.parentNames()->size();
     parentNames.resize(num);
     for (uoffset_t i = 0; i < num; i++) {
-        parentNames[i] = callFmt.parentNames()->Get(i)->str();
+        auto name = callFmt.parentNames()->Get(i);
+        parentNames[i] = name != nullptr ? name->str() : "";
     }
 }
 
 void MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(
     std::vector<ChildMessage>& childMsges, const MacroMsgFormat::MacroCall& callFmt)
 {
+    childMsges.clear();
+    if (callFmt.childMsges() == nullptr) {
+        MacroMsgErrorln("DeSerializeChildMsgesFromCall: childMsges is absent");
+        return;
+    }
     uoffset_t msgNum = callFmt.childMsges()->size();
-    childMsges.resize(msgNum);
+    childMsges.reserve(msgNum);
     for (uoffset_t i = 0; i < msgNum; i++) {
-        childMsges[i].childName = callFmt.childMsges()->Get(i)->childName()->str();
-        DeserializeItemsFromItemsBuf(childMsges[i].items, *callFmt.childMsges()->Get(i)->items());
+        auto childMsg = callFmt.childMsges()->Get(i);
+        if (childMsg == nullptr) {
+            MacroMsgErrorln("DeSerializeChildMsgesFromCall: childMsges entry is null");
+            continue;
+        }
+        ChildMessage child{};
+        child.childName = childMsg->childName() != nullptr ? childMsg->childName()->str() : "";
+        if (childMsg->items() == nullptr) {
+            MacroMsgErrorln("DeSerializeChildMsgesFromCall: items is absent, child: ", child.childName);
+            continue;
+        }
+        DeserializeItemsFromItemsBuf(child.items, *childMsg->items());
+        childMsges.push_back(std::move(child));
     }
 }
 
@@ -600,6 +695,7 @@ void MacroEvalMsgSerializer::DeSerializeAssertParentsFromResult(
     uoffset_t num = result->assertParents()->size();
     assertParents.resize(num);
     for (uoffset_t i = 0; i < num; i++) {
-        assertParents[i] = result->assertParents()->Get(i)->str();
+        auto parent = result->assertParents()->Get(i);
+        assertParents[i] = parent != nullptr ? parent->str() : "";
     }
 }
