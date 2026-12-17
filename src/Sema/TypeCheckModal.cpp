@@ -662,30 +662,53 @@ private:
         }
     }
 
-    /// A local variable of non-copy @local! or @local? type declared outside
-    /// an exclave cannot be referred to from inside that exclave.
+    /// Find the nearest lexical exclave expression or exclave function across nested function scopes.
+    Symbol* GetLexicallyEnclosingExclave(const ASTContext& ctx, const Node& node)
+    {
+        return ScopeManager::GetCurSatisfiedSymbolUntilTopLevel(ctx, node.scopeName, [](Symbol& sym) {
+            if (Is<ExclaveExpr>(sym.node)) {
+                return true;
+            }
+            auto func = DynamicCast<FuncDecl>(sym.node);
+            return func && HasModifier(func->modifiers, TokenKind::EXCLAVE);
+        });
+    }
+
+    /// A local variable or a local function of non-copy @local! or @local? type declared outside an exclave cannot
+    /// be referred to from inside that exclave, because a local function is a closure as well.
     void CheckLocalVarRefOutsideExclave(const ASTContext& ctx, const RefExpr& ref)
     {
-        auto var = DynamicCast<VarDecl>(ref.GetTarget());
-        if (!var || var->astKind == ASTKind::PROP_DECL) {
+        auto target = ref.GetTarget();
+        auto var = DynamicCast<VarDecl>(target);
+        auto func = DynamicCast<FuncDecl>(target);
+        if (!var && !func) {
             return;
         }
-        if (IsThisOrSuper(ref) || Is<FuncParam>(var) || IsGlobalOrStaticVar(*var)) {
+        // Member var refs are considered refs to this, which is a func param.
+        if (IsThisOrSuper(ref) || Is<FuncParam>(target)) {
             return;
         }
-        auto varTy = var->GetTy();
-        // this excludes member var ref as well, because they're considered ref to this, which is a func param
-        if (!varTy.IsCorrect() || varTy.IsDataType() || type.IsCopyType(varTy.Ty())) {
+        if (var) {
+            // Properties are checked somewhere else, so only plain local variables are restricted here.
+            if (var->astKind == ASTKind::PROP_DECL || IsGlobalOrStaticVar(*var)) {
+                return;
+            }
+        } else if (func->IsMemberDecl() || func->funcBody == nullptr ||
+            func->TestAnyAttr(Attribute::GLOBAL, Attribute::STATIC, Attribute::CONSTRUCTOR)) {
             return;
         }
-        // this check is valid because exclave cannot be nested
-        if (!IsInExclaveExpr(ctx, ref) || IsInExclaveExpr(ctx, *var)) {
+        auto targetTy = target->GetTy();
+        if (!targetTy.IsCorrect() || targetTy.IsDataType() || type.IsCopyType(targetTy.Ty())) {
             return;
         }
-        auto builder = d.DiagnoseRefactor(
-            DiagKindRefactor::sema_cannot_access_local_var_outside_exclave, ref,
-            std::string{var->identifier.Val()}, varTy.String(), "exclave");
-        builder.AddHint(MakeRange(var->begin, var->end), "variable declared here");
+        auto exclave = GetLexicallyEnclosingExclave(ctx, ref);
+        if (!exclave || exclave == GetLexicallyEnclosingExclave(ctx, *target)) {
+            return;
+        }
+        auto builder = d.DiagnoseRefactor(DiagKindRefactor::sema_cannot_access_local_var_outside_exclave, ref,
+            std::string{target->identifier.Val()}, targetTy.String(), "exclave");
+        builder.AddHint(
+            MakeRange(target->begin, target->end), var ? "variable declared here" : "function declared here");
     }
 
     VisitAction VisitPost(Ptr<Node> node)
