@@ -13,7 +13,6 @@
 
 #include <algorithm>
 
-#include "cangjie/AST/Match.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Types.h"
 #include "cangjie/AST/Utils.h"
@@ -87,7 +86,7 @@ void StructInheritanceChecker::CheckInstMemberSignatures(
         }
         // Add constructors and private functions again for instantiated member's checking.
         if (IsInstanceConstructor(*member) || member->TestAttr(Attribute::PRIVATE)) {
-            (void)UpdateInheritedMemberIfNeeded(members, {member, member->DataTy(), decl.DataTy()});
+            UpdateInheritedMemberIfNeeded(members, {member, member->DataTy(), decl.DataTy()});
         }
     }
     MemberMap genericTyMembers;

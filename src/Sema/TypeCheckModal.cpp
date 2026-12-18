@@ -808,9 +808,15 @@ private:
         WalkSubtree(ctx, te.finallyLambda.get());
     }
 
-    // returned value must be strict subtype of return type, and either be inside exclave, or 1) have @~local
-    // 2) is external @local!/@local? 3) have copy type.
-    // Check the original values; copy returns acquire their caller-region boundary before implicit boxing.
+    // The caller has established that the source expression is external. Return true if source is a subtype of
+    // target without implicit Some wrapping and, for an interface target, source is a class or interface.
+    // Return false for incompatible types or conversions that create an internal box in the current region.
+    bool PreservesExternalLocal(ModalTy source, ModalTy target) const
+    {
+        return (!target->IsInterface() || source->IsClassLike()) && type.IsSubtype(source, target, true, false);
+    }
+
+    // Check the original values. Copy returns acquire their caller-region boundary before implicit boxing.
     void CheckReturnModalType(const ASTContext& ctx, Node& func)
     {
         auto body = TypeCheckUtil::GetFuncBody(func);
@@ -824,11 +830,8 @@ private:
                 continue;
             }
             auto eTy = e->GetTy();
-            // Implicit Some/interface boxing allocates a new internal value in the current region.
-            auto noSomeBox = type.IsSubtype(e->GetTy(), retTy, true, false);
-            if (!eTy.IsCorrect() || eTy->IsNothing() || type.IsCopyType(eTy.Ty()) ||
-                eTy.IsDataType() || (eTy.IsLocalType() && IsExternalLocal(ctx, *e) && noSomeBox &&
-                (!retTy->IsInterface() || eTy->IsClassLike()))) {
+            if (!eTy.IsCorrect() || eTy->IsNothing() || type.IsCopyType(eTy.Ty()) || eTy.IsDataType() ||
+                (eTy.IsLocalType() && IsExternalLocal(ctx, *e) && PreservesExternalLocal(eTy, retTy))) {
                 continue;
             }
             DiagInternalLocalReturn(*e, retTy.Mode());
@@ -1214,9 +1217,7 @@ private:
 
     bool CanAssignFullLocal(DataTy target, DataTy source, bool targetExternal, bool sourceExternal) const
     {
-        // A value that needs interface boxing creates a new object in the current region.
-        return targetExternal == sourceExternal &&
-            (!targetExternal || !target->IsInterface() || source->IsClassLike());
+        return targetExternal == sourceExternal && (!targetExternal || PreservesExternalLocal(source, target));
     }
 
     void CheckAssignExprRef(
@@ -1460,7 +1461,15 @@ private:
         // arg1 describes the RHS value (leading space); arg2 is the LHS target type (no leading space).
         std::string arg1 = (rExternal ? " external " : " internal ") + rTy.Mode().LocalString();
         std::string arg2 = (lExternal ? "external " : "internal ") + lTy.String();
-        return d.DiagnoseRefactor(DiagKindRefactor::sema_bad_local_assignment, position, arg1, arg2);
+        auto diag = d.DiagnoseRefactor(DiagKindRefactor::sema_bad_local_assignment, position, arg1, arg2);
+        if (lExternal && rExternal && lTy.Mode().local == Mode::FULL && type.IsSubtype(rTy.Ty(), lTy.Ty())) {
+            if (lTy->IsCoreOptionType()) {
+                diag.AddNote("implicitly wrapping the value in 'Some' creates an internal value in the current region");
+            } else if (lTy->IsInterface()) {
+                diag.AddNote("implicit interface boxing creates an internal value in the current region");
+            }
+        }
+        return diag;
     }
 
     void DiagBadAssigmentToLocalHalf(const Node& position)
@@ -1875,6 +1884,16 @@ bool TypeChecker::TypeCheckerImpl::IsExternalLocal(const ASTContext& ctx, const 
 bool TypeChecker::TypeCheckerImpl::HasExternalLocalBranch(const ASTContext& ctx, const Expr& expr)
 {
     return modalTypeChecker->HasExternalLocalBranch(ctx, expr);
+}
+
+// An external branch widens the result to @local?
+ModalTy TypeChecker::TypeCheckerImpl::AdjustBranchResultMode(const ASTContext& ctx, const Expr& expr, ModalTy ty)
+{
+    if (ty.Mode().local == Mode::FULL && ci->invocation.globalOptions.enableLocalMode &&
+        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, expr)) {
+        return ty.With(ModalInfo{Mode::HALF});
+    }
+    return ty;
 }
 
 // The result of a branching expression normally takes the expected target type. But if all its value branches are copy

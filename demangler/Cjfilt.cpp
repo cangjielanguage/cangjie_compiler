@@ -34,8 +34,8 @@ std::string CanonicalizeFileName(const std::string& name)
     bool success = true;
 #ifdef _WIN32
     char realpathRes[MAX_PATH]{};
-    int retval = GetFullPathNameA(name.c_str(), MAX_PATH, realpathRes, nullptr);
-    if (retval == 0) {
+    const DWORD retval = GetFullPathNameA(name.c_str(), MAX_PATH, realpathRes, nullptr);
+    if (retval == 0 || retval >= MAX_PATH) {
         success = false;
     }
 #elif (defined(__linux__) || defined(__APPLE__))

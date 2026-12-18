@@ -11,12 +11,10 @@
  */
 
 #include <algorithm>
-#include <memory>
 #include <set>
 #include <variant>
 #include <vector>
 
-#include "Diags.h"
 #include "JoinAndMeet.h"
 #include "PatternUsefulness.h"
 #include "TypeCheckerImpl.h"
@@ -30,7 +28,6 @@
 
 using namespace Cangjie;
 using namespace AST;
-using namespace Sema;
 
 namespace {
 const std::unordered_map<ASTKind, std::string> PATTERN_ASTKIND_TO_STRING_MAP = {
@@ -60,12 +57,8 @@ namespace Cangjie {
 ModalTy TypeChecker::TypeCheckerImpl::SynMatchExpr(ASTContext& ctx, MatchExpr& me)
 {
     auto ty = me.selector ? SynMatchExprHasSelector(ctx, me) : SynMatchExprNoSelector(ctx, me);
-    if (ty.Mode().local == Mode::FULL &&
-        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, me)) {
-        ty = ty.With(ModalInfo{Mode::HALF});
-    }
-    me.SetTy(ty);
-    return ty;
+    me.SetTy(AdjustBranchResultMode(ctx, me, ty));
+    return me.GetTy();
 }
 
 bool TypeChecker::TypeCheckerImpl::ChkMatchExpr(ASTContext& ctx, ModalTy target, MatchExpr& me)
@@ -258,13 +251,8 @@ bool TypeChecker::TypeCheckerImpl::ChkMatchExprHasSelector(ASTContext& ctx, AST:
         }
     }
 
-    // A result case that may be an external @local! makes the whole match an @local? value.
     ModalTy ty = isMatchCorrect ? me.GetTy() : ModalTy{TypeManager::GetInvalidTy()};
-    if (isMatchCorrect && ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
-        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, me)) {
-        ty = ty.With(ModalInfo{Mode::HALF});
-    }
-    me.SetTy(ty);
+    me.SetTy(AdjustBranchResultMode(ctx, me, ty));
     return isMatchCorrect;
 }
 
@@ -287,13 +275,8 @@ bool TypeChecker::TypeCheckerImpl::ChkMatchExprNoSelector(ASTContext& ctx, AST::
             isWellTyped = false;
         }
     }
-    // A result case that may be an external @local! makes the whole match an @local? value.
     ModalTy ty = isWellTyped ? me.GetTy() : ModalTy{TypeManager::GetInvalidTy()};
-    if (isWellTyped && ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
-        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, me)) {
-        ty = ty.With(ModalInfo{Mode::HALF});
-    }
-    me.SetTy(ty);
+    me.SetTy(AdjustBranchResultMode(ctx, me, ty));
     return isWellTyped;
 }
 

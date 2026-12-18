@@ -4,10 +4,12 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-#include <iomanip>
+#include <sstream>
+#include <string>
 #include <vector>
 #include <windows.h>
-#include <sstream>
+
+#include "Utils/WindowsPath.h"
 
 namespace {
 
@@ -60,8 +62,11 @@ int main(int argc, const char** argv)
     // To keep the exact same behavior with symbolic link, we access the `cjc.exe` which located
     // in the same directory current program in.
     char buffer[MAX_PATH];
-    GetModuleFileName(NULL, buffer, MAX_PATH);
-    std::string exePath = std::string(buffer);
+    const DWORD length = GetModuleFileNameA(nullptr, buffer, MAX_PATH);
+    if (!Cangjie::Utils::IsCompleteWindowsPath(length, sizeof(buffer))) {
+        return 1;
+    }
+    std::string exePath(buffer, length);
     auto pos = exePath.find_last_of('\\');
     if (pos == std::string::npos) {
         return 1;

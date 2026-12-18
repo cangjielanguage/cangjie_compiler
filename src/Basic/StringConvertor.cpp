@@ -12,6 +12,7 @@
 
 #include "cangjie/Basic/StringConvertor.h"
 #include "cangjie/Lex/Lexer.h"
+#include "cangjie/Utils/Unicode.h"
 
 #ifdef _WIN32
 #include <limits>
@@ -22,6 +23,8 @@
 using namespace Cangjie;
 
 namespace {
+constexpr uint32_t REPLACEMENT_CHAR = 0xFFFD;
+
 #ifdef _WIN32
 std::optional<std::wstring> CodePageToUTF16(unsigned codepage, const std::string& original)
 {
@@ -153,18 +156,25 @@ bool IsUTF8(const std::string& data)
 std::string StringConvertor::GetUnicodeAndToUTF8(
     std::string::const_iterator& it, const std::string::const_iterator& strEnd)
 {
-    static std::unordered_map<char, uint32_t> hexadecimalMap = {{'0', 0}, {'1', 1}, {'2', 2}, {'3', 3}, {'4', 4},
+    static const std::unordered_map<char, uint32_t> hexadecimalMap = {{'0', 0}, {'1', 1}, {'2', 2}, {'3', 3}, {'4', 4},
         {'5', 5}, {'6', 6}, {'7', 7}, {'8', 8}, {'9', 9}, {'A', 10}, {'B', 11}, {'C', 12}, {'D', 13}, {'E', 14},
         {'F', 15}, {'a', 10}, {'b', 11}, {'c', 12}, {'d', 13}, {'e', 14}, {'f', 15}};
-    auto temp = it;
+    constexpr uint32_t base = 16;
+    const auto begin = it;
     uint32_t unicodePoint = 0;
-    uint32_t base = 16; // hexadecimal base
-    while (temp != strEnd && isxdigit(*temp)) {
-        CJC_ASSERT(hexadecimalMap.find(*temp) != hexadecimalMap.end());
-        unicodePoint = (unicodePoint * base) + hexadecimalMap[*temp];
-        ++temp;
+    while (it != strEnd) {
+        const auto digit = hexadecimalMap.find(*it);
+        if (digit == hexadecimalMap.end()) {
+            break;
+        }
+        if (it - begin < UNICODE_MAX_NUM) {
+            unicodePoint = unicodePoint * base + digit->second;
+        }
+        ++it;
     }
-    it = temp;
+    if (it == begin || it - begin > UNICODE_MAX_NUM) {
+        return {};
+    }
     return CodepointToUTF8(unicodePoint);
 }
 
@@ -184,7 +194,13 @@ std::string StringConvertor::Normalize(const std::string& str, bool isRawString)
             if ((it + 2) != str.cend() && *(it + 1) == 'u' && *(it + 2) == '{') {
                 // "\u{" need add 3
                 it += 3;
-                str1 += GetUnicodeAndToUTF8(it, str.cend());
+                auto value = GetUnicodeAndToUTF8(it, str.cend());
+                if (it == str.cend() || *it != '}') {
+                    str1 += CodepointToUTF8(REPLACEMENT_CHAR);
+                    --it; // Leave the first non-hex character for the next iteration.
+                } else {
+                    str1 += value.empty() ? CodepointToUTF8(REPLACEMENT_CHAR) : value;
+                }
             } else if (auto escapedChar = escapeList.find(*(it + 1)); escapedChar != escapeList.end()) {
                 ++it;
                 str1 += escapedChar->second;
@@ -209,53 +225,12 @@ std::string StringConvertor::Normalize(const std::string& str, bool isRawString)
 
 std::string StringConvertor::CodepointToUTF8(const uint32_t pointValue)
 {
-    std::string result;
-    // max size is 6
-    result.reserve(6);
-    if (pointValue <= UTF8_1_MAX) {
-        result += static_cast<char>(static_cast<uint8_t>(pointValue));
-    } else if (pointValue <= UTF8_2_MAX) {
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_6) & LOW_5_BIT_MASK) | BYTE_2_FLAG));
-        result += static_cast<char>(static_cast<uint8_t>((pointValue & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-    } else if (pointValue <= UTF8_3_MAX) {
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_12) & LOW_4_BIT_MASK) | BYTE_3_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_6) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result += static_cast<char>(static_cast<uint8_t>((pointValue & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-    } else if (pointValue <= UTF8_4_MAX) {
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_18) & LOW_3_BIT_MASK) | BYTE_4_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_12) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_6) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result += static_cast<char>(static_cast<uint8_t>((pointValue & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-    } else if (pointValue <= UTF8_5_MAX) {
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_24) & LOW_2_BIT_MASK) | BYTE_5_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_18) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_12) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_6) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result += static_cast<char>(static_cast<uint8_t>((pointValue & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-    } else if (pointValue <= UTF8_6_MAX) {
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_30) & LOW_1_BIT_MASK) | BYTE_6_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_24) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_18) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_12) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result +=
-            static_cast<char>(static_cast<uint8_t>(((pointValue >> LEFT_SHIFT_6) & LOW_6_BIT_MASK) | BYTE_X_FLAG));
-        result += static_cast<char>(static_cast<uint8_t>((pointValue & LOW_6_BIT_MASK) | BYTE_X_FLAG));
+    char buffer[Unicode::UNI_MAX_UTF8_BYTES_PER_CODE_POINT];
+    auto end = buffer;
+    if (!Unicode::IsLegalUnicode(pointValue) || !Unicode::ConvertCodepointToUTF8(pointValue, end)) {
+        return {};
     }
-    return result;
+    return std::string(buffer, end);
 }
 
 namespace {
@@ -300,53 +275,23 @@ std::string StringConvertor::EscapeToJsonString(const std::string& str)
 
 std::vector<uint32_t> StringConvertor::UTF8ToCodepoint(const std::string& str)
 {
-    std::vector<uint32_t> ret;
-    size_t idx = 0;
-    while (idx < str.size()) {
-        uint32_t ch = static_cast<uint32_t>(static_cast<uint8_t>(str[idx]));
-        if (ch >= BYTE_2_FLAG) {
-            uint32_t byte1 = ch;
-            uint32_t byte2 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + 1]));
-            if (ch >= BYTE_6_FLAG) {
-                uint32_t byte3 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_3_INDEX]));
-                uint32_t byte4 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_4_INDEX]));
-                uint32_t byte5 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_5_INDEX]));
-                uint32_t byte6 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_6_INDEX]));
-                ch =
-                    uint32_t(((byte1 & LOW_1_BIT_MASK) << LEFT_SHIFT_30) | ((byte2 & LOW_6_BIT_MASK) << LEFT_SHIFT_24) |
-                        ((byte3 & LOW_6_BIT_MASK) << LEFT_SHIFT_18) | ((byte4 & LOW_6_BIT_MASK) << LEFT_SHIFT_12) |
-                        ((byte5 & LOW_6_BIT_MASK) << LEFT_SHIFT_6) | (byte6 & LOW_6_BIT_MASK));
-                idx += BYTE_6_STEP;
-            } else if (ch >= BYTE_5_FLAG) {
-                uint32_t byte3 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_3_INDEX]));
-                uint32_t byte4 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_4_INDEX]));
-                uint32_t byte5 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_5_INDEX]));
-                ch = uint32_t(((byte1 & LOW_2_BIT_MASK) << LEFT_SHIFT_24) |
-                    ((byte2 & LOW_6_BIT_MASK) << LEFT_SHIFT_18) | ((byte3 & LOW_6_BIT_MASK) << LEFT_SHIFT_12) |
-                    ((byte4 & LOW_6_BIT_MASK) << LEFT_SHIFT_6) | (byte5 & LOW_6_BIT_MASK));
-                idx += BYTE_5_STEP;
-            } else if (ch >= BYTE_4_FLAG) {
-                uint32_t byte3 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_3_INDEX]));
-                uint32_t byte4 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_4_INDEX]));
-                ch =
-                    uint32_t(((byte1 & LOW_3_BIT_MASK) << LEFT_SHIFT_18) | ((byte2 & LOW_6_BIT_MASK) << LEFT_SHIFT_12) |
-                        ((byte3 & LOW_6_BIT_MASK) << LEFT_SHIFT_6) | (byte4 & LOW_6_BIT_MASK));
-                idx += BYTE_4_STEP;
-            } else if (ch >= BYTE_3_FLAG) {
-                uint32_t byte3 = static_cast<uint32_t>(static_cast<uint8_t>(str[idx + BYTE_3_INDEX]));
-                ch = uint32_t(((byte1 & LOW_4_BIT_MASK) << LEFT_SHIFT_12) | ((byte2 & LOW_6_BIT_MASK) << LEFT_SHIFT_6) |
-                    (byte3 & LOW_6_BIT_MASK));
-                idx += BYTE_3_STEP;
-            } else {
-                ch = uint32_t(((byte1 & LOW_5_BIT_MASK) << LEFT_SHIFT_6) | (byte2 & LOW_6_BIT_MASK));
-                idx += BYTE_2_STEP;
-            }
-        } else {
-            idx += BYTE_1_STEP;
-        }
-        ret.push_back(ch);
+    if (str.empty()) {
+        return {};
     }
-    return ret;
+    const auto end = reinterpret_cast<const Unicode::UTF8*>(str.data() + str.size());
+    auto source = reinterpret_cast<const Unicode::UTF8*>(str.data());
+    std::vector<uint32_t> result(str.size());
+    auto target = result.data();
+    const auto targetEnd = target + result.size();
+    while (source < end) {
+        if (Unicode::ConvertUTF8toUTF32(&source, end, &target, targetEnd) != Unicode::ConversionResult::OK) {
+            // Strict conversion stops at the invalid byte. Keep valid text on either side during error recovery.
+            *target++ = REPLACEMENT_CHAR;
+            ++source;
+        }
+    }
+    result.resize(static_cast<size_t>(target - result.data()));
+    return result;
 }
 
 #ifdef _WIN32

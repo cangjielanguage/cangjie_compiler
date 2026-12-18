@@ -16,26 +16,28 @@
 
 #include "cangjie/Utils/Utils.h"
 
-#include <fcntl.h>
-#include <functional>
+#include <cctype>
+#include <cstdlib>
 #if (defined(__linux__) && !defined(__ohos__) && !defined(__android__)) || defined(_WIN32)
 #include <malloc.h>
 #elif defined(__APPLE__)
 #include <malloc/malloc.h>
 #endif
 #include <map>
-#include <queue>
 
-#include "cangjie/AST/Node.h"
+#include "cangjie/Basic/Print.h"
 #include "cangjie/Basic/SourceManager.h"
-#include "cangjie/Parse/Parser.h"
 #include "cangjie/Utils/StdUtils.h"
 
-#ifdef __WIN32
-#include <libloaderapi.h> // should be at the end to avoid same macro define
+#ifdef _WIN32
+#include "WindowsPath.h"
+#include <windows.h>
+#else
+#include "cangjie/Utils/FileUtil.h"
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 namespace Cangjie::Utils {
-using namespace AST;
 
 namespace {
 const std::map<std::string, OverflowStrategy> NAMES_TO_OVERFLOW_STRATEGY = {
@@ -227,12 +229,12 @@ bool IsSameRootPackage(const std::string& lhs, const std::string& rhs)
 std::optional<std::string> GetApplicationPath()
 {
     char buffer[MAX_PATH];
-    DWORD ret = GetModuleFileNameA(NULL, buffer, MAX_PATH);
-    if (ret == 0) {
+    const DWORD ret = GetModuleFileNameA(nullptr, buffer, MAX_PATH);
+    if (!IsCompleteWindowsPath(ret, sizeof(buffer))) {
         Cangjie::Errorf("Get path of cjc.exe failed.\n");
         return std::nullopt;
     }
-    return {std::string(buffer)};
+    return std::string(buffer, ret);
 }
 #else
 std::optional<std::string> GetApplicationPath(

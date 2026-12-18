@@ -12,13 +12,14 @@
 
 #include <cstdio>
 
-#if !defined(_WIN32)
+#ifdef _WIN32
+#include <filesystem>
+#else
 #include <cstdlib>
 #endif
 
 using namespace Cangjie;
 
-#if !defined(_WIN32)
 struct ScopedDirRemover {
     std::string dir;
     ~ScopedDirRemover()
@@ -28,7 +29,6 @@ struct ScopedDirRemover {
         }
     }
 };
-#endif
 
 class TempFileManagerTest : public ::testing::Test {
 protected:
@@ -88,7 +88,33 @@ TEST_F(TempFileManagerTest, CreateRspFileReturnsEmptyWhenWriteFails)
     ::remove(tempDir.c_str()); // remove the placeholder file
 }
 
-#if !defined(_WIN32)
+#ifdef _WIN32
+TEST_F(TempFileManagerTest, DeleteTempFilesDoesNotFollowDirectoryLinks)
+{
+    GlobalOptions options;
+    auto& manager = TempFileManager::Instance();
+    ASSERT_TRUE(manager.Init(options, false));
+    const auto rsp = manager.CreateRspFile("input.o");
+    ASSERT_FALSE(rsp.empty());
+    const auto dir = FileUtil::GetDirPath(rsp);
+    const auto target = dir + "_outside";
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::create_directory(target, ec)) << ec.message();
+    ScopedDirRemover guard{target};
+    const auto marker = FileUtil::JoinPath(target, "keep.txt");
+    ASSERT_TRUE(FileUtil::WriteToFile(marker, "keep"));
+    const auto link = FileUtil::JoinPath(dir, "link");
+    std::filesystem::create_directory_symlink(std::filesystem::absolute(target), link, ec);
+    if (ec) {
+        manager.DeleteTempFiles();
+        GTEST_SKIP() << "Cannot create directory symlink: " << ec.message();
+    }
+
+    manager.DeleteTempFiles();
+    EXPECT_FALSE(FileUtil::FileExist(dir));
+    EXPECT_TRUE(FileUtil::FileExist(marker));
+}
+#else
 TEST_F(TempFileManagerTest, CreateRspFileWithSaveTempsKeepsFile)
 {
     // --save-temps: the response file is written into the user directory and

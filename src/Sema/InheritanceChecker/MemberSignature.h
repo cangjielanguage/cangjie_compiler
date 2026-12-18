@@ -44,6 +44,8 @@ struct MemberSignature {
      * True: if current member is implementing inherited interface decl.
      */
     bool isInheritedInterface = false;
+    // An inherited property with the same type and receiver mode but opposite mutability to decl.
+    Ptr<AST::PropDecl> conflictingProp = nullptr;
 };
 
 using MemberMap = std::multimap<std::string, MemberSignature>;

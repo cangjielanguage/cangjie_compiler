@@ -3426,14 +3426,17 @@ bool AllowsCallPostfixModal(const CallExpr& ce, Ptr<const Decl> decl)
     }
 }
 
-// only ctor call can have postfix modal
-void CheckCallPostfixModal(DiagnosticEngine& diag, const CallExpr& ce, Ptr<const Decl> decl)
+// Only constructor calls can have a postfix mode.
+bool CheckCallPostfixModal(DiagnosticEngine& diag, CallExpr& ce, Ptr<const Decl> decl)
 {
     if (!ce.modal.HasLocal() || AllowsCallPostfixModal(ce, decl)) {
-        return;
+        return true;
     }
     diag.DiagnoseRefactor(DiagKindRefactor::sema_mode_on_non_constructor_call,
         MakeRange(ce.modal.LocalBegin(), ce.modal.LocalEnd()));
+    ce.SetTy({TypeManager::GetInvalidTy()});
+    ce.callKind = CallKind::CALL_INVALID;
+    return false;
 }
 }
 
@@ -3450,7 +3453,9 @@ bool TypeChecker::TypeCheckerImpl::PostCheckCallExpr(
         ce.callKind = CallKind::CALL_INVALID;
         return false;
     }
-    CheckCallPostfixModal(diag, ce, &func);
+    if (!CheckCallPostfixModal(diag, ce, &func)) {
+        return false;
+    }
     if (!func.TestAttr(Attribute::CONSTRUCTOR) && !CheckStaticCallNonStatic(ctx, ce, func)) {
         // Reset status for re-enter callCheck.
         ce.SetTy({TypeManager::GetInvalidTy()});
@@ -3632,9 +3637,8 @@ bool TypeChecker::TypeCheckerImpl::ChkCallExpr(ASTContext& ctx, ModalTy target, 
     Ptr<Decl> decl{nullptr};
     std::vector<Ptr<FuncDecl>> candidates;
     if (!ChkCallBaseExpr(ctx, ce, decl, target, candidates)) {
-        CheckCallPostfixModal(diag, ce, decl);
         // If no call base exist, expr may be array or pointer builtin api call.
-        return ChkBuiltinCall(ctx, TypeManager::GetNonNullTy(target), ce);
+        return CheckCallPostfixModal(diag, ce, decl) && ChkBuiltinCall(ctx, TypeManager::GetNonNullTy(target), ce);
     }
     if (!ce.baseFunc->GetTy().IsCorrect()) {
         return false;
@@ -3660,8 +3664,7 @@ bool TypeChecker::TypeCheckerImpl::ChkCallExprCandidates(ASTContext& ctx, ModalT
     // Step 2: Check & set callKind.
     // Function pointer call, operator () function call and non-valid call base, return false.
     if (!CheckCallKind(ce, decl, ce.callKind)) {
-        CheckCallPostfixModal(diag, ce, decl);
-        return CheckNonNormalCall(ctx, target, ce);
+        return CheckCallPostfixModal(diag, ce, decl) && CheckNonNormalCall(ctx, target, ce);
     }
     if (ce.callKind == CallKind::CALL_INVALID) {
         return false;

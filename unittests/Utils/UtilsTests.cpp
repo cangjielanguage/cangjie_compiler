@@ -2,8 +2,9 @@
 // This source file is part of the Cangjie project, licensed under Apache-2.0
 // with Runtime Library Exception.
 //
-// See https://cangjie-lang.cn/pages/LICENSE for license information.#include <cstdio>
+// See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include <cstdio>
 #include <fstream>
 #include <atomic>
 #include <chrono>
@@ -25,7 +26,6 @@
 #include "cangjie/Utils/FileUtil.h"
 #include "cangjie/Utils/FloatFormat.h"
 #include "cangjie/Utils/Fnv1a.h"
-#include "cangjie/Utils/ProfileRecorder.h"
 #include "cangjie/Utils/SipHash.h"
 #include "cangjie/Utils/Utils.h"
 
@@ -834,6 +834,9 @@ TEST(UtilsTest, IsAbsolutePathAboveLengthLimit)
 #ifdef _WIN32
     // 27 characters in the path
     EXPECT_FALSE(IsAbsolutePathAboveLengthLimit("C:/Windows/System32/cmd.exe"));
+    // Resolving the relative path adds the current drive and directory.
+    const std::string relative = std::string(MAX_PATH / 2, 'a') + "/" + std::string(MAX_PATH / 2 - 1, 'b');
+    EXPECT_TRUE(IsAbsolutePathAboveLengthLimit(relative));
     // 265 characters in the path
     EXPECT_TRUE(IsAbsolutePathAboveLengthLimit(
         "./"
