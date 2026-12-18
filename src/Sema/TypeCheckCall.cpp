@@ -3643,6 +3643,7 @@ bool TypeChecker::TypeCheckerImpl::ChkCallExpr(ASTContext& ctx, ModalTy target, 
         return SynArgsOfNothingBaseExpr(ctx, ce);
     }
     if (IsDynamicExternCall(ce)) {
+        CheckCallPostfixModal(diag, ce, decl);
         return ChkExternCall(ctx, target, ce);
     }
     // Check ToTokens interface implementation.
