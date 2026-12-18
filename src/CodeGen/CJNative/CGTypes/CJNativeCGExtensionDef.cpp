@@ -17,6 +17,7 @@
 #include "cangjie/CHIR/IR/Type/CustomTypeDef.h"
 #include "cangjie/CHIR/IR/Value/Value.h"
 #include <cstdint>
+#include <set>
 
 using namespace Cangjie;
 using namespace CodeGen;
@@ -43,6 +44,66 @@ inline void HandleShortcutBranch(IRBuilder2& irBuilder, llvm::Value* condition, 
     irBuilder.SetInsertPoint(falseBB);
     irBuilder.CreateRet(irBuilder.getInt1(false));
     irBuilder.SetInsertPoint(trueBB);
+}
+
+/**
+ * Runtime TypeInfo of a function type stores [return type, parameter types...], while CHIR stores
+ * [parameter types..., return type]. The last CHIR argument therefore maps to runtime slot 0.
+ */
+size_t GetRuntimeFuncTypeArgIndex(size_t chirArgIdx, size_t chirArgNum)
+{
+    CJC_ASSERT(chirArgIdx < chirArgNum);
+    return chirArgIdx + 1U == chirArgNum ? 0U : chirArgIdx + 1U;
+}
+
+/**
+ * The source-generic comparison only proves that the runtime type uses the same type template,
+ * it does not prove that the number of type arguments is the same: tuples of different arities
+ * share Tuple.tt, and function types of different arities share Closure.tt/CFunc.tt. Validate
+ * TYPEINFO_TYPE_ARGS_NUM before indexing the type-args array, otherwise a mismatched arity reads
+ * past the type-args array or wrongly satisfies the extension where-condition.
+ */
+void CheckTypeArgNum(IRBuilder2& irBuilder, llvm::Value* typeInfo, llvm::Value* typeArgs,
+    const CHIR::Type& chirType, const std::string& prefix)
+{
+    auto derefType = DeRef(chirType);
+    CJC_ASSERT(derefType->IsFunc() || derefType->IsAutoEnvGenericBase() || derefType->IsTuple());
+    // A closure class TypeInfo exposes its type arguments through the function TypeInfo.
+    auto typeArgOwner = derefType->IsAutoEnvGenericBase()
+        ? irBuilder.GetTypeInfoFromTiArray(typeArgs, 0U, prefix + "_fnTi")
+        : typeInfo;
+    auto typeInfoType = CGType::GetOrCreateTypeInfoType(irBuilder.GetLLVMContext());
+    auto argNumPtr = irBuilder.CreateStructGEP(typeInfoType, typeArgOwner, static_cast<size_t>(TYPEINFO_TYPE_ARGS_NUM));
+    auto runtimeArgNum = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8Ty(), argNumPtr, prefix + "_argNum");
+    auto expectedArgNum = irBuilder.getInt8(static_cast<uint64_t>(derefType->GetTypeArgs().size()));
+    HandleShortcutBranch(irBuilder, irBuilder.CreateICmpEQ(runtimeArgNum, expectedArgNum), prefix + "_arity");
+}
+
+/**
+ * Load the runtime TypeInfo of the `chirArgIdx`-th CHIR type argument of `parentType`.
+ * `typeArgs` is the runtime TYPEINFO_TYPE_ARGS array of `parentType`.
+ *
+ * A closure class TypeInfo only records the function TypeInfo at typeArgs[0]
+ * (see CGCustomType::GenTypeArgsOfTypeInfo), so the CHIR arguments of a closure type
+ * are stored one level deeper, in the type args of that function TypeInfo.
+ */
+llvm::Value* LoadRuntimeTypeArgInfo(IRBuilder2& irBuilder, const CHIR::Type& parentType, llvm::Value* typeArgs,
+    size_t chirArgIdx, const std::string& prefix)
+{
+    auto derefType = DeRef(parentType);
+    auto argNum = derefType->GetTypeArgs().size();
+    CJC_ASSERT(chirArgIdx < argNum);
+    if (derefType->IsAutoEnvGenericBase()) {
+        auto funcTi = irBuilder.GetTypeInfoFromTiArray(typeArgs, 0U, prefix + "_fnTi");
+        auto funcTypeArgs = irBuilder.GetTypeArgsFromTypeInfo(funcTi);
+        return irBuilder.GetTypeInfoFromTiArray(
+            funcTypeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum), prefix + "_ti");
+    }
+    if (derefType->IsFunc()) {
+        return irBuilder.GetTypeInfoFromTiArray(
+            typeArgs, GetRuntimeFuncTypeArgIndex(chirArgIdx, argNum), prefix + "_ti");
+    }
+    return irBuilder.GetTypeInfoFromTiArray(typeArgs, chirArgIdx, prefix + "_ti");
 }
 } // namespace
 
@@ -101,22 +162,24 @@ llvm::Value* CGExtensionDef::CreateTypeComparison(
         auto typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, typeInfo, static_cast<size_t>(TYPEINFO_TYPE_ARGS));
         llvm::Value* typeInfos = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8PtrTy(), typeInfosPtr);
         typeInfos = irBuilder.CreateBitCast(typeInfos, typeInfoType->getPointerTo()->getPointerTo());
-        return CreateCompareArgs(irBuilder, typeInfos, derefType->GetTypeArgs(), prefix);
+        if (derefType->IsFunc() || derefType->IsAutoEnvGenericBase() || derefType->IsTuple()) {
+            CheckTypeArgNum(irBuilder, typeInfo, typeInfos, *derefType, prefix);
+        }
+        return CreateCompareArgs(irBuilder, typeInfos, *derefType, prefix);
     }
 }
 
-llvm::Value* CGExtensionDef::CreateCompareArgs(
-    IRBuilder2& irBuilder, llvm::Value* typeInfos, const std::vector<CHIR::Type*>& typeArgs, const std::string& prefix)
+llvm::Value* CGExtensionDef::CreateCompareArgs(IRBuilder2& irBuilder,
+    llvm::Value* typeInfos, const CHIR::Type& typeWithArgs, const std::string& prefix)
 {
-    auto typeInfoPtrType = CGType::GetOrCreateTypeInfoPtrType(cgMod.GetLLVMContext());
+    auto typeArgs = typeWithArgs.GetTypeArgs();
     auto argSize = typeArgs.size();
     llvm::Value* retVal = nullptr;
     for (size_t i = 0; i < argSize; ++i) {
-        llvm::Value* tiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeInfos, i);
-        auto ti = irBuilder.LLVMIRBuilder2::CreateLoad(typeInfoPtrType, tiPtr, std::to_string(i) + "ti");
         auto chirType = typeArgs[i];
-        innerTypeMap.emplace(chirType, InnerTiInfo{ti, true});
         auto idxStr = prefix + "_" + std::to_string(i);
+        auto ti = LoadRuntimeTypeArgInfo(irBuilder, typeWithArgs, typeInfos, i, idxStr);
+        innerTypeMap.emplace(chirType, InnerTiInfo{ti, true});
         if (i == 0) {
             retVal = CreateTypeComparison(irBuilder, ti, *chirType, idxStr);
         } else {
@@ -168,22 +231,18 @@ llvm::Value* CGExtensionDef::GetTypeInfoWithPath(IRBuilder2& irBuilder, const CH
     llvm::Value* entryTypeArgs, std::queue<size_t>&& remainPath,
     std::unordered_map<const CHIR::Type*, InnerTiInfo>& innerTypeMap)
 {
-    auto typeInfoType = CGType::GetOrCreateTypeInfoType(irBuilder.GetLLVMContext());
-    auto typeInfoPtrType = typeInfoType->getPointerTo();
     auto curType = &type;
     auto typeArgs = entryTypeArgs;
     while (!remainPath.empty()) {
         auto idx = remainPath.front();
         remainPath.pop();
-        auto curTiPtr = irBuilder.CreateConstGEP1_32(typeInfoPtrType, typeArgs, idx);
-        auto curTi = irBuilder.LLVMIRBuilder2::CreateLoad(typeInfoPtrType, curTiPtr);
+        auto nextType = DeRef(*curType)->GetTypeArgs()[idx];
+        auto curTi = LoadRuntimeTypeArgInfo(irBuilder, *curType, typeArgs, idx, "path");
         // Also update 'innerTypeMap'.
-        curType = DeRef(*curType)->GetTypeArgs()[idx];
-        (void)innerTypeMap.emplace(curType, InnerTiInfo{curTi, true});
+        (void)innerTypeMap.emplace(nextType, InnerTiInfo{curTi, true});
+        curType = nextType;
         if (!remainPath.empty()) {
-            auto typeInfosPtr = irBuilder.CreateStructGEP(typeInfoType, curTi, static_cast<size_t>(TYPEINFO_TYPE_ARGS));
-            typeArgs = irBuilder.LLVMIRBuilder2::CreateLoad(irBuilder.getInt8PtrTy(), typeInfosPtr);
-            typeArgs = irBuilder.CreateBitCast(typeArgs, typeInfoPtrType->getPointerTo());
+            typeArgs = irBuilder.GetTypeArgsFromTypeInfo(curTi);
         }
     }
     return innerTypeMap.at(curType).value;
@@ -201,7 +260,7 @@ llvm::Value* CGExtensionDef::GetTypeInfoOfGeneric(IRBuilder2& irBuilder, CHIR::G
     while (!remainPath.empty()) {
         auto idx = remainPath.front();
         remainPath.pop();
-        auto argType = currentType->GetTypeArgs()[idx];
+        auto argType = DeRef(*currentType)->GetTypeArgs()[idx];
         candidates.push(std::make_pair(argType, remainPath));
         currentType = DeRef(*argType);
     }
@@ -250,11 +309,10 @@ llvm::Constant* CGExtensionDef::GenerateWhereConditionFn()
     llvm::FunctionType* whereCondFnType = llvm::FunctionType::get(llvm::Type::getInt1Ty(llvmCtx), argTypes, false);
 
     auto needGenerateFnForGenericType = [this]() {
-        // 1. If any of the genericType has upperbound, the 'whereCondFn' function must be generated.
-        // 2. If all genericTypes do not have upperbound and the current 'chirDef' is not 'ExtendDef',
-        // OR, if the extended type's type arguments are in same order of 'ExtendDef's GetGenericTypeParams,
-        //    we do not need to generate the 'whereCondFn' function.
-        // Otherwise, we always need to generate the 'whereCondFn' function.
+        // Upper bounds require runtime checks. Without upper bounds, distinct generic parameters
+        // impose no constraint on the target type arguments, regardless of their declaration order.
+        // A type extension with repeated parameters or any type argument that is not a bare generic parameter
+        // still needs a predicate.
         std::vector<CHIR::Type*> genericTypes;
         for (auto gt : chirDef.GetGenericTypeParams()) {
             if (!gt->GetUpperBounds().empty()) {
@@ -262,14 +320,17 @@ llvm::Constant* CGExtensionDef::GenerateWhereConditionFn()
             }
             genericTypes.emplace_back(gt);
         }
-        bool isAllTypeArgsGeneric = true;
+        // A repeated generic type argument (e.g. D<W, W>) constrains the runtime type arguments to be equal,
+        // so the where-condition must be generated even though every type argument is generic.
+        bool isAllTypeArgsGenericDistinct = true;
+        std::set<const CHIR::Type*> seenGenericArgs;
         for (auto typeArg : targetType->GetTypeArgs()) {
-            if (!typeArg->IsGeneric()) {
-                isAllTypeArgsGeneric = false;
+            if (!typeArg->IsGeneric() || !seenGenericArgs.insert(typeArg).second) {
+                isAllTypeArgsGenericDistinct = false;
                 break;
             }
         }
-        return !isAllTypeArgsGeneric && chirDef.GetCustomKind() == CHIR::CustomDefKind::TYPE_EXTEND &&
+        return !isAllTypeArgsGenericDistinct && chirDef.GetCustomKind() == CHIR::CustomDefKind::TYPE_EXTEND &&
             genericTypes != targetType->GetTypeArgs();
     };
     auto i8PtrTy = llvm::Type::getInt8PtrTy(llvmCtx);
@@ -288,7 +349,8 @@ llvm::Constant* CGExtensionDef::GenerateWhereConditionFn()
     IRBuilder2 irBuilder(cgMod, entryBB);
     auto typeInfos = fn->getArg(1); // Parameter with index 1 is an array of typeinfo.
     innerTypeMap.emplace(targetType, InnerTiInfo{typeInfos, false});
-    llvm::Value* retVal = CreateCompareArgs(irBuilder, typeInfos, targetType->GetTypeArgs());
+    auto derefTargetType = DeRef(*targetType);
+    llvm::Value* retVal = CreateCompareArgs(irBuilder, typeInfos, *derefTargetType);
     for (auto& [argTypeInfo, upperBound] : pendingUpperBoundChecks) {
         HandleShortcutBranch(irBuilder, retVal, "upper_bound");
         auto upperBoundTypeInfo = irBuilder.CreateTypeInfo(*upperBound, genericParamsMap, false);
