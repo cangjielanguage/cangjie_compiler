@@ -841,6 +841,7 @@ private:
     // Helper function for AssignExpr translation
     // ===--------------------------------------------------------------------===//
     Value* TranslateVArrayAssign(const AST::AssignExpr& assign);
+    void TranslateVArrayCompoundAssign(const AST::AssignExpr& assign, Value& lhsBase, Type& lhsType);
     Value* TranslateLeftValueInfo(const LeftValueInfo& lhs, const DebugLocation& loc);
     Value* TranslateCompoundAssign(const AST::AssignExpr& assign);
     Value* TranslateTrivialAssign(const AST::AssignExpr& assign);

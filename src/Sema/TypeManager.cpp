@@ -455,6 +455,10 @@ DataTy TypeManager::TyInstantiator::Instantiate(Ty& ty)
         }
         case TypeKind::TYPE_ARRAY:
             return GetInstantiatedArrayTy(StaticCast<ArrayTy>(ty));
+        case TypeKind::TYPE_VARRAY: {
+            auto& arrayTy = StaticCast<VArrayTy>(ty);
+            return tyMgr.GetVArrayTy(*Instantiate(arrayTy.TyArg(0)), arrayTy.size);
+        }
         case TypeKind::TYPE_POINTER:
             return GetInstantiatedPointerTy(StaticCast<PointerTy>(ty));
         case TypeKind::TYPE_STRUCT:

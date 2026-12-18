@@ -85,12 +85,14 @@ OwnedPtr<AST::Type> ParserImpl::ParseVarrayType()
     ret->typeArgument->commaPos = lastToken.Begin();
     // <T, $N>
     //     ^ Parse the constant type prefix.
-    skipNL = false;
-    if (!Skip(TokenKind::DOLLAR)) {
+    skipNL = true;
+    if (!Seeing(TokenKind::DOLLAR)) {
         DiagVArrayTypeArgMismatch(MakeRange(lookahead.Begin(), lookahead.End()),
             "a '$' follows an integer literal as the second generic argument");
         return MakeOwned<InvalidType>(lookahead.Begin());
     }
+    skipNL = Seeing({TokenKind::DOLLAR, TokenKind::INTEGER_LITERAL});
+    Next();
     OwnedPtr<ConstantType> constType = MakeOwned<ConstantType>();
     constType->dollarPos = lastToken.Begin();
     constType->begin = lastToken.Begin();
