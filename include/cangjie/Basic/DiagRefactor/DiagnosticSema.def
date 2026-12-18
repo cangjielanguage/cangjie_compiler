@@ -607,4 +607,8 @@ ERROR(sema_arkts_decl_cannot_be_extended,
     "'@ArkTS' declaration '%s' cannot be extended")
 ERROR(sema_arkts_foreign_runtime_unavailable,
     "'@ArkTS' foreign %s '%s' requires a standard library built with ArkTS interop support")
+// Placed immediately before sema_diag_end. LSP publishes the ordinal as the
+// diagnostic code, so inserting this kind any earlier would shift later codes.
+ERROR(driver_same_file_name_in_different_directories,
+    "source files '%s' and '%s' have the same file name in different directories")
 ERROR(sema_diag_end, "")

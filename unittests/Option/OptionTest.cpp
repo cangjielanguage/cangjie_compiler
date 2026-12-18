@@ -10,6 +10,9 @@
 #include "cangjie/Utils/FileUtil.h"
 
 #include <memory>
+#if !defined(_WIN32)
+#include <cstdlib>
+#endif
 
 using namespace Cangjie;
 
@@ -241,6 +244,83 @@ TEST(ToFullTripleStringTest, OSNameTest)
         EXPECT_EQ(actualName, pairs[i].second);
     }
 }
+
+#if !defined(_WIN32)
+namespace {
+struct ScopedTempDir {
+    std::string path;
+    ~ScopedTempDir()
+    {
+        if (!path.empty()) {
+            FileUtil::RemoveDirectoryRecursively(path);
+        }
+    }
+};
+
+std::string MakeTempRoot()
+{
+    char dirTemplate[] = "/tmp/cjc_same_base_XXXXXX";
+    char* created = mkdtemp(dirTemplate);
+    return created == nullptr ? std::string() : std::string(created);
+}
+
+bool ParseSources(OptionTable& table, GlobalOptions& options, const std::vector<std::string>& files)
+{
+    std::vector<std::string> argStrs = {"cjc", "--no-prelude", "--output-type", "staticlib"};
+    argStrs.insert(argStrs.end(), files.begin(), files.end());
+    ArgList argList;
+    if (!table.ParseArgs(argStrs, argList)) {
+        return false;
+    }
+    return options.ParseFromArgs(argList);
+}
+} // namespace
+
+TEST_F(OptionTest, RejectSameFileNameInDifferentDirectories)
+{
+    ScopedTempDir root{MakeTempRoot()};
+    ASSERT_FALSE(root.path.empty());
+    auto left = FileUtil::JoinPath(root.path, "left");
+    auto right = FileUtil::JoinPath(root.path, "right");
+    ASSERT_EQ(FileUtil::CreateDirs(left), 0);
+    ASSERT_EQ(FileUtil::CreateDirs(right), 0);
+    auto leftFile = FileUtil::JoinPath(left, "a.cj");
+    auto rightFile = FileUtil::JoinPath(right, "a.cj");
+    ASSERT_TRUE(FileUtil::WriteToFile(leftFile, "package test\n"));
+    ASSERT_TRUE(FileUtil::WriteToFile(rightFile, "package test\n"));
+
+    EXPECT_FALSE(ParseSources(*optTbl, *gblOpts, {leftFile, rightFile}));
+}
+
+TEST_F(OptionTest, AllowDifferentFileNamesInDifferentDirectories)
+{
+    ScopedTempDir root{MakeTempRoot()};
+    ASSERT_FALSE(root.path.empty());
+    auto left = FileUtil::JoinPath(root.path, "left");
+    auto right = FileUtil::JoinPath(root.path, "right");
+    ASSERT_EQ(FileUtil::CreateDirs(left), 0);
+    ASSERT_EQ(FileUtil::CreateDirs(right), 0);
+    auto leftFile = FileUtil::JoinPath(left, "a.cj");
+    auto rightFile = FileUtil::JoinPath(right, "b.cj");
+    ASSERT_TRUE(FileUtil::WriteToFile(leftFile, "package test\n"));
+    ASSERT_TRUE(FileUtil::WriteToFile(rightFile, "package test\n"));
+
+    EXPECT_TRUE(ParseSources(*optTbl, *gblOpts, {leftFile, rightFile}));
+}
+
+TEST_F(OptionTest, AllowSameFileNameWhenTheDirectoryIsTheSame)
+{
+    ScopedTempDir root{MakeTempRoot()};
+    ASSERT_FALSE(root.path.empty());
+    auto dir = FileUtil::JoinPath(root.path, "left");
+    ASSERT_EQ(FileUtil::CreateDirs(dir), 0);
+    auto file = FileUtil::JoinPath(dir, "a.cj");
+    ASSERT_TRUE(FileUtil::WriteToFile(file, "package test\n"));
+    auto dotted = FileUtil::JoinPath(FileUtil::JoinPath(dir, "."), "a.cj");
+
+    EXPECT_TRUE(ParseSources(*optTbl, *gblOpts, {file, dotted}));
+}
+#endif
 
 TEST(ToFullTripleStringTest, EnvironmentNameTest)
 {
