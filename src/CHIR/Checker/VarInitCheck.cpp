@@ -14,15 +14,12 @@
 using namespace Cangjie::CHIR;
 
 namespace {
-bool HasFuncCallWithNothingRetVal(const Block& block)
+bool HasNothingTypeExpr(const Block& block)
 {
     for (auto expr : block.GetNonTerminatorExpressions()) {
-        // Only Apply/Invoke/InvokeStatic (+ Try*) — not Intrinsic, even though IntrinsicBase : FuncCall.
-        if (!Cangjie::Is<ApplyBase>(expr) && !Cangjie::Is<DynamicDispatch>(expr)) {
-            continue;
-        }
-        auto type = expr->GetResultType()->StripAllRefs();
-        if (type->IsNothing()) {
+        // Keep this consistent with NothingTypeExprElimination: references and null placeholders
+        // do not terminate execution, but evaluating a Nothing value does.
+        if (expr->GetResult() && expr->GetResultType()->IsNothing() && !expr->IsConstantNull()) {
             return true;
         }
     }
@@ -203,15 +200,18 @@ void VarInitCheck::UseBeforeInitCheck(
         //      CHIR:
         //          func @CA_init() { ...; %0: Nothing = Apply(@foo); Exit() }  this Exit doesn't need to be checked
         //
-        //    In a CHIR function, only function calls with a return type of Nothing can produce a value of Nothing
-        //    type (does not include Constant(Null)). And the callee must exit the function by throwing an exception.
-        //    Thus, we don't need to check Exit due to Nothing expressions.
+        //    Generic instantiation can also produce Nothing-valued expressions such as Field or Load.
+        //    NothingTypeExprElimination inserts Exit after these expressions because execution cannot continue.
+        //    These synthetic Exits do not require initialized members. Constant(Null) placeholders are excluded.
+        //    For Nothing-returning Try* calls, the synthetic success block contains no Nothing value;
+        //    its Exit is explicitly marked SKIP_VIC instead.
         if (terminator->GetExprKind() == ExprKind::EXIT) {
             auto parent = terminator->GetParentBlock();
             bool isForInGeneratedExit = terminator->Get<SkipCheck>() == SkipKind::SKIP_FORIN_EXIT;
+            bool isNothingTryGeneratedExit = terminator->Get<SkipCheck>() == SkipKind::SKIP_VIC;
             bool isExitForLocalFunc = parent->GetParentBlockGroup() != func->GetBody();
-            // if a func call's return type is Nothing, it means this func call is related with Exception
-            if (isForInGeneratedExit || isExitForLocalFunc || HasFuncCallWithNothingRetVal(*parent)) {
+            if (isForInGeneratedExit || isNothingTryGeneratedExit || isExitForLocalFunc ||
+                HasNothingTypeExpr(*parent)) {
                 return;
             }
             if (auto uninitedMembers = state.GetMaybeUninitedLocalMembers(); !uninitedMembers.empty()) {

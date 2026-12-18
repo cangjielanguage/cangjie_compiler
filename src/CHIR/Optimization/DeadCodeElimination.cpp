@@ -637,7 +637,11 @@ template <typename TApply> void HandleNothingTerminator(CHIRBuilder& builder, TA
     // path through the block that holds the TryApply.
     CJC_NULLPTR_CHECK(expr->GetParentBlock());
     AppendEndRegionIfNeeded(builder, newSuccessBlock, funcBody, *expr->GetParentBlock());
-    newSuccessBlock->AppendExpression(builder.CreateTerminator<Exit>(newSuccessBlock));
+    auto exit = builder.CreateTerminator<Exit>(newSuccessBlock);
+    // A Nothing-returning Try* call cannot take its success edge. This block has no
+    // Nothing-valued expression for VarInitCheck to recognize, so mark its synthetic Exit.
+    exit->Set<SkipCheck>(SkipKind::SKIP_VIC);
+    newSuccessBlock->AppendExpression(exit);
 
     auto oldSuccessBlock = expr->GetSuccessBlock();
     expr->ReplaceOperand(oldSuccessBlock, newSuccessBlock);
