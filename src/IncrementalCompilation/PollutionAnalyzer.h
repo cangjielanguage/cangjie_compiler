@@ -10,12 +10,6 @@
 #include "cangjie/IncrementalCompilation/IncrementalScopeAnalysis.h"
 
 #include "cangjie/AST/Node.h"
-#include "cangjie/AST/Utils.h"
-#include "cangjie/AST/Walker.h"
-#include "cangjie/IncrementalCompilation/ASTCacheCalculator.h"
-#include "CompilationCacheSerialization.h"
-#include "cangjie/IncrementalCompilation/Utils.h"
-#include "cangjie/Parse/ASTHasher.h"
 
 #include "ASTDiff.h"
 
@@ -25,8 +19,13 @@ struct TypeMap {
     using TypeRel = std::unordered_map<Ptr<const AST::Decl>, std::set<Ptr<const AST::Decl>>>;
     // A map that record interface extends. key is interface, value is types that extends it
     std::unordered_map<RawMangledName, std::set<RawMangledName>> interfaceExtendTypes;
+    std::unordered_map<RawMangledName, std::set<RawMangledName>> extendInterfaces;
     // likewise, an instance of this map (a, {b...}) means decl a has direct child types {b...}
     TypeRel children;
+    // Imported instance fields whose storage contains the key's struct or enum value.
+    TypeRel valueTypeMembers;
+    // Overload candidates sharing a name with a newly added re-export binding.
+    std::set<RawMangledName> changedReExportCandidates;
 
     void AddParent(const AST::Decl& parent, const AST::Decl& child)
     {
@@ -68,11 +67,31 @@ struct TypeMap {
 
     void CollectImportedDeclExtraRelation(const AST::Decl& decl);
 
+    void CollectCachedExtensionRelations(const ASTCache& cache)
+    {
+        for (const auto& [name, decl] : cache) {
+            if (decl.astKind != static_cast<uint8_t>(AST::ASTKind::EXTEND_DECL) || decl.extends.empty()) {
+                continue;
+            }
+            const auto& target = decl.extends.front();
+            AddExtend(target, name);
+            auto& parents = extendInterfaces[name];
+            for (auto parent = std::next(decl.extends.begin()); parent != decl.extends.end(); ++parent) {
+                parents.insert(*parent);
+                interfaceExtendTypes[*parent].insert(target);
+            }
+        }
+    }
+
     // Merge another TypeMap into this. This function is now only used to merge a cached TypeMap instance and a
     // TypeMap generated from reading AST's of imported packages.
     void Merge(TypeMap&& other)
     {
         extend2Decl.merge(other.extend2Decl);
+        changedReExportCandidates.merge(other.changedReExportCandidates);
+        for (auto& [type, members] : other.valueTypeMembers) {
+            valueTypeMembers[type].merge(members);
+        }
         for (std::move_iterator childrenIt{other.children.begin()};
             childrenIt != std::move_iterator{other.children.end()}; ++childrenIt) {
             if (auto it = children.find(childrenIt->first); it != children.cend()) {
@@ -90,7 +109,12 @@ struct TypeMap {
                 extends[extendsIt->first] = std::move(extendsIt->second);
             }
         }
-        CJC_ASSERT(other.interfaceExtendTypes.empty());
+        for (auto& [interface, types] : other.interfaceExtendTypes) {
+            interfaceExtendTypes[interface].merge(types);
+        }
+        for (auto& [extend, parents] : other.extendInterfaces) {
+            extendInterfaces[extend].merge(parents);
+        }
     }
 
 private:
@@ -267,6 +291,7 @@ private:
     // Specially, for direct extends, since we merge them into one when calculating the raw mangle name and
     // hash, so we have to manually pollute all other same direct extends
     void AdditionPollutionForBodyChangedExtendDecl(const AST::ExtendDecl& decl);
+    void PolluteExtendedInterfaces(const RawMangledName& extend, const RawMangledName& target);
     void AdditionPollutionAPIOfDirectExtendDecls(const RawMangledName& mangle);
     void PollutionForConstDecl(const AST::Decl& decl);
     void PollutionForOrderChangeDecl(const AST::Decl& decl);
@@ -305,6 +330,8 @@ private:
     void PollutionForChangedTypeDecl(const AST::InheritableDecl& decl, const TypeChange& c);
 
     void PollutionForSealedHierarchyChange(const AST::Decl& decl);
+
+    void PollutionForPotentialSealedSubtype(const AST::InheritableDecl& decl);
 
     void PolluteBoxUsesFromDecl(const AST::Decl& decl);
 

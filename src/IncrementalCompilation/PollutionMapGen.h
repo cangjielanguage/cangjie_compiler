@@ -168,12 +168,11 @@ private:
                 if (auto pd = importMgr.GetPackageDecl(mayBeName)) {
                     resp.packageAliasMap[mayBeName].emplace(name.Val());
                 } else {
-                    resp.declAliasMap[std::make_pair(prefix, im.identifier)].emplace(im.aliasName.Val());
+                    resp.declAliasMap[std::make_pair(prefix, im.identifier)].emplace(name.Val());
                 }
             }
         }
     }
 };
 }
-
 #endif

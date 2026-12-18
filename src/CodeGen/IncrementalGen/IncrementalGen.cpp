@@ -153,6 +153,20 @@ llvm::Module* IncrementalGen::LinkModules(llvm::Module* incremental, const Cache
 
     // Step 0: Update changed decls from incremental module.
     UpdateCachedDeclsFromInjectedModule(cachedMangles);
+    // Each submodule emits the complete current extension tables, including unchanged types.
+    // Retain old globals for existing references, but remove their stale runtime registrations.
+    for (auto& gv : injectedModule->globals()) {
+        if (IsGVForExtensionDefs(gv)) {
+            auto attrs = gv.getAttributes().removeAttribute(injectedModule->getContext(), "InnerTypeExtensions");
+            gv.setAttributes(attrs.removeAttribute(injectedModule->getContext(), "OuterTypeExtensions"));
+        }
+        if (gv.hasMetadata("inheritedType") && !incrementalModule->getNamedGlobal(gv.getName())) {
+            // Optimizers also look up extension descriptors by name, independently of the registration arrays.
+            gv.setAttributes(gv.getAttributes().removeAttribute(injectedModule->getContext(), GC_MTABLE_ATTR));
+            gv.setMetadata("inheritedType", nullptr);
+            gv.setName(gv.getName() + "$useless$");
+        }
+    }
     CopyDeclarationsToInjectedModule();
     // Step 1: Fill valueMap.
     // valueMap.first: value in incremental module; valueMap.second: value in injected module.
@@ -549,10 +563,9 @@ void IncrementalGen::UpdateCodeGenAddedMetadata()
 
 void IncrementalGen::UpdateIncrLLVMUsedNames()
 {
-    std::vector<std::string> specialGVs = {"ExternalExtensionDefs", "NonExternalExtensionDefs"};
-    for (auto name : specialGVs) {
-        if (injectedModule->getNamedGlobal(name) != nullptr) {
-            llvmUsedGVNames.emplace_back(name);
+    for (const auto& gv : injectedModule->globals()) {
+        if (IsGVForExtensionDefs(gv)) {
+            llvmUsedGVNames.emplace_back(gv.getName().str());
         }
     }
 }

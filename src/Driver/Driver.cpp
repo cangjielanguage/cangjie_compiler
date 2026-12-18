@@ -220,7 +220,7 @@ bool Driver::ExecuteCompilation() const
     diag.SetErrorCountLimit(compilerInvocation.globalOptions.errorCountLimit);
     diag.RegisterHandler(driverOptions->diagFormat);
     DefaultCompilerInstance* instance = nullptr;
-    if (NeedCreateIncrementalCompilerInstance(compilerInvocation.globalOptions)) {
+    if (NeedCreateIncrementalCompilerInstance(*driverOptions)) {
         instance = new IncrementalCompilerInstance(compilerInvocation, diag);
     } else {
         instance = new DefaultCompilerInstance(compilerInvocation, diag);

@@ -8,7 +8,7 @@
 #define CANGJIE_COMPILATION_CACHE_H
 
 #include <cstdint>
-#include <list>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -65,7 +65,9 @@ struct MemberDeclCache : DeclCacheBase {
 };
 
 struct TopLevelDeclCache : DeclCacheBase {
+    // Extends store the extended type first, followed by their implemented interfaces.
     std::vector<RawMangledName> extends;
+    std::set<std::string> reExportNames;
 
     uint64_t instVarHash{0};
     uint64_t virtHash{0}; // order of virtual member decls
