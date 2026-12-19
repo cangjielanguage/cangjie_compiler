@@ -276,7 +276,14 @@ void FixCastProblemAfterInst(std::vector<Block*>& blocks, CHIRBuilder& builder)
         } else if (e.GetExprKind() == ExprKind::CAST_TO_CONCRETE) {
             // change transformToConcrete to box/unbox/typecast
             auto& cast = StaticCast<CastToConcrete&>(e);
-            if (!cast.GetSourceType()->IsGenericRelated()) {
+            auto sourceType = cast.GetSourceType();
+            auto targetType = cast.GetTargetType();
+            auto targetBaseType = targetType->StripAllRefs();
+            // S<T> is already a value type even while T is generic. Converting it to a
+            // reference type must box the value instead of retaining CastToConcrete.
+            bool needsBoxing = sourceType->StripAllRefs()->IsValueType() && targetType->IsRef() &&
+                (targetBaseType->IsClass() || targetBaseType->IsBox());
+            if (!sourceType->IsGenericRelated() || needsBoxing) {
                 auto [newCast, newExprs] = TypeCastOrBoxIfNeeded(
                     *cast.GetSourceValue(), *cast.GetTargetType(), builder, *e.GetParentBlock(), e.GetDebugLocation());
                 if (newCast == cast.GetSourceValue()) {
