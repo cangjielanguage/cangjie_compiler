@@ -22,8 +22,8 @@ public:
      * Process the given package to add hasInited flag to classes with finalizers.
      * For each class that has a finalizer, this method:
      * 1. Adds a `hasInited` boolean field to the class
-     * 2. Sets `hasInited = false` at the beginning of each constructor
-     * 3. Sets `hasInited = true` at all exit points of each constructor
+     * 2. Sets `hasInited = false` at the beginning and after delegating constructor calls
+     * 3. Sets `hasInited = true` at all normal exit points of each constructor
      * 4. Adds a guard in the finalizer to prevent execution if `hasInited` is false
      * 
      * This prevents use-before-initialization issues by ensuring finalizers
@@ -37,6 +37,7 @@ private:
     void AddHasInitedFlagToClassDef(ClassDef& classDef);
     void AddGuardToFinalizer(ClassDef& classDef);
     void AssignHasInitedFlagToFalseInConstructorHead(Function& constructor);
+    void AssignHasInitedFlagToFalseAfterDelegation(Function& constructor);
     void AssignHasInitedFlagToTrueInConstructorExit(Function& constructor);
 
 private:
