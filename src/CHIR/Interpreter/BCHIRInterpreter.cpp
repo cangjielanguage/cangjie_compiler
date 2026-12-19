@@ -621,6 +621,12 @@ void BCHIRInterpreter::Interpret()
                 continue;
             }
             case OpCode::INSTANCEOF: {
+                auto targetId = bchir.Get(pc + 1);
+                if (targetId == Bchir::BYTECODE_CONTENT_MAX) {
+                    FailWith(pc, "unsupported constant type test", DiagKind::sema_diag_report_error_message,
+                        "constant evaluation does not support this generic or function type test");
+                    return;
+                }
                 auto ptr = interpStack.ArgsPop<IPointer>();
                 auto& obj = IValUtils::Get<IObject>(*ptr.content);
                 auto actual = IsInstanceOf(obj.typeId, bchir.Get(pc + 1));

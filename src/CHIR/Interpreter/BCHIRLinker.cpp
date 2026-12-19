@@ -419,6 +419,10 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
             }
             case OpCode::BOX:
             case OpCode::INSTANCEOF: {
+                if (currentDef.Get(curr + 1) == Bchir::BYTECODE_CONTENT_MAX) {
+                    topDef.Push(Bchir::BYTECODE_CONTENT_MAX);
+                    break;
+                }
                 auto& mgl = currentDef.GetMangledNameAnnotation(curr);
                 auto thisClassId = GetClassId(mgl);
                 // Create class info if the type doesn't have a class table

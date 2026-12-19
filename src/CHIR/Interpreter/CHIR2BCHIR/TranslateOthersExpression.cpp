@@ -186,19 +186,16 @@ void CHIR2BCHIR::TranslateInstanceOf(Context& ctx, const InstanceOf& expr)
     auto opIdx = ctx.def.Size();
     CJC_ASSERT(opIdx <= static_cast<size_t>(Bchir::BYTECODE_CONTENT_MAX));
     PushOpCodeWithAnnotations<false>(ctx, OpCode::INSTANCEOF, expr, GetTypeIdx(*expr.GetType()));
-    if (expr.GetType()->IsRef()) {
-        auto refTy = StaticCast<const RefType*>(expr.GetType());
-        auto classTy = StaticCast<const ClassType*>(refTy->GetBaseType());
-        auto classDef = classTy->GetClassDef();
-        ctx.def.AddMangledNameAnnotation(static_cast<unsigned>(opIdx), classDef->GetIdentifierWithoutPrefix());
-    } else if (expr.GetType()->IsPrimitive()) {
-        auto primitiveClassName = expr.GetType()->ToString();
-        ctx.def.AddMangledNameAnnotation(static_cast<Bchir::ByteCodeIndex>(opIdx), primitiveClassName);
-    } else {
-        auto customTy = StaticCast<const CustomType*>(expr.GetType());
-        auto customDef = customTy->GetCustomTypeDef();
+    auto targetType = expr.GetType()->StripAllRefs();
+    if (targetType->IsPrimitive() || targetType->IsTuple()) {
+        ctx.def.AddMangledNameAnnotation(static_cast<Bchir::ByteCodeIndex>(opIdx), targetType->ToString());
+    } else if (auto customType = DynamicCast<const CustomType*>(targetType)) {
         ctx.def.AddMangledNameAnnotation(
-            static_cast<Bchir::ByteCodeIndex>(opIdx), customDef->GetIdentifierWithoutPrefix());
+            static_cast<Bchir::ByteCodeIndex>(opIdx), customType->GetCustomTypeDef()->GetIdentifierWithoutPrefix());
+    } else {
+        // Preserve an explicit unsupported target when no boxing identity is available.
+        // Diagnose it only if this type test is executed.
+        ctx.def.Set(static_cast<Bchir::ByteCodeIndex>(opIdx + 1), Bchir::BYTECODE_CONTENT_MAX);
     }
 }
 
@@ -218,8 +215,8 @@ void CHIR2BCHIR::TranslateBox(Context& ctx, const Box& expr)
         auto enumDef = enumTy->GetEnumDef();
         ctx.def.AddMangledNameAnnotation(
             static_cast<Bchir::ByteCodeIndex>(opIdx), enumDef->GetIdentifierWithoutPrefix());
-    } else { // this is a primitive type
-        CJC_ASSERT(ty->IsPrimitive());
+    } else {
+        // Structural values, including tuples, also need a distinct boxing identity.
         ctx.def.AddMangledNameAnnotation(static_cast<Bchir::ByteCodeIndex>(opIdx), ty->ToString());
     }
 }
