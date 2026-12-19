@@ -530,8 +530,8 @@ bool GlobalVarInitializer::NeedVarLiteralInitFunc(const AST::Decl& decl)
         return false;
     }
 
-    CJC_ASSERT(vd->initializer->astKind == AST::ASTKind::LIT_CONST_EXPR);
-    auto litExpr = StaticCast<AST::LitConstExpr*>(vd->initializer.get());
+    auto initializer = Translator::GetDesugaredExpr(*vd->initializer);
+    auto litExpr = StaticCast<AST::LitConstExpr*>(initializer);
     auto globalVar = StaticCast<GlobalVar*>(GetGlobalVariable(*vd));
     globalVar->SetInitializer(*trans.TranslateLitConstant(*litExpr, litExpr->GetTy()));
 
