@@ -290,6 +290,8 @@ public:
     const ClassInfo& GetClass(ByteCodeContent id) const;
     /** @brief Get shared class metadata for an instantiated type in the linked type table. */
     ByteCodeContent GetClassId(ByteCodeContent typeId) const;
+    /** @brief Register the concrete type of an interpreter-created class object. */
+    ByteCodeContent RegisterClassType(Cangjie::CHIR::ClassType& type, ByteCodeContent classId);
     bool ClassExists(ByteCodeContent id) const;
     void SetVtableEntry(ByteCodeContent classId, ByteCodeContent mId, ByteCodeIndex idx);
     /** @brief set the class finalizer */

@@ -10,6 +10,7 @@
  * This file implements BCHIR representation.
  */
 
+#include <algorithm>
 #include <functional>
 
 #include "cangjie/CHIR/Interpreter/BCHIR.h"
@@ -331,6 +332,18 @@ Bchir::ByteCodeContent Bchir::GetClassId(ByteCodeContent typeId) const
     auto it = typeClassIds.find(typeId);
     CJC_ASSERT(it != typeClassIds.end());
     return it->second;
+}
+
+Bchir::ByteCodeContent Bchir::RegisterClassType(Cangjie::CHIR::ClassType& type, ByteCodeContent classId)
+{
+    auto it = std::find(types.begin(), types.end(), &type);
+    auto typeId = static_cast<ByteCodeContent>(std::distance(types.begin(), it));
+    if (it == types.end()) {
+        typeId = static_cast<ByteCodeContent>(AddType(type));
+    }
+    auto result = typeClassIds.emplace(typeId, classId);
+    CJC_ASSERT(result.second || result.first->second == classId);
+    return result.first->first;
 }
 
 bool Bchir::ClassExists(ByteCodeContent id) const

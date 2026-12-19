@@ -446,6 +446,7 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                 topDef.Push(GetMethodId(mgl));
                 break;
             }
+            case OpCode::RAISE_EXC:
             case OpCode::JUMP: {
                 auto nextIdx = currentDef.Get(curr + 1) + offset;
                 topDef.Push(nextIdx);
@@ -522,6 +523,7 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_THREE) + offset); // jump target for when exception
                 break;
             }
+            case OpCode::TYPECAST_EXC:
             case OpCode::BIN_RSHIFT_EXC:
             case OpCode::BIN_LSHIFT_EXC: {
                 topDef.Push(currentDef.Get(curr + 1));                         // type kind
