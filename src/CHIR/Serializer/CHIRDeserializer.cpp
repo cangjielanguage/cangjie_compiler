@@ -40,6 +40,16 @@ enum TryBlockOffset : size_t {
     BLOCK_COUNT
 };
 
+flatbuffers::Verifier::Options GetVerifierOptions(size_t bufferSize)
+{
+    flatbuffers::Verifier::Options options;
+    // Keep the depth bound and the default allowance for shared tables. Larger
+    // packages get a finite verification budget proportional to their buffer size.
+    options.max_tables = std::max(options.max_tables,
+        static_cast<flatbuffers::uoffset_t>(bufferSize / sizeof(flatbuffers::soffset_t)));
+    return options;
+}
+
 Cangjie::OverflowStrategy DeserializeOverflowStrategy(CHIRFormat::OverflowStrategy strategy)
 {
     using Cangjie::OverflowStrategy;
@@ -81,15 +91,20 @@ bool CHIRDeserializer::Deserialize(const std::string& fileName, Cangjie::CHIR::C
     CHIRDeserializerImpl deserializer(chirBuilder, compilePlatform);
     std::vector<uint8_t> serializationInfo;
     std::string failedReason;
+    if (FileUtil::GetFileSize(fileName) >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+        Errorln("CHIR input exceeds the supported buffer size.");
+        return false;
+    }
     if (!FileUtil::ReadBinaryFileToBuffer(fileName, serializationInfo, failedReason)) {
         Errorln(failedReason, ".");
         return false;
     }
-    // Disable max depth and max tables verification.
-    flatbuffers::Verifier::Options options;
-    options.max_depth = std::numeric_limits<::flatbuffers::uoffset_t>::max();
-    options.max_tables = std::numeric_limits<::flatbuffers::uoffset_t>::max();
-    flatbuffers::Verifier verifier(serializationInfo.data(), serializationInfo.size(), options);
+    if (serializationInfo.size() >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+        Errorln("CHIR input exceeds the supported buffer size.");
+        return false;
+    }
+    flatbuffers::Verifier verifier(
+        serializationInfo.data(), serializationInfo.size(), GetVerifierOptions(serializationInfo.size()));
     if (!verifier.VerifyBuffer<CHIRFormat::CHIRPackage>()) {
         Errorln("validation of '", fileName, "' failed, please confirm it was created by compiler whose version is '",
             CANGJIE_VERSION, "'.");
@@ -103,15 +118,15 @@ bool CHIRDeserializer::Deserialize(const std::string& fileName, Cangjie::CHIR::C
 
 bool CHIRDeserializer::Deserialize(uint8_t* data, int64_t size, CHIRBuilder& chirBuilder)
 {
+    if (data == nullptr || size <= 0 || static_cast<uint64_t>(size) >= FLATBUFFERS_MAX_BUFFER_SIZE) {
+        return false;
+    }
     bool succeed = true;
 #ifndef CANGJIE_ENABLE_GCOV
     try {
 #endif
-        // Disable max depth and max tables verification.
-        flatbuffers::Verifier::Options options;
-        options.max_depth = std::numeric_limits<::flatbuffers::uoffset_t>::max();
-        options.max_tables = std::numeric_limits<::flatbuffers::uoffset_t>::max();
-        flatbuffers::Verifier verifier(data, static_cast<size_t>(size), options);
+        auto bufferSize = static_cast<size_t>(size);
+        flatbuffers::Verifier verifier(data, bufferSize, GetVerifierOptions(bufferSize));
         if (!verifier.VerifyBuffer<CHIRFormat::CHIRPackage>()) {
             printf("validation of 'CHIRPackage' failed\n");
             return false;
@@ -254,8 +269,10 @@ template <> DebugLocation CHIRDeserializer::CHIRDeserializerImpl::Create(const C
 
 template <> AnnoInfo CHIRDeserializer::CHIRDeserializerImpl::Create(const CHIRFormat::AnnoInfo* obj)
 {
-    CJC_NULLPTR_CHECK(obj);
-    CJC_NULLPTR_CHECK(obj->mangledName());
+    // Optional metadata must also be safe in release builds, where assertions are disabled.
+    if (obj == nullptr || obj->mangledName() == nullptr) {
+        return {};
+    }
     std::string mangledName = obj->mangledName()->str();
     std::vector<CustomAnnoInstance> instances;
     if (obj->annoInstances()) {
@@ -299,7 +316,9 @@ template <> EnumCtorInfo CHIRDeserializer::CHIRDeserializerImpl::Create(const CH
     auto name = obj->srcCodeName()->str();
     auto mangledName = obj->mangledName()->str();
     auto funcType = GetType<FuncType>(obj->funcType());
-    return EnumCtorInfo{name, mangledName, funcType};
+    // Older writers omitted this optional field even for unannotated constructors.
+    auto annoInfo = obj->annoInfo() ? Create<AnnoInfo>(obj->annoInfo()) : AnnoInfo{};
+    return EnumCtorInfo{name, mangledName, funcType, std::move(annoInfo)};
 }
 
 template <>
