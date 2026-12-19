@@ -752,6 +752,14 @@ std::optional<Block*> GetMultiBranchTargetSucc(const MultiBranch& branch)
     auto condExpr = Cangjie::StaticCast<LocalVar*>(branch.GetCondition())->GetExpr();
     if (condExpr->GetExprKind() == ExprKind::NUMERIC_CAST ||
         condExpr->GetExprKind() == ExprKind::CLASS_STATIC_CAST) {
+        // Only widening discrete values to the switch representation preserves
+        // their literal values. Other numeric casts need constant evaluation.
+        auto sourceTy = condExpr->GetOperand(0)->GetType();
+        if (condExpr->GetExprKind() == ExprKind::NUMERIC_CAST &&
+            (condExpr->GetResult()->GetType()->GetTypeKind() != Type::TypeKind::TYPE_UINT64 ||
+                (!sourceTy->IsInteger() && !sourceTy->IsBoolean() && !sourceTy->IsRune()))) {
+            return std::nullopt;
+        }
         if (!condExpr->GetOperand(0)->IsLocalVar()) {
             return std::nullopt;
         }
