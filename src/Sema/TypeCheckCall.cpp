@@ -3853,6 +3853,36 @@ bool TypeChecker::TypeCheckerImpl::ChkFunctionCallExpr(ASTContext& ctx, ModalTy 
     return true;
 }
 
+bool TypeChecker::TypeCheckerImpl::FinalizeVariadicCall(
+    ASTContext& ctx, ModalTy target, CallExpr& ce, std::vector<Ptr<FuncDecl>>& selected)
+{
+    DesugarVariadicCallExpr(ctx, ce, GetPositionalParamSize(*selected.front()) - 1);
+    auto& desugared = *StaticAs<ASTKind::CALL_EXPR>(ce.desugarExpr.get());
+    SubstPack typeMapping;
+    std::vector<Diagnostic> diagnostics;
+    auto matches = MatchCallCandidates(ctx, selected, desugared, target, typeMapping, true, diagnostics);
+    for (const auto& info : diagnostics) {
+        diag.Diagnose(info);
+    }
+    // Recovering the call between groups does not undo argument type checking.
+    if (matches.size() != 1) {
+        RecoverFromVariadicCallExpr(ce);
+        if (Utils::NotIn(diagnostics, [](const auto& info) { return info.diagSeverity == DiagSeverity::DS_ERROR; })) {
+            // Rematching can fail without reporting a diagnostic.
+            diag.Diagnose(ce, GetErrorKindForCall(selected, matches, ce), selected.front()->identifier.Val());
+        }
+        ce.callKind = CallKind::CALL_INVALID;
+        return false;
+    }
+    if (!PostCheckCallExpr(ctx, desugared, *matches.front(), typeMapping)) {
+        RecoverFromVariadicCallExpr(ce);
+        return false;
+    }
+    ce.SetTy(desugared.GetTy());
+    ce.resolvedFunction = desugared.resolvedFunction;
+    return true;
+}
+
 bool TypeChecker::TypeCheckerImpl::ChkVariadicCallExpr(ASTContext& ctx, ModalTy target, CallExpr& ce,
     const std::vector<Ptr<FuncDecl>>& candidates, std::vector<Diagnostic>& diagnostics)
 {
@@ -3880,21 +3910,7 @@ bool TypeChecker::TypeCheckerImpl::ChkVariadicCallExpr(ASTContext& ctx, ModalTy 
         RecoverFromVariadicCallExpr(ce);
     }
     if (results.size() == 1) {
-        size_t fixedPositionalArity = GetPositionalParamSize(*results.front()) - 1;
-        DesugarVariadicCallExpr(ctx, ce, fixedPositionalArity);
-        SubstPack typeMapping;
-        std::vector<Ptr<FuncDecl>> matchResults = MatchFunctionForCall(
-            ctx, results, *StaticAs<ASTKind::CALL_EXPR>(ce.desugarExpr.get()), target, typeMapping);
-        CJC_ASSERT(matchResults.size() == 1);
-        bool ret = PostCheckCallExpr(
-            ctx, *StaticAs<ASTKind::CALL_EXPR>(ce.desugarExpr.get()), *matchResults.front(), typeMapping);
-        if (ret) {
-            ce.SetTy(ce.desugarExpr->GetTy());
-            ce.resolvedFunction = StaticAs<ASTKind::CALL_EXPR>(ce.desugarExpr.get())->resolvedFunction;
-        } else {
-            RecoverFromVariadicCallExpr(ce);
-        }
-        return ret;
+        return FinalizeVariadicCall(ctx, target, ce, results);
     } else if (results.empty()) {
         // If no matching functions are found, report the first diagnostic.
         std::for_each(diagnostics.cbegin(), diagnostics.cend(), [this](auto info) { diag.Diagnose(info); });
