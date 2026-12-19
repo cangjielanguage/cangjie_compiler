@@ -897,12 +897,15 @@ void Translator::TranslateTrivialMatchAsTable(
     ScopeContext context(*this);
     for (auto& curCase : match.matchCases) {
         context.ScopePlus();
+        // These patterns have no incoming edge and their bindings are not lowered.
+        // Sema has already diagnosed them; do not translate bodies using those bindings.
+        if (!isStillReachable) {
+            continue;
+        }
         auto currentBody = TranslateMatchCaseBody(*curCase->exprOrDecls, retVal, endBlock);
         SetSkipDceWarning(*curCase, *currentBody);
         CJC_ASSERT(!curCase->patterns.empty());
-        if (!isStillReachable) {
-            continue; // All cases after wildcard pattern are unreachable pattern which do no need predecessor.
-        } else if (curCase->patterns[0]->astKind == AST::ASTKind::WILDCARD_PATTERN) {
+        if (curCase->patterns[0]->astKind == AST::ASTKind::WILDCARD_PATTERN) {
             // Wildcard pattern in current case must exited on top level.
             // NOTE: only should to collect first visited wildcard pattern.
             defaultBlock = currentBody;
@@ -992,7 +995,7 @@ void Translator::TranslateEnumPatternMatchAsTable(const AST::MatchExpr& match, P
     auto branchInfos = TranslateSecondLevelAsTable(matchInfo, enumVal, firstDefaultBlock, SourceExpr::MATCH_CASE);
     // Finally create goto from case's true block to caseBody block.
     for (size_t i = 0; i < match.matchCases.size(); ++i) {
-        if (i == wildcardIdx) {
+        if (i >= wildcardIdx || branchInfos[i].empty()) {
             continue;
         }
         auto bodyBlock = TranslateMatchCaseBody(*match.matchCases[i]->exprOrDecls, retVal, endBlock);
