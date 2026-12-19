@@ -1033,9 +1033,9 @@ void Translator::CollectEnumPatternInfo(const AST::Pattern& pattern, EnumMatchIn
     if (secondValPattern.astKind == AST::ASTKind::WILDCARD_PATTERN) {
         info.innerDefaultInfos[patternVal].emplace_back(switchInfo);
     } else if (auto found = info.innerDefaultInfos.find(patternVal);
-               found != info.innerDefaultInfos.end() && enumPattern.patterns.size() != 1) {
-        // If enum has more than one sub-patterns, and the wildcard pattern of second switch value is existed,
-        // the current case should be added to the table of default matching case.
+               found != info.innerDefaultInfos.end()) {
+        // Keep later patterns in the ordered fallback chain once a wildcard has
+        // matched the first payload field, including single-field constructors.
         info.innerDefaultInfos[patternVal].emplace_back(switchInfo);
     } else {
         CJC_ASSERT(secondValPattern.astKind == AST::ASTKind::CONST_PATTERN);
