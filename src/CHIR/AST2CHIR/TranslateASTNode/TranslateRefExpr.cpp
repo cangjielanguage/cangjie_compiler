@@ -325,7 +325,7 @@ Value* Translator::TranslateMemberFuncRef(const AST::RefExpr& refExpr)
     }
 }
 
-Value* Translator::TranslateGlobalOrLocalFuncRef(const AST::RefExpr& refExpr, Value& originalFunc)
+Value* Translator::TranslateGlobalOrLocalFuncRef(const AST::NameReferenceExpr& refExpr, Value& originalFunc)
 {
     auto outerDeclaredTypes = GetOutDefDeclaredTypes(originalFunc);
     // 1. get inst types of outer custom type from current func's parent type

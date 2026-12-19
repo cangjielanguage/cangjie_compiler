@@ -833,7 +833,7 @@ private:
     LeftValueInfo TranslateVarRefAsLeftValue(const AST::RefExpr& refExpr);
     Value* TranslateThisOrSuperRef(const AST::RefExpr& refExpr);
     Value* TranslateVarRef(const AST::RefExpr& refExpr);
-    Value* TranslateGlobalOrLocalFuncRef(const AST::RefExpr& refExpr, Value& originalFunc);
+    Value* TranslateGlobalOrLocalFuncRef(const AST::NameReferenceExpr& refExpr, Value& originalFunc);
     Value* TranslateMemberFuncRef(const AST::RefExpr& refExpr);
     Value* TranslateFuncRef(const AST::RefExpr& refExpr);
 
