@@ -190,7 +190,7 @@ Devirtualization::Devirtualization(TypeAnalysisWrapper* typeAnalysisWrapper, Dev
 
 bool Devirtualization::IsSubtypeSetComplete(const CustomTypeDef& def) const
 {
-    // True iff subtypeMap[def] lists every possible subtype for ResolveNonStaticCalleeAndThisType.
+    // Whether the visible inheritance facts cover every possible subtype of def.
     auto relation = Modules::GetPackageRelation(package.GetName(), def.GetPackageName());
     if (def.TestAttr(Attribute::PUBLIC) || def.TestAttr(Attribute::PROTECTED)) {
         // Closed-world only for a true whole-program executable.
@@ -501,45 +501,6 @@ Function* Devirtualization::CreateInstFuncIfPossible(Function* func, FuncCallCon
     return newFunc;
 }
 
-std::vector<Type*> Devirtualization::CollectAllSubTypes(ClassType& specific) const
-{
-    // Only return a non-empty set when every inheritable type on the closure is
-    // closed-world; otherwise subtypeMap may miss external subclasses.
-    if (specific.CanBeInherited() && !IsSubtypeSetComplete(*specific.GetClassDef())) {
-        return {};
-    }
-    std::vector<Type*> allSubTypes{&specific};
-    std::unordered_set<Type*> visited{&specific};
-    std::vector<ClassType*> workList{&specific};
-    while (!workList.empty()) {
-        auto cur = workList.back();
-        workList.pop_back();
-        auto it = devirtFuncInfo.subtypeMap.find(cur->GetClassDef());
-        if (it == devirtFuncInfo.subtypeMap.end()) {
-            continue;
-        }
-        for (auto& inheritInfo : it->second) {
-            auto [matched, replaceTable] = inheritInfo.parentType->CalculateGenericTyMapping(*cur);
-            if (!matched) {
-                continue;
-            }
-            auto subtype = ReplaceRawGenericArgType(*inheritInfo.subType, replaceTable, builder);
-            if (!visited.insert(subtype).second) {
-                continue;
-            }
-            if (subtype->CanBeInherited()) {
-                auto def = StaticCast<ClassType*>(subtype)->GetClassDef();
-                if (!IsSubtypeSetComplete(*def)) {
-                    return {};
-                }
-                workList.emplace_back(StaticCast<ClassType*>(subtype));
-            }
-            allSubTypes.emplace_back(subtype);
-        }
-    }
-    return allSubTypes;
-}
-
 std::pair<Function*, Type*> Devirtualization::ResolveNonStaticCalleeAndThisType(
     const TypeValue* typeState, const InvokeBase& invoke) const
 {
@@ -552,9 +513,14 @@ std::pair<Function*, Type*> Devirtualization::ResolveNonStaticCalleeAndThisType(
         return std::make_pair(target, specificType);
     } else {
         // 3. open class: unique impl among a closed-world subtype set may de-virt
-        auto subTypes = CollectAllSubTypes(*StaticCast<ClassType*>(specificType));
+        auto candidates = InheritanceInfoCollector::CollectCandidates(*StaticCast<ClassType*>(specificType),
+            devirtFuncInfo.parentTypePatterns, devirtFuncInfo.directSubtypes, builder,
+            [this](const CustomTypeDef& def) { return IsSubtypeSetComplete(def); });
+        if (!candidates) {
+            return std::make_pair(nullptr, nullptr);
+        }
         std::unordered_set<Function*> targets;
-        for (auto subtype : subTypes) {
+        for (auto subtype : *candidates) {
             if (auto classType = DynamicCast<ClassType*>(subtype)) {
                 auto def = classType->GetClassDef();
                 // Only concrete types can be runtime receivers. Their targets are checked separately.

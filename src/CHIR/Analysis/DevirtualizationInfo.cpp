@@ -17,7 +17,7 @@ namespace Cangjie::CHIR {
 void DevirtualizationInfo::Collect()
 {
     ReturnTypeMapCollector{package}.Collect(returnTypeMap);
-    InheritanceInfoCollector{package}.Collect(subtypeMap, defsMap);
+    InheritanceInfoCollector{package}.Collect(parentTypePatterns, directSubtypes);
     ConstMemberVarCollector{package, constMemberTypeMap}.CollectConstMemberVarType();
 }
 
