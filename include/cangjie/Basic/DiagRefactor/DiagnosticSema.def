@@ -610,5 +610,5 @@ ERROR(sema_arkts_foreign_runtime_unavailable,
 // Placed immediately before sema_diag_end. LSP publishes the ordinal as the
 // diagnostic code, so inserting this kind any earlier would shift later codes.
 ERROR(driver_same_file_name_in_different_directories,
-    "source files '%s' and '%s' have the same file name in different directories")
+    "source files '%s' and '%s' have the same file name in different directories. Rename one of the files.")
 ERROR(sema_diag_end, "")
