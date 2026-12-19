@@ -1145,7 +1145,13 @@ bool CHIRChecker::CheckParamTypes(
             auto anyTyRef = builder.GetType<RefType>(builder.GetAnyTy());
             Type* expectedType = firstParamIsRef ? builder.GetType<RefType>(parentType) : parentType;
             // 1. check the 1st parameter type
-            if (pType != expectedType && pType != anyTyRef) {
+            bool receiverTypeMatches = pType == expectedType;
+            if (!receiverTypeMatches && topLevelFunc.TestAttr(Attribute::GENERIC_INSTANTIATED)) {
+                // A specialized member keeps its generic declaring definition, while
+                // its receiver may use concrete type arguments. Preserve the reference shape.
+                receiverTypeMatches = pType->IsEqualOrInstantiatedTypeOf(*expectedType, builder);
+            }
+            if (!receiverTypeMatches && pType != anyTyRef) {
                 auto errMsg = expectedType->ToString() +
                     " type is expected for the 1st parameter, but now it's " + pType->ToString() + ".";
                 ErrorInFunc(topLevelFunc, errMsg);

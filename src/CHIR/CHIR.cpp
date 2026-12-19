@@ -1298,9 +1298,10 @@ void ToCHIR::Canonicalization()
         auto generator = GenerateVTable(*chirPkg, allDefs, builder, opts, "GenerateVTable");
         generator.CreateVTable();
         generator.UpdateOperatorVirFunc();
+        // Mut forwarding needs the implementation instance before virtual wrappers replace it with self.
+        generator.CreateMutFuncWrapper();
         generator.CreateVirtualFuncWrapper(kind, cachedInfo, curVirtFuncWrapDep, delVirtFuncWrapForIncr);
         generator.SetSrcFuncType();
-        generator.CreateMutFuncWrapper();
 
         // 2. calculate virtual method offset and store it in Invoke/InvokeStatic
         // 3. update callee of Apply, it may be replaced by mut wrapper func

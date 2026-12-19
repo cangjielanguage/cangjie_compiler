@@ -821,16 +821,6 @@ public:
         std::vector<Type*>& funcInstTypeArgs, CHIR::CHIRBuilder& builder, bool checkAbstractMethod) override;
 
     /**
-     * @brief Retrieves the index of a function in the virtual table.
-     *
-     * @param funcCallType Function name and type.
-     * @param builder The CHIR builder used for building the function.
-     * @return The virtual table search result.
-     */
-    std::vector<VTableSearchRes> GetFuncIndexInVTable(
-        const FuncCallType& funcCallType, CHIR::CHIRBuilder& builder) const;
-
-    /**
      * @brief Retrieves the declared and extended methods.
      *
      * @param builder The CHIR builder used for building the methods.

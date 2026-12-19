@@ -1024,34 +1024,6 @@ Type* CustomType::GetExactParentType(
     return nullptr;
 }
 
-std::vector<VTableSearchRes> CustomType::GetFuncIndexInVTable(
-    const FuncCallType& funcCallType, CHIRBuilder& builder) const
-{
-    std::unordered_map<const GenericType*, Type*> replaceTable;
-    auto classInstArgs = this->GetTypeArgs();
-    auto classGenericArgs = this->GetCustomTypeDef()->GetGenericTypeParams();
-    if (!classGenericArgs.empty()) {
-        CJC_ASSERT(classInstArgs.size() == classGenericArgs.size());
-    }
-    for (size_t i = 0; i < classGenericArgs.size(); ++i) {
-        replaceTable.emplace(classGenericArgs[i], classInstArgs[i]);
-    }
-
-    auto result = GetCustomTypeDef()->GetFuncIndexInVTable(funcCallType, replaceTable, builder);
-    if (!result.empty()) {
-        return result;
-    }
-
-    for (const auto& extend : GetApplicableExtends(builder)) {
-        auto extendMap = extend.genericTypeMap;
-        result = extend.extendDef->GetFuncIndexInVTable(funcCallType, extendMap, builder);
-        if (!result.empty()) {
-            return result;
-        }
-    }
-    return result;
-}
-
 std::vector<ClassType*> CustomType::CalculateExtendImplementedInterfaceTys(CHIRBuilder& builder,
     std::set<std::pair<const Type*, const Type*>>* visited) const
 {

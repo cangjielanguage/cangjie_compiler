@@ -1051,7 +1051,8 @@ std::vector<Value*> ApplyBase::GetArgs() const
 
 Type* ApplyBase::GetInstParentCustomTyOfCallee(CHIRBuilder& builder) const
 {
-    return ::Cangjie::CHIR::GetInstParentCustomTyOfCallee(*GetCallee(), GetArgs(), GetThisType(), builder);
+    return ::Cangjie::CHIR::GetInstParentCustomTyOfCallee(
+        *GetCallee(), GetArgs(), GetThisType(), builder, GetInstantiatedTypeArgs());
 }
 
 std::string ApplyBase::GetCalleeIdentifier() const
@@ -1151,7 +1152,8 @@ ClassType* DynamicDispatch::GetInstSrcParentCustomTypeOfMethod(CHIRBuilder& buil
     //   B().foo(1)  // must pick A<Int64>, not A<Bool>
     // GetInstParentCustomTyOfCallee disambiguates by matching callee args when multiple parents match.
     return StaticCast<ClassType*>(
-        ::Cangjie::CHIR::GetInstParentCustomTyOfCallee(*GetCallee(), GetArgs(), thisTypeDeref, builder));
+        ::Cangjie::CHIR::GetInstParentCustomTyOfCallee(
+            *GetCallee(), GetArgs(), thisTypeDeref, builder, GetInstantiatedTypeArgs()));
 }
 
 AttributeInfo DynamicDispatch::GetVirtualMethodAttr() const

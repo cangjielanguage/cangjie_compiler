@@ -209,7 +209,7 @@ void BlockGroupCopyHelper::GetInstMapFromFuncCall(Function& func, Type* thisTy,
     instMap.clear();
     auto customDef = func.GetParentCustomTypeDef();
     if (customDef != nullptr && customDef->IsGenericDef()) {
-        auto instParentCustomType = GetInstParentCustomTyOfCallee(func, args, thisTy, builder);
+        auto instParentCustomType = GetInstParentCustomTyOfCallee(func, args, thisTy, builder, instTypeArgs);
         if (instParentCustomType == nullptr) {
             instParentCustomType = customDef->IsExtend()
                 ? StaticCast<ExtendDef*>(customDef)->GetExtendedType()

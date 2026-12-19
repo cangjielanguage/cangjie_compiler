@@ -761,10 +761,8 @@ Value* GetCastOriginalTarget(const Expression& expr);
 std::vector<ClassType*> GetSuperTypesRecusively(Type& subType, CHIRBuilder& builder);
 
 Type* GetInstParentCustomTyOfCallee(
-    const Value& value, const std::vector<Value*>& args, const Type* thisType, CHIRBuilder& builder);
-
-std::vector<VTableSearchRes> GetFuncIndexInVTable(
-    Type& root, const FuncCallType& funcCallType, CHIRBuilder& builder);
+    const Value& value, const std::vector<Value*>& args, const Type* thisType, CHIRBuilder& builder,
+    const std::vector<Type*>& instTypeArgs = {});
 
 bool ParamTypeIsEquivalent(const Type& paramType, const Type& argType);
 

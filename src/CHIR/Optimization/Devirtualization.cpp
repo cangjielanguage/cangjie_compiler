@@ -143,7 +143,8 @@ std::string CreateInstFuncMangleName(
     // 1. get type args
     std::vector<Type*> genericTypes;
     if (auto customDef = func.GetParentCustomTypeDef(); customDef && customDef->IsGenericDef()) {
-        auto instParentCustomTy = GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder);
+        auto instParentCustomTy =
+            GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder, context.instTypeArgs);
         CJC_NULLPTR_CHECK(instParentCustomTy);
         genericTypes = instParentCustomTy->GetTypeArgs();
     }
@@ -161,7 +162,8 @@ FuncType* GetInstFuncTypeFromContext(Function& func, const FuncCallContext& cont
 {
     std::unordered_map<const GenericType*, Type*> replaceTable;
     if (auto customDef = func.GetParentCustomTypeDef(); customDef && customDef->IsGenericDef()) {
-        auto instParentCustomTy = GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder);
+        auto instParentCustomTy =
+            GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder, context.instTypeArgs);
         CJC_NULLPTR_CHECK(instParentCustomTy);
         auto [matched, tempTable] = customDef->GetType()->CalculateGenericTyMapping(*instParentCustomTy);
         CJC_ASSERT(matched);
@@ -384,7 +386,7 @@ void Devirtualization::RewriteToApply(std::vector<RewriteInfo>& infos)
         auto parent = invoke->GetParentBlock();
         if (Is<InvokeBase>(invoke)) {
             // The declaring type has no modal; use the instantiated receiver parameter to preserve
-            // the callee's modal and reference layers, including for instantiated global functions.
+            // the callee's modal and reference layers.
             auto instFuncType = GetInstFuncTypeFromContext(*realFunc, context, builder);
             auto instThisType = instFuncType->GetParamType(0);
             auto [typecastRes, newExprs] =
@@ -452,14 +454,26 @@ Function* Devirtualization::CreateInstFuncIfPossible(Function* func, FuncCallCon
         newFunc->SetDebugLocation(func->GetDebugLocation());
         newFunc->AppendAttributeInfo(func->GetAttributeInfo());
         newFunc->DisableAttr(Attribute::GENERIC);
-        newFunc->DisableAttr(Attribute::STATIC);
         newFunc->DisableAttr(Attribute::IMPORTED);
+        // This direct-call specialization is an internal implementation, not another virtual member.
+        newFunc->DisableAttr(Attribute::PUBLIC);
+        newFunc->DisableAttr(Attribute::PROTECTED);
+        newFunc->DisableAttr(Attribute::PRIVATE);
+        newFunc->DisableAttr(Attribute::VIRTUAL);
+        newFunc->DisableAttr(Attribute::FINAL);
+        newFunc->DisableAttr(Attribute::OVERRIDE);
+        newFunc->DisableAttr(Attribute::REDEF);
+        newFunc->EnableAttr(Attribute::INTERNAL);
         // The receiver can instantiate the generic context even without method type arguments.
-        // This internal implementation is not a source-level global function for reflection.
+        // Keep this generated implementation out of source-level reflection.
         newFunc->EnableAttr(Attribute::GENERIC_INSTANTIATED);
         newFunc->EnableAttr(Attribute::NO_REFLECT_INFO);
         newFunc->Set<LinkTypeInfo>(Linkage::INTERNAL);
         newFunc->SetGenericDecl(*func);
+        // Specializing the receiver does not change the method's declaring type or ABI.
+        auto parentDef = func->GetParentCustomTypeDef();
+        CJC_NULLPTR_CHECK(parentDef);
+        parentDef->AddMethod(newFunc);
 
         auto oriBlockGroup = func->GetBody();
         auto newBody = builder.CreateBlockGroup(*newFunc);
@@ -484,7 +498,6 @@ Function* Devirtualization::CreateInstFuncIfPossible(Function* func, FuncCallCon
     }
     // Instantiated callee no longer needs call-site type args.
     context.instTypeArgs.clear();
-    context.thisType = nullptr;
     return newFunc;
 }
 
