@@ -799,7 +799,8 @@ private:
     bool ChkTypeConvExpr(ASTContext& ctx, AST::ModalTy targetTy, AST::TypeConvExpr& tce);
     AST::ModalTy SynLoopControlExpr(const ASTContext& ctx, AST::JumpExpr& je) const;
     bool ChkLoopControlExpr(const ASTContext& ctx, AST::JumpExpr& je) const;
-    AST::ModalTy SynLamExpr(ASTContext& ctx, AST::LambdaExpr& le);
+    AST::ModalTy SynLamExpr(ASTContext& ctx, AST::LambdaExpr& le, bool deferLiterals = true);
+    AST::ModalTy SynthesizeWithoutLambdaReturnContext(ASTContext& ctx, AST::Node& node);
     bool SolveLamExprParamTys(ASTContext& ctx, AST::LambdaExpr& le);
     void ResetLambdaForReinfer(ASTContext& ctx, const AST::LambdaExpr& le);
     void TryInferFromSyntaxInfo(ASTContext& ctx, const AST::LambdaExpr& le);

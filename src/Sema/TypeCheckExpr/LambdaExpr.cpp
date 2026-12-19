@@ -22,33 +22,29 @@ using namespace TypeCheckUtil;
 using namespace Utils;
 
 namespace {
-// RAII guard that marks synthesis as running inside the body of a lambda that is a direct
-// argument of a generic call. While active, expressions that carry the lambda's contextual
-// return type (implicit-return, explicit `return`, bare-literal binary operands, and
-// if/tuple/paren sub-expressions) keep their ideal literal type (IDEAL_INT / IDEAL_FLOAT) pending
-// so generic type argument inference can unify them against the expected type.
-// See `SynLamExpr` and `ASTContext::inFuncArgLambdaBody`.
+// Preserve pending literals during generic argument inference, but not when synthesizing
+// an argument whose target provides no lambda return type.
 class FuncArgLambdaBodyGuard {
 public:
-    FuncArgLambdaBodyGuard(ASTContext& ctx, const LambdaExpr& le) : ctx(&ctx), active(false)
+    FuncArgLambdaBodyGuard(ASTContext& ctx, bool isGenericArgument, bool deferLiterals)
+        : ctx(ctx), saved(ctx.inFuncArgLambdaBody)
     {
-        if (ctx.funcArgReachable.count(&le) > 0) {
-            ctx.inFuncArgLambdaBody++;
-            active = true;
+        if (!deferLiterals) {
+            ctx.inFuncArgLambdaBody = 0;
+        } else if (isGenericArgument) {
+            ++ctx.inFuncArgLambdaBody;
         }
     }
     ~FuncArgLambdaBodyGuard()
     {
-        if (active) {
-            ctx->inFuncArgLambdaBody--;
-        }
+        ctx.inFuncArgLambdaBody = saved;
     }
     FuncArgLambdaBodyGuard(const FuncArgLambdaBodyGuard&) = delete;
     FuncArgLambdaBodyGuard& operator=(const FuncArgLambdaBodyGuard&) = delete;
 
 private:
-    ASTContext* ctx;
-    bool active;
+    ASTContext& ctx;
+    size_t saved;
 };
 
 // we should clear the nodes in the block and then recheck the body according to the new `target`.
@@ -574,7 +570,7 @@ void TypeChecker::TypeCheckerImpl::TryInferFromSyntaxInfo(ASTContext& ctx, const
     }
 }
 
-ModalTy TypeChecker::TypeCheckerImpl::SynLamExpr(ASTContext& ctx, LambdaExpr& le)
+ModalTy TypeChecker::TypeCheckerImpl::SynLamExpr(ASTContext& ctx, LambdaExpr& le, bool deferLiterals)
 {
     if (le.funcBody == nullptr || le.funcBody->paramLists.empty()) {
         return {TypeManager::GetInvalidTy()};
@@ -589,7 +585,7 @@ ModalTy TypeChecker::TypeCheckerImpl::SynLamExpr(ASTContext& ctx, LambdaExpr& le
     // While synthesizing the body of a lambda that is a direct argument of a generic call,
     // expressions carrying the lambda's contextual return type keep their ideal literal types
     // pending so generic type argument inference can unify them against the expected type.
-    FuncArgLambdaBodyGuard bodyGuard(ctx, le);
+    FuncArgLambdaBodyGuard bodyGuard(ctx, ctx.funcArgReachable.count(&le) > 0, deferLiterals);
     for (auto& node : le.funcBody->paramLists[0]->params) {
         CJC_NULLPTR_CHECK(node);
         ModalTy ty = Synthesize({ctx, SynPos::NONE}, node->type.get());
@@ -715,13 +711,32 @@ void TypeChecker::TypeCheckerImpl::InferLamExprModal(ASTContext& ctx, LambdaExpr
     }
 }
 
+ModalTy TypeChecker::TypeCheckerImpl::SynthesizeWithoutLambdaReturnContext(ASTContext& ctx, Node& node)
+{
+    auto expr = DynamicCast<Expr>(&node);
+    auto lambda = expr ? DynamicCast<LambdaExpr>(&UnwrapParenExpr(*expr)) : nullptr;
+    if (!lambda || !lambda->funcBody || ctx.funcArgReachable.count(lambda) == 0) {
+        return Synthesize({ctx, SynPos::EXPR_ARG}, &node);
+    }
+
+    // A speculative join can hide pending literals in its result type. Re-synthesize the body
+    // without deferral instead of defaulting or checking only the inferred function type.
+    ResetLambdaForReinfer(ctx, *lambda);
+    lambda->SetTy(SynLamExpr(ctx, *lambda, false));
+    ctx.SkipSynForCorrectTy(*lambda);
+    for (auto paren = DynamicCast<ParenExpr>(expr); paren; paren = DynamicCast<ParenExpr>(paren->expr.get())) {
+        ctx.RemoveTypeCheckCache(*paren);
+    }
+    return expr == lambda ? lambda->GetTy() : Synthesize({ctx, SynPos::EXPR_ARG}, expr);
+}
+
 bool TypeChecker::TypeCheckerImpl::ChkLamExpr(ASTContext& ctx, ModalTy target, LambdaExpr& le)
 {
     CJC_ASSERT(le.funcBody != nullptr && !le.funcBody->paramLists.empty());
     ClearInvalidTypeCheckCache(ctx, le, target);
     ctx.lastTargetTypeMap[&le] = target;
     if (target && target->IsAny()) {
-        le.SetTy(Synthesize({ctx, SynPos::EXPR_ARG}, &le));
+        le.SetTy(SynthesizeWithoutLambdaReturnContext(ctx, le));
         (void)ReplaceIdealTy(le);
         if (!le.GetTy().IsCorrect()) {
             return false;

@@ -1112,10 +1112,9 @@ bool TypeChecker::TypeCheckerImpl::NeedTryExternConversion(const Ty& target, con
 bool TypeChecker::TypeCheckerImpl::ChkWithExternConversion(ASTContext& ctx, Ty& target, Node& node)
 {
     ctx.targetTypeMap[&node] = {};
-    auto synTy = Synthesize({ctx, SynPos::EXPR_ARG}, &node);
+    auto synTy = SynthesizeWithoutLambdaReturnContext(ctx, node);
     bool isWellTyped = Ty::IsTyCorrect(synTy) && ReplaceIdealTy(node);
-    // Ideal types nested in the expression, e.g. in the body of a lambda argument of a generic call, are only replaced
-    // by checking it against its own type.
+    // Recheck other expressions whose synthesized type still contains pending literals.
     if (isWellTyped && synTy->HasIdealTy()) {
         isWellTyped = Check(ctx, node.GetTy(), &node);
     }
