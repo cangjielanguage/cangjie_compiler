@@ -171,7 +171,7 @@ std::pair<InitOrder, bool> AST2CHIR::SortGlobalVarDecl(const AST::Package& pkg)
     }
 
     auto analysis = GlobalDeclAnalysis(
-        diag, gim, kind, funcsAndVars, localConstVars, staticInitFuncInfoMap, outputCHIR, mergingSpecific);
+        diag, types, gim, kind, funcsAndVars, localConstVars, staticInitFuncInfoMap, outputCHIR, mergingSpecific);
     auto initOrder = analysis.Run(nodesWithDeps, fileAndVarMap, cachedInfo, localConstFuncs);
 
     // Local constants are always recompiled, including the declarations owning pattern initializers.
