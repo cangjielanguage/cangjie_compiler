@@ -45,6 +45,7 @@ void CGContext::Clear()
 {
     impl->Clear();
     cjStrings.clear();
+    mayHoldHeapRefCache.clear();
     generatedStructType.clear();
     globalsOfCompileUnit.clear();
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND

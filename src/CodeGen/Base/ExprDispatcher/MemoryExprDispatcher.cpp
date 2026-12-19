@@ -173,7 +173,7 @@ llvm::Value* HandleStoreExpr(IRBuilder2& irBuilder, const CHIR::Store& store)
             DeRef(*addr->GetType())->GetTypeArgs()[0]);
     }
     return irBuilder.CreateStore(valueVal, *(cgMod | addr), nullptr,
-        ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), store));
+        ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), irBuilder.GetCGModule(), store));
 }
 
 llvm::Value* GetElementRefOfOptionLikeT(
@@ -270,7 +270,7 @@ void HandleStoreElementRef(IRBuilder2& irBuilder, const CHIR::StoreElementRef& s
         auto tmp = irBuilder.BoxUnsizedStructThis(type, value->GetRawValue(), type.IsLocalRegion(chirBuilder));
         auto destAddr = irBuilder.CreateGEP(*place, path);
         irBuilder.CreateStore(CGValue(tmp, destAddr.GetCGType()->GetPointerElementType()), destAddr, nullptr,
-            ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), storeElementRef));
+            ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), irBuilder.GetCGModule(), storeElementRef));
     } else if (auto node = DynamicCast<CHIR::LocalVar*>(rhs);
                node && node->GetExpr()->IsConstantNull() && rhs->GetType()->IsClass()) {
         // If the source is null or class, do nothing.
@@ -284,7 +284,7 @@ void HandleStoreElementRef(IRBuilder2& irBuilder, const CHIR::StoreElementRef& s
                     llvm::Attribute::get(cgMod.GetLLVMContext(), CJ2C_ATTR));
         }
         irBuilder.CreateStore(*value, irBuilder.CreateGEP(*place, path), nullptr,
-            ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), storeElementRef));
+            ClassifyModalWrite(irBuilder.GetCGContext().GetCHIRBuilder(), irBuilder.GetCGModule(), storeElementRef));
     }
 }
 
