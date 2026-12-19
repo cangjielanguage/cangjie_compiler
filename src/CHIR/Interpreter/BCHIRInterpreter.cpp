@@ -114,8 +114,18 @@ const Bchir& BCHIRInterpreter::GetBchir() const
 void BCHIRInterpreter::Interpret()
 {
     CJC_ASSERT(pc == baseIndex);
+    // Bound constant-evaluation recursion without restricting the runtime interpreter
+    // or rejecting terminating computations with many instructions.
+    constexpr size_t maxConstEvalDepth = 65536;
     // no bound variables in the top-level thunk
     while (!interpreterError) {
+        if (isConstEval && interpStack.CtrlSize() > maxConstEvalDepth) {
+            auto sourcePc = interpStack.CtrlIsEmpty() ? pc : interpStack.CtrlTop().byteCodePtr;
+            FailWith(sourcePc, "constant evaluation exceeded its recursion depth limit",
+                DiagKind::sema_diag_report_error_message,
+                "constant evaluation exceeded its recursion depth limit (65536 calls)");
+            return;
+        }
         auto current = static_cast<OpCode>(bchir.Get(pc));
 #ifndef NDEBUG
         PrintDebugInfo(pc);
