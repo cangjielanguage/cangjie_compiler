@@ -495,11 +495,11 @@ void TypeChecker::TypeCheckerImpl::CheckImmutExtendInhertMutSuper(const Type& in
     if (!ed.GetTy().IsCorrect() || !ed.GetTy()->IsImmutableType()) {
         return;
     }
-    Ptr<Decl> target = inheritedType.GetTarget();
+    auto target = Ty::GetDeclPtrOfTy(inheritedType.GetTy());
     if (!target || target->astKind != ASTKind::INTERFACE_DECL || target->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
         return;
     }
-    auto id = StaticCast<InterfaceDecl*>(target);
+    auto id = StaticCast<InterfaceDecl>(target);
     for (auto& member : id->GetMemberDecls()) {
         if (member->astKind == ASTKind::PROP_DECL && member->TestAttr(Attribute::MUT)) {
             auto builder =
