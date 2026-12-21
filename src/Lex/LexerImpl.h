@@ -333,7 +333,7 @@ private:
     }
     bool CheckArraySize(size_t len, int32_t& ch);
     void CollectToken(const Token& token);
-    std::pair<Token, bool> ProcessIllegalCharValue(const char* pStart, size_t beginOffset);
+    std::pair<Token, bool> ProcessIllegalCharValue(const char* pStart, size_t beginOffset, int32_t quote);
     /**
      * Scan a unicode identifier at \p pStart, with first unicode char \p codePoint. \p codePoint may not be a valid
      * unicode value, issue a diagnostic in that case.

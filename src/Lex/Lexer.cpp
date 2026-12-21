@@ -1441,7 +1441,7 @@ std::pair<Token, bool> LexerImpl::ScanChar(const char* pStart, bool isByteLitera
     constexpr size_t beginOffset = 2;
     ReadUTF8Char();
     if (currentChar == quote || IsCurrentCharLineTerminator()) {
-        return ProcessIllegalCharValue(pStart, beginOffset);
+        return ProcessIllegalCharValue(pStart, beginOffset, quote);
     }
 
     if (currentChar == '\\') {
@@ -1476,11 +1476,11 @@ bool LexerImpl::ProcessIllegalRightQuotation(const char* pStart, int32_t quote)
     return true;
 }
 
-std::pair<Token, bool> LexerImpl::ProcessIllegalCharValue(const char* pStart, size_t beginOffset)
+std::pair<Token, bool> LexerImpl::ProcessIllegalCharValue(const char* pStart, size_t beginOffset, int32_t quote)
 {
-    // currentChar must be one of '\'' , '\r' , '\n'
-    CJC_ASSERT(currentChar == '\'' || IsCurrentCharLineTerminator());
-    if (currentChar == '\'') {
+    // currentChar must be one of the quotation mark, '\r' or '\n'
+    CJC_ASSERT(currentChar == quote || IsCurrentCharLineTerminator());
+    if (currentChar == quote) {
         // unexpected `'`
         if (success) {
             diag.DiagnoseRefactor(DiagKindRefactor::lex_expected_character_in_char_literal,
