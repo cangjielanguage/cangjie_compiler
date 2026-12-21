@@ -253,6 +253,9 @@ private:
     void ScanNumberExponentPart(const char* reasonPoint);
     Token ScanDotPrefixSymbol();
     Token ScanBackquotedIdentifier(const char* pStart);
+    bool ScanBackquotedIdentifierSegment(std::string& rawValue);
+    bool ScanBackquotedIdentifierSegments(std::string& rawValue);
+    Token MakeBackquotedIdentifierToken(const char* pStart, const std::string& rawValue, bool isPackageIdent);
     void ScanIdentifierOrKeyword(Token& res, const char* pStart);
     Token ScanSingleOrMultiLineString(const char* pStart);
     bool IsIllegalStartDecimalPart(const char* pStart, const char* pEnd) const;
