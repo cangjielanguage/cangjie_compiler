@@ -2208,9 +2208,15 @@ Lambda* Lambda::Clone(CHIRBuilder& builder, Block& parent) const
     parent.AppendExpression(newNode);
     newNode->GetResult()->AppendAttributeInfo(result->GetAttributeInfo());
     newNode->SetGenericDecl(genericDecl);
+    newNode->isCompileTimeValue = isCompileTimeValue;
+    // Keep the original link until the block-group copy can remap it without changing the source parameter.
+    newNode->paramDftValHostParam = paramDftValHostParam;
     auto newBody = GetBody()->Clone(builder, *newNode);
     for (auto p : GetParams()) {
-        builder.CreateParameter(p->GetType(), INVALID_LOCATION, *newNode);
+        auto newParam = builder.CreateParameter(p->GetType(), INVALID_LOCATION, *newNode);
+        if (auto defaultFunc = p->GetParamDftValFunc()) {
+            newParam->SetParamDftValFunc(*defaultFunc);
+        }
     }
     auto [blockIdx, exprIdx] = GetAllocExprOfRetVal(*GetBody());
     auto newRet = newBody->GetBlockByIdx(blockIdx)->GetExpressionByIdx(exprIdx)->GetResult();
