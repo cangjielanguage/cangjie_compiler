@@ -1410,3 +1410,25 @@ main() {}
     EXPECT_EQ(prop->identifier.Val(), "value");
 }
 #endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, MergedInterfaceBoundsDoNotTightenImplementationConstraint)
+{
+    instance->code = R"(
+interface Bound { func f(): Int64 }
+interface I1 { func foo<T>(x: T): Int64 }
+interface I2 { func foo<T>(x: T): Int64 where T <: Bound }
+class Invalid <: I1 & I2 {
+    public func foo<T>(x: T): Int64 where T <: Bound { 0 }
+}
+class Valid <: I1 & I2 {
+    public func foo<T>(x: T): Int64 { 0 }
+}
+main() {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 1U);
+    EXPECT_EQ(diagnostics.front().rKind, DiagKindRefactor::sema_generic_constraint_not_looser);
+}
+#endif

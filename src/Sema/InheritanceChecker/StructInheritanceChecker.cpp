@@ -241,19 +241,21 @@ namespace Cangjie {
 bool AreChildBoundsLooser(const std::unordered_set<DataTy>& parentUppers,
     const std::unordered_set<DataTy>& childUppers, TypeManager& typeManager)
 {
-    for (auto upper : childUppers) {
-        // At least one parent upperBounds is the subtype of child upperBound.
-        if (!std::any_of(parentUppers.begin(), parentUppers.end(),
-            [&typeManager, &upper](auto it) { return typeManager.IsSubtype(it, upper); })) {
-            return false;
-        }
+    if (childUppers.empty()) {
+        // An unconstrained child accepts every type allowed by any parent bound.
+        return true;
     }
-    for (auto upper : parentUppers) {
-        // Cannot exist any child upperBound that is the subtype of parent upperBound.
-        if (std::any_of(childUppers.begin(), childUppers.end(), [&typeManager, &upper](auto it) {
-            return !typeManager.IsTyEqual(it, upper) && typeManager.IsSubtype(it, upper);
-        })) {
-            return false;
+    if (parentUppers.empty()) {
+        // An unconstrained parent may pass any type, so a constrained child is stricter.
+        return false;
+    }
+    // Every bound inherited from any parent must be a subtype of every child bound, otherwise the child
+    // requires more than that parent guarantees (or is unrelated to an incomparable parent bound).
+    for (auto childUpper : childUppers) {
+        for (auto parentUpper : parentUppers) {
+            if (!typeManager.IsSubtype(parentUpper, childUpper)) {
+                return false;
+            }
         }
     }
     return true;

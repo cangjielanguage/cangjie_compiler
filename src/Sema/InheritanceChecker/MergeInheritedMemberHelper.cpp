@@ -64,6 +64,12 @@ void MergeUpperBounds(TypeManager& tyMgr, MemberSignature& src, const MemberSign
     TypeSubst typeMapping = tyMgr.GenerateGenericMappingFromGeneric(
         *RawStaticCast<FuncDecl*>(other.decl), *RawStaticCast<FuncDecl*>(src.decl));
     for (size_t i = 0; i < other.upperBounds.size(); ++i) {
+        // An unconstrained declaration (empty bound set) accepts all types. Merging it with a constrained
+        // declaration must keep the combined requirement unconstrained instead of tightening it.
+        if (src.upperBounds[i].empty() || other.upperBounds[i].empty()) {
+            src.upperBounds[i].clear();
+            continue;
+        }
         for (auto upper : other.upperBounds[i]) {
             src.upperBounds[i].emplace(tyMgr.GetInstantiatedTy(upper, typeMapping));
         }
