@@ -243,6 +243,7 @@ ERROR(sema_illegal_scope_use_of_annotation, "'%s' can only be used in top-level 
 
 // CFFI
 ERROR(sema_invalid_cfunc_return_type, "return type of CFunc must be instantiated with CType")
+ERROR(sema_cfunc_cannot_capture_generic, "cannot capture generic parameter '%s' in CFunc lambda expression")
 
 // Unit test
 ERROR(sema_mock_disabled,

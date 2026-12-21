@@ -167,6 +167,179 @@ inline Range GetFuncBodyRange(const FuncBody& fb, const Type& type)
     CJC_NULLPTR_CHECK(fd);
     return MakeRange(fd->identifier);
 }
+
+bool IsStaticFuncOrPropOfNominalType(const Decl& target)
+{
+    return target.TestAttr(Attribute::STATIC) && target.IsFuncOrProp() && target.outerDecl != nullptr &&
+        target.outerDecl->IsNominalDecl() && target.outerDecl->GetTy().IsCorrect();
+}
+
+// A static variable is loaded by CHIR directly from its global symbol (TranslateStaticTargetOrPackageMemberAccess),
+// which ignores the qualified base expression, and the variable's type cannot depend on the enclosing generic
+// parameters. So external generic parameters written in the qualification of a static variable, e.g. the 'T' in
+// Box<T>.c, cannot leak into the lifted CFunc lambda and should match unqualified access. Enum constructors are
+// also VarDecls but must stay rejected as they build the generic enum type.
+bool IsStaticVarOfNominalType(const Decl& target)
+{
+    return target.astKind == ASTKind::VAR_DECL && target.TestAttr(Attribute::STATIC) &&
+        !target.TestAttr(Attribute::ENUM_CONSTRUCTOR) && target.outerDecl != nullptr &&
+        target.outerDecl->IsNominalDecl();
+}
+
+// Resolve the type used to access a static member. Explicit qualification keeps the written type, while
+// unqualified access promotes the enclosing type when needed.
+std::set<DataTy> ResolveStaticMemberParentTys(
+    const ASTContext& ctx, TypeManager& typeManager, const NameReferenceExpr& nre, DataTy targetOuterTy)
+{
+    if (auto ma = DynamicCast<const MemberAccess*>(&nre); ma && ma->baseExpr && ma->baseExpr->GetTy().IsCorrect()) {
+        // Explicit qualification must inspect the type as written. Promoting D<T> to a non-generic base P
+        // would hide the external generic parameter that still appears in the lifted CFunc lambda.
+        return {ma->baseExpr->GetTy().Ty()};
+    }
+    Promotion promote(typeManager);
+    if (auto curDecl = GetCurInheritableDecl(ctx, nre.scopeName); curDecl && curDecl->GetTy().IsCorrect()) {
+        auto promoted = promote.Promote(curDecl->GetTy().Ty(), targetOuterTy);
+        if (!promoted.empty()) {
+            return promoted;
+        }
+    }
+    if (nre.matchedParentTy && nre.matchedParentTy.IsCorrect()) {
+        return {nre.matchedParentTy.Ty()};
+    }
+    return {};
+}
+
+std::string GenericParamDisplayName(DataTy genericTy)
+{
+    if (!genericTy) {
+        return {};
+    }
+    if (auto gen = DynamicCast<GenericsTy*>(genericTy); gen && gen->decl && !gen->decl->identifier.Empty()) {
+        return gen->decl->identifier.Val();
+    }
+    return genericTy->String();
+}
+
+std::set<const GenericParamDecl*> CollectLambdaGenericParams(const LambdaExpr& le)
+{
+    std::set<const GenericParamDecl*> params;
+    ConstWalker(&le, [&params](Ptr<const Node> node) {
+        if (node->astKind == ASTKind::GENERIC_PARAM_DECL) {
+            params.insert(static_cast<const GenericParamDecl*>(node.get()));
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+    return params;
+}
+
+std::set<std::string> CollectExternalGenericParamNames(
+    DataTy ty, const std::set<const GenericParamDecl*>& internalParams)
+{
+    std::set<std::string> names;
+    if (!ty || !ty->HasGeneric()) {
+        return names;
+    }
+    for (auto& genericTy : ty->GetGenericTyArgs()) {
+        auto genericDataTy = genericTy.Ty();
+        if (!genericDataTy) {
+            continue;
+        }
+        auto gen = DynamicCast<GenericsTy*>(genericDataTy);
+        if (gen && gen->decl && internalParams.count(gen->decl) > 0) {
+            continue;
+        }
+        names.emplace(GenericParamDisplayName(genericDataTy));
+    }
+    return names;
+}
+
+std::set<std::string> CollectExternalGenericParamNames(
+    const std::set<DataTy>& tys, const std::set<const GenericParamDecl*>& internalParams)
+{
+    std::set<std::string> names;
+    for (auto ty : tys) {
+        names.merge(CollectExternalGenericParamNames(ty, internalParams));
+    }
+    return names;
+}
+
+std::set<std::string> CollectStaticMemberGenericParamNames(const ASTContext& ctx, TypeManager& typeManager,
+    const NameReferenceExpr& nre, const Decl& target, const std::set<const GenericParamDecl*>& internalParams)
+{
+    auto decl = &target;
+    if (auto fd = DynamicCast<const FuncDecl*>(decl); fd && fd->propDecl) {
+        decl = fd->propDecl;
+    }
+    if (!IsStaticFuncOrPropOfNominalType(*decl)) {
+        return {};
+    }
+    auto parentTys = ResolveStaticMemberParentTys(ctx, typeManager, nre, decl->outerDecl->DataTy());
+    auto names = CollectExternalGenericParamNames(parentTys, internalParams);
+    if (!names.empty()) {
+        // Children of a diagnosed reference are skipped, so also collect external generic parameters
+        // from explicit type arguments, e.g. Box<T>.s<U>().
+        for (auto& type : nre.typeArguments) {
+            if (type && type->GetTy().IsCorrect()) {
+                names.merge(CollectExternalGenericParamNames(type->DataTy(), internalParams));
+            }
+        }
+    }
+    return names;
+}
+
+void DiagnoseGenericParamNames(DiagnosticEngine& diag, const Node& node, const std::set<std::string>& names)
+{
+    for (auto& name : names) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_cfunc_cannot_capture_generic, node, name);
+    }
+}
+
+bool DiagnoseExternalGenericUseInNode(const ASTContext& ctx, TypeManager& typeManager, DiagnosticEngine& diag,
+    Node& node, const std::set<const GenericParamDecl*>& internalParams)
+{
+    if (auto nre = DynamicCast<NameReferenceExpr*>(&node); nre && nre->GetTarget()) {
+        if (IsStaticVarOfNominalType(*nre->GetTarget())) {
+            // Skip the children so the generic parameters of the qualifying type are not diagnosed.
+            // The qualification of a static variable contains no other construct to check.
+            return true;
+        }
+        auto names = CollectStaticMemberGenericParamNames(ctx, typeManager, *nre, *nre->GetTarget(), internalParams);
+        if (!names.empty()) {
+            DiagnoseGenericParamNames(diag, *nre, names);
+            return true;
+        }
+    }
+    if (auto re = DynamicCast<RefExpr*>(&node); re) {
+        if (auto target = re->GetTarget();
+            target && target->astKind == ASTKind::VAR_DECL && target->TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
+            // An unqualified enum constructor inside its generic enum materializes the generic enum type.
+            auto names = CollectExternalGenericParamNames(re->DataTy(), internalParams);
+            if (!names.empty()) {
+                DiagnoseGenericParamNames(diag, *re, names);
+                return true;
+            }
+        }
+        if (auto gpd = DynamicCast<GenericParamDecl*>(re->GetTarget()); gpd && internalParams.count(gpd) == 0) {
+            auto name = !gpd->identifier.Empty() ? gpd->identifier.Val() : GenericParamDisplayName(re->DataTy());
+            diag.DiagnoseRefactor(DiagKindRefactor::sema_cfunc_cannot_capture_generic, *re, name);
+            return true;
+        }
+    }
+    if (Is<Type>(node)) {
+        auto names = CollectExternalGenericParamNames(node.DataTy(), internalParams);
+        if (!names.empty()) {
+            DiagnoseGenericParamNames(diag, node, names);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsNestedCFuncLambda(const Node& node)
+{
+    auto le = DynamicCast<const LambdaExpr*>(&node);
+    return le && le->GetTy().IsCorrect() && le->GetTy()->IsCFunc();
+}
 } // namespace
 
 Attribute TypeChecker::TypeCheckerImpl::GetDefaultABI()
@@ -209,6 +382,42 @@ void TypeChecker::TypeCheckerImpl::CheckInvalidRefInCFunc(
     }
 }
 
+void TypeChecker::TypeCheckerImpl::CheckCFuncLambdaExternalGenerics(const ASTContext& ctx, AST::Node& node)
+{
+    Walker(&node, [&ctx, this](Ptr<Node> cur) {
+        if (auto le = DynamicCast<LambdaExpr*>(cur); le && le->GetTy().IsCorrect() && le->GetTy()->IsCFunc()) {
+            CheckCFuncLambdaBodyGenerics(ctx, *le);
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+}
+
+void TypeChecker::TypeCheckerImpl::CheckCFuncLambdaBodyGenerics(const ASTContext& ctx, const AST::LambdaExpr& le)
+{
+    if (!le.funcBody || !le.funcBody->body) {
+        return;
+    }
+    auto internalParams = CollectLambdaGenericParams(le);
+    std::function<void(Node&)> analyze = [&](Node& root) {
+        Walker walker(&root, [&](Ptr<Node> node) -> VisitAction {
+            if (!node || CheckLegalityOfReferenceIsSkip(node) || IsNestedCFuncLambda(*node)) {
+                // A nested CFunc lambda is checked by its own traversal against its own declared generics.
+                return VisitAction::SKIP_CHILDREN;
+            }
+            if (auto expr = DynamicCast<Expr*>(node); expr && expr->desugarExpr) {
+                analyze(*expr->desugarExpr);
+                return VisitAction::SKIP_CHILDREN;
+            }
+            if (DiagnoseExternalGenericUseInNode(ctx, typeManager, diag, *node, internalParams)) {
+                return VisitAction::SKIP_CHILDREN;
+            }
+            return VisitAction::WALK_CHILDREN;
+        });
+        walker.Walk();
+    };
+    analyze(*le.funcBody->body);
+}
+
 void TypeChecker::TypeCheckerImpl::CheckInvalidRefInCFunc(const ASTContext& ctx, const AST::RefExpr& re) const
 {
     if (!IsInCFunc(ctx, re)) {
@@ -221,9 +430,9 @@ void TypeChecker::TypeCheckerImpl::CheckInvalidRefInCFunc(const ASTContext& ctx,
     }
 }
 
-bool TypeChecker::TypeCheckerImpl::IsInCFunc(const ASTContext& ctx, const AST::RefExpr& re) const
+bool TypeChecker::TypeCheckerImpl::IsInCFunc(const ASTContext& ctx, const AST::Node& node) const
 {
-    Symbol* curFuncSym = ScopeManager::GetCurSymbolByKind(SymbolKind::FUNC_LIKE, ctx, re.scopeName);
+    Symbol* curFuncSym = ScopeManager::GetCurSymbolByKind(SymbolKind::FUNC_LIKE, ctx, node.scopeName);
     while (curFuncSym && curFuncSym->scopeName.length() > 0) {
         if (auto le = DynamicCast<LambdaExpr*>(curFuncSym->node);
             le && le->GetTy().IsCorrect() && le->GetTy()->IsCFunc()) {

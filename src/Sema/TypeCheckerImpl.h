@@ -1856,9 +1856,14 @@ private:
     void CheckCFuncReturnType(const AST::Type& type);
     void UnsafeCheck(const AST::FuncBody& fb);
     void CheckCTypeMember(const AST::Decl& decl);
-    bool IsInCFunc(const ASTContext& ctx, const AST::RefExpr& re) const;
+    bool IsInCFunc(const ASTContext& ctx, const AST::Node& node) const;
     void CheckInvalidRefInCFunc(const ASTContext& ctx, const AST::RefExpr& re) const;
     void CheckInvalidRefInCFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& target) const;
+    // Diagnose uses of generic parameters declared outside a CFunc lambda body, which is lifted to a top-level
+    // C-ABI function and cannot reference the enclosing generic context.
+    void CheckCFuncLambdaExternalGenerics(const ASTContext& ctx, AST::Node& node);
+    // Check one CFunc lambda body, ignoring generic parameters declared inside the lambda itself.
+    void CheckCFuncLambdaBodyGenerics(const ASTContext& ctx, const AST::LambdaExpr& le);
     void CheckEnumFuncDeclIsCStructParam(const AST::FuncDecl& funcDecl);
     bool CheckMatchExprNoSelectorExhaustiveness(AST::MatchExpr& me, bool hasDefault);
     void SetFuncDeclConstructorCall(AST::FuncDecl& fd) const;

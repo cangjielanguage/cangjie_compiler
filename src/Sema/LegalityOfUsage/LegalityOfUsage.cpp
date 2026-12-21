@@ -153,6 +153,7 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfUsage(ASTContext& ctx, AST::Pa
     {
         Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckLegalityOfReference");
         CheckLegalityOfReference(ctx, pkg);
+        CheckCFuncLambdaExternalGenerics(ctx, pkg);
     }
     {
         Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckStaticMembersWithGeneric");
