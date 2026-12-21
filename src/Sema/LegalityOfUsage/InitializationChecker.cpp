@@ -660,7 +660,8 @@ void InitializationChecker::CheckInitInClassDecl(const ClassDecl& cd)
     std::set<Ptr<Decl>> superClasses;
     for (auto& it : cd.inheritedTypes) {
         CJC_NULLPTR_CHECK(it);
-        if (auto superClass = DynamicCast<ClassDecl*>(it->GetTarget()); superClass) {
+        auto target = Ty::GetDeclPtrOfTy(it->GetTy());
+        if (auto superClass = DynamicCast<ClassDecl>(target)) {
             if (IsDeclaredInSameFile(cd, *superClass)) {
                 // Since static variables in same file are initialized in the definition order,
                 // if the super class is defined in same file,
@@ -670,7 +671,7 @@ void InitializationChecker::CheckInitInClassDecl(const ClassDecl& cd)
             CheckInitialization(superClass);
             GetNonFuncDeclsInSuperClass(*superClass, superClassNonFuncDecls, superClasses);
         }
-        if (auto superInterface = DynamicCast<InterfaceDecl*>(it->GetTarget()); superInterface) {
+        if (auto superInterface = DynamicCast<InterfaceDecl>(target)) {
             CheckInitialization(superInterface);
         }
     }
@@ -900,7 +901,10 @@ bool InitializationChecker::CheckInitInRefExpr(const RefExpr& re)
             diag.DiagnoseRefactor(DiagKindRefactor::sema_undefined_variable, re, re.ref.identifier.Val());
             return false;
         } else if (!target->TestAttr(Attribute::INITIALIZED)) {
-            if (initVarsAfterTerminator.count(ScopeManagerApi::GetScopeGateName(re.scopeName)) != 0) {
+            // Only the variable assigned after the terminator itself is accepted, not every uninitialized variable
+            // of the scope.
+            auto initedVars = initVarsAfterTerminator.find(ScopeManagerApi::GetScopeGateName(re.scopeName));
+            if (initedVars != initVarsAfterTerminator.end() && initedVars->second.count(target) != 0) {
                 return true;
             } else if (IsInDifferentFunction(ctx, re, *target)) {
                 // Definition and usage is not in same declaration (usage is not in constructor/member decl).
@@ -2022,12 +2026,10 @@ void InitializationChecker::GetNonFuncDeclsInSuperClass(
         }
     }
     for (auto& it : cd.inheritedTypes) {
-        if (auto superClass = DynamicCast<ClassDecl*>(it->GetTarget()); superClass) {
-            if (superClasses.find(superClass) != superClasses.end()) {
-                superClasses.insert(superClass);
+        if (auto superClass = DynamicCast<ClassDecl>(Ty::GetDeclPtrOfTy(it->GetTy()))) {
+            // Visit each ancestor once, so that fields of grandparent and above are collected as well.
+            if (superClasses.insert(superClass).second) {
                 GetNonFuncDeclsInSuperClass(*superClass, superClassNonFuncDecls, superClasses);
-            } else {
-                return;
             }
         }
     }

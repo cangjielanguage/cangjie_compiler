@@ -63,6 +63,8 @@ private:
         MemberMap& inheritedMembers, const MemberSignature& child, bool inheritedInterfaces = false);
     bool RequiresExplicitImplementation(
         const MemberSignature& parent, const MemberSignature& child, bool isInheritedInterface) const;
+    bool TryMergeInterfaceFunctionConstraints(const MemberSignature& parent, const MemberSignature& child,
+        MemberSignature& updated, bool& replaceParent) const;
     bool ComputeInconsistentTypes(const MemberSignature& child, const MemberSignature& parent, MemberSignature& updated,
         bool inheritedInterfaces, std::vector<AST::ModalTy>& inconsistentTypes) const;
     void ComputeInconsistentPropTypes(const MemberSignature& child, const MemberSignature& parent,
@@ -217,6 +219,9 @@ private:
 };
 
 std::vector<std::unordered_set<DataTy>> GetAllGenericUpperBounds(TypeManager& tyMgr, const Decl& decl);
+
+bool AreChildBoundsLooser(const std::unordered_set<DataTy>& parentUppers,
+    const std::unordered_set<DataTy>& childUppers, TypeManager& typeManager);
 
 void CheckGenericTypeBoundsMapped(const Decl& parent, const Decl& child,
     std::vector<std::unordered_set<DataTy>> parentBounds, std::vector<std::unordered_set<DataTy>> childBounds,

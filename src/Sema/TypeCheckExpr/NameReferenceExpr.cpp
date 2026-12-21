@@ -845,6 +845,7 @@ void TypeChecker::TypeCheckerImpl::InferCFuncExpr(ASTContext& ctx, NameReference
         paramTys.push_back(param->GetTy());
     }
     funcType->retType->SetTy(GetTyFromASTType(ctx, funcType->retType.get()));
+    CheckCFuncSignature(*funcType);
     ModalTy retTy = funcType->retType->GetTy();
     auto resTy = typeManager.GetFunctionTy(std::move(paramTys), retTy, {.isC = true});
     funcType->SetTy({resTy});
