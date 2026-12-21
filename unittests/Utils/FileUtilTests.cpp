@@ -8,7 +8,6 @@
 #include <chrono>
 #include <climits>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -16,6 +15,7 @@
 #include <vector>
 
 #ifdef _WIN32
+#include "WindowsPath.h"
 #include <direct.h>
 #include <process.h>
 #include <windows.h>
@@ -369,6 +369,17 @@ TEST(FileUtilExtraTest, RemoveRejectsSystemFiles)
 
     ASSERT_NE(SetFileAttributesA(file.c_str(), FILE_ATTRIBUTE_NORMAL), 0);
     EXPECT_TRUE(Remove(file));
+}
+#endif
+
+#ifdef _WIN32
+TEST(FileUtilExtraTest, WindowsPathLengthRequiresSpaceForTerminator)
+{
+    constexpr size_t capacity = MAX_PATH;
+    EXPECT_FALSE(Utils::IsCompleteWindowsPath(0, capacity));
+    EXPECT_TRUE(Utils::IsCompleteWindowsPath(capacity - 1, capacity));
+    EXPECT_FALSE(Utils::IsCompleteWindowsPath(capacity, capacity));
+    EXPECT_FALSE(Utils::IsCompleteWindowsPath(capacity + 1, capacity));
 }
 #endif
 

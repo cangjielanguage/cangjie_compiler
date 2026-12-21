@@ -14,11 +14,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <map>
-#include <numeric>
-#include <unordered_map>
+#include <queue>
 #include <unordered_set>
 
-#include "cangjie/AST/AttributePack.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Types.h"
 #include "cangjie/AST/Utils.h"
@@ -369,65 +367,71 @@ void StructInheritanceChecker::Check()
     Native::FFI::ObjC::GenerateObjCForeignAbstractStub(this->structInheritedMembers);
 }
 
+/// Check declared members against visible and hidden inherited members. Report override and FFI errors and mark
+/// invalid declarations as needed. Merge signatures and conflicts into visibleMembers only.
+void StructInheritanceChecker::CheckAndMergeDeclaredMembers(
+    const InheritableDecl& decl, MemberMap& visibleMembers, const MemberMap& invisibleMembers)
+{
+    for (auto& member : decl.GetMemberDecls()) {
+        if (!member->GetTy().IsCorrect() || !member->outerDecl || member->TestAttr(Attribute::CONSTRUCTOR)) {
+            continue;
+        }
+        MemberSignature signature{member, member->DataTy(), decl.DataTy(), GetThisParamModal(*member), nullptr,
+            GetAllGenericUpperBounds(typeManager, *member)};
+        auto checkInherited = [&](const MemberMap& members) {
+            auto [begin, end] = members.equal_range(member->identifier);
+            for (auto it = begin; it != end; ++it) {
+                CheckInheritedMember(it->second, signature);
+            }
+        };
+        checkInherited(visibleMembers);
+        checkInherited(invisibleMembers);
+        UpdateInheritedMemberIfNeeded(visibleMembers, signature);
+    }
+}
+
+/// Recursively check decl and its bases, tracking active declarations in checkingDecls. Report inheritance errors,
+/// mark implementations and cache inheritable members in structInheritedMembers. Skip cached declarations.
 void StructInheritanceChecker::CheckMembersWithInheritedDecls(const InheritableDecl& decl)
 {
     if (structInheritedMembers.count(&decl) > 0) {
         return;
     }
     checkingDecls.push_back(&decl);
-    MemberMap interfaceMembers = GetAndCheckInheritedInterfaces(decl);
-    MemberMap instanceMembers = GetAndCheckInheritedMembers(decl);
-    auto [visibleExtendMembers, invisibleMembers] = GetVisibleExtendMembersForExtend(decl);
-    // 0. Merge inherited members for extend decl. Must merge 'instanceMembers' to 'visibleExtendMembers'.
-    // 'instanceMembers' will replace any interface members in 'visibleExtendMembers'.
-    MergeInheritedMembers(visibleExtendMembers, instanceMembers, decl.DataTy());
-    // Spec check: "The exported extension cannot indirectly export the functions of the non-exported extension."
-    for (auto& interface : interfaceMembers) {
-        CheckExtendExportDependence(decl, interface.second, visibleExtendMembers);
+    auto interfaceMembers = GetAndCheckInheritedInterfaces(decl);
+    auto instanceMembers = GetAndCheckInheritedMembers(decl);
+    auto [visibleMembers, invisibleMembers] = GetVisibleExtendMembersForExtend(decl);
+
+    // Instance members take precedence over defaults from visible extensions.
+    MergeInheritedMembers(visibleMembers, instanceMembers, decl.DataTy());
+    for (const auto& entry : interfaceMembers) {
+        CheckExtendExportDependence(decl, entry.second, visibleMembers);
     }
-    // 1. Merge & check members inherited in from super class or extended type of extend decl first.
-    for (auto& member : decl.GetMemberDecls()) {
-        if (!member->GetTy().IsCorrect() || !member->outerDecl || member->TestAttr(Attribute::CONSTRUCTOR)) {
-            continue;
+    CheckAndMergeDeclaredMembers(decl, visibleMembers, invisibleMembers);
+
+    for (auto& entry : interfaceMembers) {
+        auto& member = entry.second;
+        member.isInheritedInterface = true;
+        if (!member.conflictingProp) {
+            CheckInheritedInterfaces(member, visibleMembers);
         }
-        std::pair<MemberMap::const_iterator, MemberMap::const_iterator> inherited =
-            visibleExtendMembers.equal_range(member->identifier);
-        MemberSignature memberSig{
-            member, member->DataTy(), decl.DataTy(), GetThisParamModal(*member), nullptr,
-            GetAllGenericUpperBounds(typeManager, *member)};
-        for (auto it = inherited.first; it != inherited.second; ++it) {
-            CheckInheritedMember(it->second, memberSig);
-        }
-        std::pair<MemberMap::const_iterator, MemberMap::const_iterator> invisibleMatches =
-            invisibleMembers.equal_range(member->identifier);
-        for (auto it = invisibleMatches.first; it != invisibleMatches.second; ++it) {
-            CheckInheritedMember(it->second, memberSig);
-        }
-        memberSig = UpdateInheritedMemberIfNeeded(visibleExtendMembers, memberSig);
     }
-    // When processing extend decl, do not report error for interface implementation.
-    // 2. Check whether every interface is implemented.
-    for (auto& interface : interfaceMembers) {
-        interface.second.isInheritedInterface = true;
-        CheckInheritedInterfaces(interface.second, visibleExtendMembers);
+    MergeInheritedMembers(interfaceMembers, visibleMembers, decl.DataTy());
+    // Keep conflicting properties through override matching, then avoid cascading unimplemented-member diagnostics.
+    Utils::EraseIf(interfaceMembers, [](const auto& entry) { return entry.second.conflictingProp != nullptr; });
+    for (const auto& entry : interfaceMembers) {
+        DiagnoseForOverriddenMember(entry.second);
     }
-    // 3. Merge final inherited members. 'visibleExtendMembers' is merged to 'interfaceMembers'.
-    // merge inherited (including abstract) members to this set, drop overriden ones.
-    MergeInheritedMembers(interfaceMembers, visibleExtendMembers, decl.DataTy());
-    for (const auto& memberSig : std::as_const(interfaceMembers)) {
-        DiagnoseForOverriddenMember(memberSig.second);
-    }
-    // 4. Check unimplemented interface function.
-    // in this step any unimplemented member in interfaceMembers is an error (except this is abstract class).
     DiagnoseForUnimplementedInterfaces(interfaceMembers, decl);
     RemoveMembersShouldNotInherit(interfaceMembers);
     checkingDecls.pop_back();
-    // Unset local checking status.
-    for (auto& member : interfaceMembers) {
-        member.second.isInheritedInterface = false;
-        member.second.extendDecl = nullptr;
+
+    // Interface and extension origins are local to this check.
+    for (auto& entry : interfaceMembers) {
+        entry.second.isInheritedInterface = false;
+        entry.second.extendDecl = nullptr;
     }
-    structInheritedMembers.emplace(&decl, interfaceMembers);
+    structInheritedMembers.emplace(&decl, std::move(interfaceMembers));
 }
 
 /**
@@ -722,7 +726,7 @@ std::pair<MemberMap, MemberMap> StructInheritanceChecker::GetVisibleExtendMember
             auto structTy = typeManager.GetInstantiatedTy(extend->DataTy(), typeMapping);
             MemberSignature sig{edMember, memberTy, structTy, GetThisParamModal(*edMember), extend,
                 GetAllGenericUpperBounds(typeManager, *edMember)};
-            (void)UpdateInheritedMemberIfNeeded(extendMap, sig);
+            UpdateInheritedMemberIfNeeded(extendMap, sig);
         }
     }
     MergeInheritedMembers(interfaceMembers, extendMembers, ed->extendedType->DataTy());
@@ -780,6 +784,21 @@ void StructInheritanceChecker::CheckInheritedMember(
     CheckNativeFFI(parent, child);
 }
 
+void StructInheritanceChecker::DiagnosePropertyMutabilityConflict(const MemberSignature& member, const Node& node) const
+{
+    if (!member.conflictingProp) {
+        return;
+    }
+    const auto decl = DynamicCast<Decl>(&node);
+    auto range = decl ? MakeRange(decl->identifier) : MakeRange(node.begin, node.end);
+    auto diagnostic = diag.DiagnoseRefactor(DiagKindRefactor::sema_inherit_prop_mut_conflict, node, range,
+        member.decl->identifier.Val());
+    for (auto prop : {StaticCast<PropDecl>(member.decl), member.conflictingProp.get()}) {
+        diagnostic.AddNote(*prop, MakeRange(prop->identifier),
+            prop->isVar ? "mutable property declared here" : "read-only property declared here");
+    }
+}
+
 void StructInheritanceChecker::DiagnoseInheritedInsconsistType(const MemberSignature& member, const Node& node) const
 {
     CJC_ASSERT(!member.inconsistentTypes.empty() && member.decl->IsFuncOrProp());
@@ -832,7 +851,8 @@ void StructInheritanceChecker::DiagnoseForConflictInheritance(
     for (const auto& identifier : std::as_const(names)) {
         auto found = members.equal_range(identifier);
         for (auto it = found.first; it != found.second; ++it) {
-            auto member = it->second;
+            const auto& member = it->second;
+            DiagnosePropertyMutabilityConflict(member, decl);
             if (!member.inconsistentTypes.empty() && member.decl->astKind == ASTKind::PROP_DECL) {
                 // when all conflict types of prop have the same data type, no error need report.
                 std::set<DataTy> conflictTypes{};

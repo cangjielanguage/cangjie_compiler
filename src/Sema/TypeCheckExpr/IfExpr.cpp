@@ -80,10 +80,7 @@ ModalTy TypeChecker::TypeCheckerImpl::SynIfExpr(const CheckerContext& ctx, IfExp
             diag.Diagnose(ie, DiagKind::sema_diag_report_error_message, errMsg).AddNote(*optErrs);
         }
     }
-    if (ie.TyMode().local == Mode::FULL && !typeManager.IsCopyType(ie.DataTy()) &&
-        HasExternalLocalBranch(ctx.Ctx(), ie)) {
-        ie.SetTy(ie.GetTy().With(ModalInfo{Mode::HALF}));
-    }
+    ie.SetTy(AdjustBranchResultMode(ctx.Ctx(), ie, ie.GetTy()));
     return ie.GetTy();
 }
 
@@ -272,11 +269,6 @@ bool TypeChecker::TypeCheckerImpl::ChkIfExprTwoBranches(ASTContext& ctx, ModalTy
         return true;
     }
     auto ty = JoinCopyBranches(target, {ie.thenBody->GetTy(), ie.elseBody->GetTy()}, ie.curFile);
-    // A result branch that may be an external @local! makes the whole if an @local? value.
-    if (ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
-        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, ie)) {
-        ty = ty.With(ModalInfo{Mode::HALF});
-    }
-    ie.SetTy(ty);
+    ie.SetTy(AdjustBranchResultMode(ctx, ie, ty));
     return true;
 }

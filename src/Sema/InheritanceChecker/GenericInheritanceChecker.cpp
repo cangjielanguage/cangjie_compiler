@@ -11,18 +11,13 @@
  */
 #include "StructInheritanceChecker.h"
 
-#include "cangjie/AST/Match.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Types.h"
-#include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
 #include "cangjie/Sema/TypeManager.h"
 
-#include "TypeCheckUtil.h"
-
 using namespace Cangjie;
 using namespace AST;
-using namespace TypeCheckUtil;
 
 namespace {
 Ptr<Ty> GetSmallestClassTy(TypeManager& tyMgr, const std::set<Ptr<Ty>>& uppers)
@@ -92,6 +87,7 @@ void StructInheritanceChecker::CheckUpperBoundsConfliction(const Generic& generi
         }
         // 4. Report for members which have conflict upperbounds.
         for (auto& [_, member] : std::as_const(inheritedMembers)) {
+            DiagnosePropertyMutabilityConflict(member, *gc);
             if (member.inconsistentTypes.empty()) {
                 continue;
             }

@@ -4,13 +4,14 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-#include <iostream>
+#include <algorithm>
+#include <memory>
+#include <sstream>
 #include <string>
 
 #include "gtest/gtest.h"
 
 #include "cangjie/Basic/DiagnosticEmitter.h"
-#include "cangjie/Basic/Print.h"
 #include "cangjie/Basic/StringConvertor.h"
 #include "cangjie/Basic/Utils.h"
 #include "cangjie/Lex/Lexer.h"
@@ -907,6 +908,49 @@ TEST_F(LexerTest, UTF8ToCodepoint)
     std::vector<uint32_t> codepoint = {20013, 25991, 20013, 9};
     auto vec = StringConvertor::UTF8ToCodepoint(StringConvertor::Normalize(utf8));
     ASSERT_TRUE(std::equal(vec.begin(), vec.end(), codepoint.begin()));
+}
+
+TEST(StringConvertorTest, TruncatedUtf8)
+{
+    constexpr uint32_t replacement = 0xFFFD;
+    for (const std::string sequence : {"\xC2\xA2", "\xE4\xB8\xAD", "\xF0\x9F\x98\x80"}) {
+        for (size_t size = 1; size < sequence.size(); ++size) {
+            const auto decoded = StringConvertor::UTF8ToCodepoint("a" + sequence.substr(0, size));
+            std::vector<uint32_t> expected(size, replacement);
+            expected.insert(expected.begin(), 'a');
+            EXPECT_EQ(decoded, expected);
+        }
+    }
+}
+
+TEST(StringConvertorTest, IllegalUtf8PreservesFollowingText)
+{
+    constexpr uint32_t replacement = 0xFFFD;
+    for (const std::string bytes : {"\x80", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xF8", "\xFC", "\xFF"}) {
+        std::vector<uint32_t> expected(bytes.size(), replacement);
+        expected.push_back('z');
+        EXPECT_EQ(StringConvertor::UTF8ToCodepoint(bytes + "z"), expected);
+    }
+    EXPECT_EQ(StringConvertor::UTF8ToCodepoint("\xE2x\x80"), (std::vector<uint32_t>{replacement, 'x', replacement}));
+}
+
+TEST(StringConvertorTest, UnicodeScalarBoundaries)
+{
+    const std::vector<uint32_t> points{0, 0x7F, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF};
+    const auto value = StringConvertor::Normalize(
+        R"(\u{0}\u{7f}\u{80}\u{7ff}\u{800}\u{D7FF}\u{E000}\u{ffff}\u{10000}\u{0010FFFF})");
+    EXPECT_EQ(StringConvertor::UTF8ToCodepoint(value), points);
+    EXPECT_TRUE(StringConvertor::UTF8ToCodepoint("").empty());
+}
+
+TEST(StringConvertorTest, InvalidUnicodeEscapes)
+{
+    for (const std::string escape : {R"(\u{})", R"(\u{D800})", R"(\u{dfff})", R"(\u{110000})", R"(\u{FFFFFFFF})",
+        R"(\u{100000000})", R"(\u{000000041})", R"(\u{41)"}) {
+        EXPECT_EQ(StringConvertor::Normalize(escape + "z"), "\xEF\xBF\xBDz");
+        EXPECT_EQ(StringConvertor::Normalize(escape, true), escape);
+    }
+    EXPECT_EQ(StringConvertor::Normalize(R"(\u{)"), "\xEF\xBF\xBD");
 }
 
 TEST_F(LexerTest, Diagnose)

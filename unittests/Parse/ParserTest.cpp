@@ -3052,6 +3052,28 @@ TEST(ParserTestWarningAboutNewline, ExprNlExpr)
     }
 }
 
+TEST(ParserTestStringLiteral, RecoverMalformedUnicode)
+{
+    constexpr uint32_t replacement = 0xFFFD;
+    // The lexer retains the delimiters of a string containing an illegal UTF-8 byte.
+    const std::vector<std::pair<std::string, std::vector<uint32_t>>> cases{
+        {"\"a\xF0\"", {'"', 'a', replacement, '"'}},
+        {R"("a\u{D800}")", {'a', replacement}},
+        {R"("a\u{100000000}")", {'a', replacement}},
+    };
+    for (const auto& [code, expected] : cases) {
+        SCOPED_TRACE(code);
+        SourceManager sm;
+        DiagnosticEngine diag;
+        diag.SetSourceManager(&sm);
+        Parser parser(code, diag, sm);
+        auto expr = parser.ParseExpr();
+        ASSERT_EQ(diag.GetErrorCount(), 1);
+        ASSERT_TRUE(expr && Is<LitConstExpr>(expr.get()));
+        EXPECT_EQ(StaticCast<LitConstExpr>(*expr).codepoint, expected);
+    }
+}
+
 TEST(ParserTestWarningAboutNewline, ReturnNlExpr)
 {
     std::string code = "return \n1";

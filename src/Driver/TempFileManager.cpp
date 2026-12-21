@@ -12,21 +12,24 @@
 
 #include "cangjie/Driver/TempFileManager.h"
 #include "cangjie/Basic/Print.h"
-#include "cangjie/Basic/StringConvertor.h"
 #include "cangjie/Option/Option.h"
 #include "cangjie/Utils/ConstantsUtils.h"
 #include "cangjie/Utils/FileUtil.h"
 #include "cangjie/Utils/Utils.h"
 
+#include <algorithm>
 #include <cstring>
+#include <sstream>
+#include <unordered_map>
+#ifdef _WIN32
+#include "cangjie/Basic/StringConvertor.h"
+#include <direct.h>
+#include <windows.h>
+#else
 #include <dirent.h>
 #include <sys/stat.h>
-#include <unordered_map>
 #include <type_traits>
-#ifdef _WIN32
-#include <direct.h>
-#include <io.h>
-#include <windows.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -171,25 +174,27 @@ std::optional<std::string> MakeTempDir(const std::string& tempDir, bool fromEnvS
 }
 
 #ifdef _WIN32
-void RemoveDirRecursively(const std::wstring& dirPath)
+void RemoveDirRecursively(const std::wstring& dirPath, DWORD attributes)
 {
-    HANDLE hFind;
+    // Remove directory links themselves without enumerating their targets.
+    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        RemoveDirectoryW(dirPath.c_str());
+        return;
+    }
     WIN32_FIND_DATAW findData;
-    std::wstring dirNew = dirPath + std::wstring(L"\\*.*");
-    hFind = FindFirstFileW(dirNew.c_str(), &findData);
-    if (findData.dwFileAttributes == INVALID_FILE_ATTRIBUTES) {
-        FindClose(hFind);
+    const auto pattern = dirPath + L"\\*";
+    const auto hFind = FindFirstFileW(pattern.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
         return;
     }
     do {
         std::wstring fileName = std::wstring(findData.cFileName);
         if (fileName == std::wstring(L".") || fileName == std::wstring(L"..") || fileName == std::wstring()) {
-            FindNextFileW(hFind, &findData);
             continue;
         }
         std::wstring newPath = dirPath + std::wstring(L"\\") + fileName;
         if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            RemoveDirRecursively(newPath);
+            RemoveDirRecursively(newPath, findData.dwFileAttributes);
         } else {
             DeleteFileW(newPath.c_str());
         }
@@ -472,7 +477,7 @@ void TempFileManager::DeleteTempFiles()
             continue;
         }
         if ((dwAttr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            RemoveDirRecursively(wFilePath);
+            RemoveDirRecursively(wFilePath, dwAttr);
         } else {
             DeleteFileW(wFilePath.c_str());
         }

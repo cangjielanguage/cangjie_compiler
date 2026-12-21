@@ -101,11 +101,8 @@ ModalTy TypeChecker::TypeCheckerImpl::SynTryExpr(ASTContext& ctx, TryExpr& te)
     isWellTyped = ChkTryExprFinallyBlock(ctx, te) && isWellTyped;
 
     auto ty = isWellTyped ? optJTy.value() : ModalTy{TypeManager::GetInvalidTy()};
-    if (!typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, te)) {
-        ty = ty.With(ModalInfo{Mode::HALF});
-    }
-    te.SetTy(ty);
-    return ty;
+    te.SetTy(AdjustBranchResultMode(ctx, te, ty));
+    return te.GetTy();
 }
 
 std::optional<ModalTy> TypeChecker::TypeCheckerImpl::SynTryExprCatchesAndHandles(ASTContext& ctx, TryExpr& te)
@@ -275,12 +272,7 @@ bool TypeChecker::TypeCheckerImpl::ChkTryExpr(ASTContext& ctx, ModalTy tgtTy, Tr
     if (isWellTyped) {
         ty = JoinCopyBranches(ty, CollectTryBranchTys(te), te.curFile);
     }
-    // A result branch that may be an external @local! makes the whole try an @local? value.
-    if (isWellTyped && ci->invocation.globalOptions.enableLocalMode && ty.Mode().local == Mode::FULL &&
-        !typeManager.IsCopyType(ty.Ty()) && HasExternalLocalBranch(ctx, te)) {
-        ty = ty.With(ModalInfo{Mode::HALF});
-    }
-    te.SetTy(ty);
+    te.SetTy(AdjustBranchResultMode(ctx, te, ty));
     return isWellTyped;
 }
 

@@ -1995,6 +1995,7 @@ private:
     bool IsExternalLocal(const ASTContext& ctx, const AST::Expr& expr);
     /// True if a result branch of the if/match/try may hold an external @local! value.
     bool HasExternalLocalBranch(const ASTContext& ctx, const AST::Expr& expr);
+    AST::ModalTy AdjustBranchResultMode(const ASTContext& ctx, const AST::Expr& expr, AST::ModalTy ty);
     /// Type of a branching result: the branches' joined type if every value branch is a copy value while the target
     /// is not, otherwise the target.
     AST::ModalTy JoinCopyBranches(AST::ModalTy target, const std::set<AST::ModalTy>& branchTys, Ptr<AST::File> curFile);

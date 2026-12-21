@@ -13,7 +13,7 @@
 #include "cangjie/Utils/FileUtil.h"
 
 #include <fstream>
-#include <istream>
+#include <iomanip>
 #include <optional>
 #include <queue>
 #include <sstream>
@@ -25,10 +25,11 @@
 #include "cangjie/Basic/Utils.h"
 #include "cangjie/Driver/StdlibMap.h"
 #include "cangjie/Lex/Lexer.h"
-#include "cangjie/Modules/ImportManager.h"
+#include "cangjie/Utils/ConstantsUtils.h"
 #include "cangjie/Utils/Unicode.h"
 
 #ifdef _WIN32
+#include "WindowsPath.h"
 #include "cangjie/Basic/StringConvertor.h"
 #include <direct.h>
 #include <fileapi.h>
@@ -709,9 +710,9 @@ bool IsAbsolutePathAboveLengthLimit(const std::string& path)
     }
 #ifdef _WIN32
     char resolvedPath[PATH_MAX] = {0};
-    int retval = GetFullPathNameA(path.c_str(), PATH_MAX, resolvedPath, NULL);
+    const DWORD retval = GetFullPathNameA(path.c_str(), PATH_MAX, resolvedPath, nullptr);
     // Error code 206 (ERROR_FILENAME_EXCED_RANGE) indicates that the filename or extension is too long.
-    if (retval == 0 && GetLastError() == ERROR_FILENAME_EXCED_RANGE) {
+    if (retval >= PATH_MAX || (retval == 0 && GetLastError() == ERROR_FILENAME_EXCED_RANGE)) {
         return true;
     }
 #endif
@@ -725,11 +726,8 @@ std::optional<std::string> GetAbsPath(const std::string& path)
     }
     char resolvedPath[PATH_MAX] = {0};
 #ifdef _WIN32
-    int retval = GetFullPathNameA(path.c_str(), PATH_MAX, resolvedPath, NULL);
-    if (retval == 0) {
-        return {};
-    }
-    if (!FileExist(resolvedPath)) {
+    const DWORD retval = GetFullPathNameA(path.c_str(), PATH_MAX, resolvedPath, nullptr);
+    if (!Utils::IsCompleteWindowsPath(retval, sizeof(resolvedPath)) || !FileExist(resolvedPath)) {
         return {};
     }
 #else
@@ -853,10 +851,12 @@ inline bool AddFileIfNeeded(const std::string& fileName, std::vector<std::string
 #ifdef _WIN32
 void GetAllDirsUnderCurrentPath(const std::string& dir, std::vector<std::string>& allFiles)
 {
-    HANDLE hFind;
-    WIN32_FIND_DATA findData;
+    WIN32_FIND_DATAA findData;
     std::string dirNew = JoinPath(dir, "*.*");
-    hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    const HANDLE hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return;
+    }
     do {
         if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && strcmp(findData.cFileName, "") != 0 &&
             strcmp(findData.cFileName, ".") != 0 && strcmp(findData.cFileName, "..") != 0) {
@@ -864,7 +864,7 @@ void GetAllDirsUnderCurrentPath(const std::string& dir, std::vector<std::string>
             allFiles.push_back(dirNew);
             GetAllDirsUnderCurrentPath(dirNew, allFiles);
         }
-    } while (FindNextFile(hFind, &findData));
+    } while (FindNextFileA(hFind, &findData));
     FindClose(hFind);
 }
 
@@ -872,10 +872,12 @@ std::vector<std::string> GetAllFilesUnderCurrentPath(
     const std::string& path, const std::string& extension, bool shouldSkipTestFiles, bool shouldSkipRegularFiles)
 {
     std::vector<std::string> allFiles;
-    HANDLE hFind;
     WIN32_FIND_DATAA findData;
     std::string dirNew = JoinPath(path, "*.*");
-    hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    const HANDLE hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return {};
+    }
     do {
         auto fileName = std::string(findData.cFileName);
         bool isFile = (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
@@ -894,10 +896,12 @@ std::vector<std::string> GetAllFilesUnderCurrentPath(
 std::vector<Directory> GetDirectories(const std::string& path)
 {
     std::vector<Directory> directories;
-    HANDLE hFind;
     WIN32_FIND_DATAA findData;
     std::string dirNew = JoinPath(path, "*");
-    hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    const HANDLE hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return {};
+    }
     do {
         if ((findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && strcmp(findData.cFileName, "") != 0 &&
             strcmp(findData.cFileName, ".") != 0 && strcmp(findData.cFileName, "..") != 0) {
@@ -1182,10 +1186,12 @@ bool FileExist(const std::string& path, [[maybe_unused]] bool caseSensitive)
         pathWithoutSep = path.substr(0, pos + 1);
     }
     const std::string filename = GetFileName(pathWithoutSep);
-    HANDLE hFind;
     WIN32_FIND_DATAA findData;
     std::string dirNew = JoinPath(GetDirPath(pathWithoutSep), "*.*");
-    hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    const HANDLE hFind = FindFirstFileA(dirNew.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return false;
+    }
     do {
         if (filename == findData.cFileName) {
             FindClose(hFind);
