@@ -115,13 +115,14 @@ llvm::Value* GenerateOptionLikeT(IRBuilder2& irBuilder, const CHIR::Tuple& tuple
     auto& cgMod = irBuilder.GetCGModule();
     auto p1i8 = irBuilder.getInt8PtrTy(1U);
     auto chirEnumType = StaticCast<CHIR::EnumType*>(tuple.GetResult()->GetType());
+    auto cgEnumType = StaticCast<CGEnumType*>(CGType::GetOrCreate(cgMod, chirEnumType));
     auto enumTi = irBuilder.CreateTypeInfo(chirEnumType);
     bool isLocalEnum = chirEnumType->IsLocalRegion(chirBuilder);
     auto enumVal = irBuilder.CallIntrinsicAllocaGeneric(
         {enumTi, irBuilder.GetSizeFromTypeInfo(enumTi)}, isLocalEnum);
     auto payload = irBuilder.GetPayloadFromObject(enumVal);
     auto castedPayload = irBuilder.CreateBitCast(payload, p1i8);
-    auto associatedType = chirEnumType->GetTypeArgs()[0];
+    auto associatedType = cgEnumType->GetAssociatedValueTypeOfOptionLike();
     bool hasAssociatedValue = tuple.GetNumOfOperands() > 1;
     auto isRef = irBuilder.CreateTypeInfoIsReferenceCall(*associatedType);
     auto [refBB, nonRefBB, endBB] = Vec2Tuple<3>(irBuilder.CreateAndInsertBasicBlocks({"ref", "nonRef", "endBB"}));
