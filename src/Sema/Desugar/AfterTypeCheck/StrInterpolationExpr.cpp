@@ -6,6 +6,8 @@
 
 #include "TypeCheckerImpl.h"
 
+#include <algorithm>
+
 #include "cangjie/AST/ASTModalInfo.h"
 #include "cangjie/AST/Create.h"
 #include "cangjie/AST/ModalInfo.h"
@@ -39,7 +41,7 @@ std::vector<OwnedPtr<FuncArg>> EstimatingLengthOfString(const StrInterpolationEx
     return args;
 }
 
-Ptr<Decl> MatchAppendFuncByParamTy(TypeManager& t, std::vector<Ptr<Decl>> candidates, ModalTy paramTy)
+Ptr<Decl> MatchAppendFuncByParamTy(TypeManager& t, const std::vector<Ptr<Decl>>& candidates, ModalTy paramTy)
 {
     for (auto& can : candidates) {
         auto fun = StaticCast<FuncDecl>(can);
@@ -69,6 +71,11 @@ void FilterDeclsByThisMode(std::vector<Ptr<Decl>>& candidates, ModalInfo objMode
         }
     }
 }
+
+ModalInfo GetStringBuilderMode(const LitConstExpr& literal)
+{
+    return literal.TyMode().local == Mode::NOT ? ModalInfo{} : ModalInfo{Mode::FULL};
+}
 } // namespace
 
 std::vector<Ptr<Decl>> TypeChecker::TypeCheckerImpl::MatchToStringImpl(
@@ -97,11 +104,63 @@ std::vector<Ptr<Decl>> TypeChecker::TypeCheckerImpl::MatchToStringImpl(
 
 static void FilterToStringImpl(std::vector<Ptr<Decl>>& candidates, ModalInfo objMode)
 {
-    // toString has the following signatures
-    // 1) () -> String
-    // 2) (this @local?) -> String @local!
-    // use the better toString version to match this object mode.
+    // As for explicit calls, prefer an exact receiver mode over a compatible one.
+    auto exactEnd = std::partition(candidates.begin(), candidates.end(), [objMode](Ptr<Decl> decl) {
+        return TypeManager::GetThisParamMode(*decl) == objMode;
+    });
+    if (exactEnd != candidates.begin()) {
+        candidates.erase(exactEnd, candidates.end());
+        return;
+    }
     FilterDeclsByThisMode(candidates, objMode);
+}
+
+std::vector<Ptr<Decl>> TypeChecker::TypeCheckerImpl::GetInterpolationToStringCandidates(
+    const ASTContext& ctx, const File& file, ModalTy ty)
+{
+    auto found = MatchToStringImpl(ctx, file, ty);
+    if (found.empty()) {
+        auto toStringInterface = importManager.GetCoreDecl<InheritableDecl>(TOSTRING_NAME);
+        found = FieldLookup(ctx, toStringInterface, "toString");
+    }
+    FilterToStringImpl(found, ty.Mode());
+    return found;
+}
+
+std::vector<Ptr<Decl>> TypeChecker::TypeCheckerImpl::GetInterpolationAppendDecls(
+    const ASTContext& ctx, const LitConstExpr& literal, InheritableDecl& builder)
+{
+    LookupInfo info{.file = literal.curFile, .lookupExtend = false};
+    auto appendDecls = FieldLookup(ctx, &builder, "append", info);
+    FilterDeclsByThisMode(appendDecls, GetStringBuilderMode(literal));
+    return appendDecls;
+}
+
+void TypeChecker::TypeCheckerImpl::CheckDeprecatedInterpolation(const ASTContext& ctx, const LitConstExpr& literal)
+{
+    if (!literal.siExpr || !literal.GetTy().IsCorrect() || !literal.curFile) {
+        return;
+    }
+    auto builder = importManager.GetCoreDecl<InheritableDecl>("StringBuilder");
+    if (!builder) {
+        return;
+    }
+    // Direct append overloads do not call toString. Check only conversions added by desugaring.
+    auto appendDecls = GetInterpolationAppendDecls(ctx, literal, *builder);
+    for (const auto& part : literal.siExpr->strPartExprs) {
+        auto ie = DynamicCast<InterpolationExpr>(part.get());
+        if (!ie || !ie->block || !ie->block->GetTy().IsCorrect() || !ie->curFile) {
+            continue;
+        }
+        auto ty = ie->block->GetTy();
+        if (MatchAppendFuncByParamTy(typeManager, appendDecls, ty)) {
+            continue;
+        }
+        auto candidates = GetInterpolationToStringCandidates(ctx, *ie->curFile, ty);
+        if (candidates.size() == 1 && candidates.front()->HasAnno(AnnotationKind::DEPRECATED)) {
+            DiagnoseDeprecatedUsage(ie, candidates.front());
+        }
+    }
 }
 
 OwnedPtr<CallExpr> TypeChecker::TypeCheckerImpl::DesugarStrPartExpr(
@@ -123,23 +182,20 @@ OwnedPtr<CallExpr> TypeChecker::TypeCheckerImpl::DesugarStrPartExpr(
             // Select append of the corresponding parameter type version: $tmp.append({...}).
             appendDecl = matchedAppend;
         } else {
-            // Find toString function target, if can't find by interpolation expr type, use the version in the ToString
-            // interface. Only one candidate should be eligible.
-            auto found = MatchToStringImpl(ctx, *expr.curFile, ie->block->GetTy());
-            if (found.empty()) {
-                auto toStringInterface = importManager.GetCoreDecl<InheritableDecl>(TOSTRING_NAME);
-                found = FieldLookup(ctx, toStringInterface, "toString");
+            auto candidates = GetInterpolationToStringCandidates(ctx, *expr.curFile, ie->block->GetTy());
+            if (candidates.size() != 1) {
+                auto kind = candidates.empty() ? DiagKind::sema_no_match_function_declaration_for_call
+                                               : DiagKind::sema_ambiguous_match;
+                diag.Diagnose(*ie, kind, "toString");
+                return nullptr;
             }
-            // Conditional compilation may omit the local overload. Select from the
-            // available candidates and require a unique result after mode filtering.
-            FilterToStringImpl(found, ie->block->TyMode());
-            CJC_ASSERT(found.size() == 1);
-            auto toStringFunc = CreateMemberAccess(std::move(ie->block), *found[0]);
+            auto target = candidates.front();
+            auto toStringFunc = CreateMemberAccess(std::move(ie->block), *target);
             CopyBasicInfo(toStringFunc->baseExpr.get(), toStringFunc.get());
             auto toStringCall = CreateCallExpr(std::move(toStringFunc), {});
-            auto funcTy = StaticCast<FuncTy*>(found[0]->DataTy());
+            auto funcTy = StaticCast<FuncTy*>(target->DataTy());
             toStringCall->SetTy(funcTy->retTy);
-            toStringCall->resolvedFunction = DynamicCast<FuncDecl*>(found[0]);
+            toStringCall->resolvedFunction = DynamicCast<FuncDecl*>(target);
             appendArgs.emplace_back(CreateFuncArg(std::move(toStringCall)));
             // Select append of with Struct-String type version, and add toString call: $tmp.append({...}.toString()).
             appendDecl = MatchAppendFuncByParamTy(typeManager, appendDecls, funcTy->retTy);
@@ -192,7 +248,7 @@ void TypeChecker::TypeCheckerImpl::DesugarStrInterpolationExpr(ASTContext& ctx, 
     // Use litConstExpr ty (may carry @local!/@local? from check) rather than siexpr's ~local String.
     auto resultTy = litConstExpr.GetTy();
     blk->SetTy(resultTy);
-    auto sbMode = resultTy.Mode().local == Mode::NOT ? ModalInfo{} : ModalInfo{Mode::FULL};
+    auto sbMode = GetStringBuilderMode(litConstExpr);
     // Create StringBuilder constructor call.
     auto sbDecl = importManager.GetCoreDecl<InheritableDecl>("StringBuilder");
     CJC_NULLPTR_CHECK(sbDecl);
@@ -216,9 +272,7 @@ void TypeChecker::TypeCheckerImpl::DesugarStrInterpolationExpr(ASTContext& ctx, 
     sbItem->EnableAttr(Attribute::NO_MANGLE);
     sbItem->SetTy(SynthesizeWithoutRecover({ctx, SynPos::EXPR_ARG}, sbItem->initializer.get()));
     // Get all StringBuilder append candidate functions matching the builder's this mode.
-    LookupInfo info{.file = litConstExpr.curFile, .lookupExtend = false};
-    std::vector<Ptr<Decl>> appendDecls = FieldLookup(ctx, sbDecl, "append", info);
-    FilterDeclsByThisMode(appendDecls, sbMode);
+    auto appendDecls = GetInterpolationAppendDecls(ctx, litConstExpr, *sbDecl);
     // Generate append call for every string part expr.
     for (auto& expr : siexpr->strPartExprs) {
         // Create '$tmpN.append' call and insert into block.

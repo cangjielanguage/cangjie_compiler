@@ -625,6 +625,11 @@ private:
     void DesugarGetForPropDecl(AST::Expr& expr);
     /** Desugar for string interpolation expr. */
     std::vector<Ptr<AST::Decl>> MatchToStringImpl(const ASTContext& ctx, const AST::File& file, AST::ModalTy ty);
+    std::vector<Ptr<AST::Decl>> GetInterpolationToStringCandidates(
+        const ASTContext& ctx, const AST::File& file, AST::ModalTy ty);
+    std::vector<Ptr<AST::Decl>> GetInterpolationAppendDecls(
+        const ASTContext& ctx, const AST::LitConstExpr& literal, AST::InheritableDecl& builder);
+    void CheckDeprecatedInterpolation(const ASTContext& ctx, const AST::LitConstExpr& literal);
     OwnedPtr<AST::CallExpr> DesugarStrPartExpr(
         const ASTContext& ctx, AST::Expr& expr, const std::vector<Ptr<AST::Decl>> appendDecls, AST::VarDecl& sbItem);
     void DesugarStrInterpolationExpr(ASTContext& ctx, AST::LitConstExpr& litConstExpr);
@@ -1868,7 +1873,7 @@ private:
         const Ptr<AST::Node> usage,
         const Ptr<AST::Decl> target
     );
-    void CheckUsageOfDeprecated(AST::Node& node);
+    void CheckUsageOfDeprecated(const ASTContext& ctx, AST::Node& node);
     AST::VisitAction CheckDeprecatedUsageNode(const Ptr<AST::Node> usage);
     AST::VisitAction RestoreDeprecatedContext(const Ptr<AST::Node> usage);
     void CheckUsageOfDeprecatedParameters(const Ptr<AST::Node> usage);

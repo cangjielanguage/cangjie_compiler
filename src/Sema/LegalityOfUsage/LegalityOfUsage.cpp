@@ -91,7 +91,7 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfUsage(ASTContext& ctx, AST::Pa
     }
     {
         Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckUsageOfDeprecated");
-        CheckUsageOfDeprecated(pkg);
+        CheckUsageOfDeprecated(ctx, pkg);
     }
     // Check initialization.
     if (!ci->invocation.globalOptions.disableSemaVic) {
