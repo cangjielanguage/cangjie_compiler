@@ -387,8 +387,7 @@ llvm::Constant* CGExtensionDef::GenerateOuterTiFn(const CHIR::VirtualMethodInfo&
 {
     auto& llvmCtx = cgMod.GetLLVMContext();
     if (funcInfo.GetVirtualMethod()->IsPureAbstract()) {
-        return llvm::ConstantExpr::getIntToPtr(
-            llvm::ConstantInt::get(llvm::Type::getInt64Ty(llvmCtx), 0x1), llvm::Type::getInt8PtrTy(llvmCtx));
+        return llvm::ConstantPointerNull::get(llvm::Type::getInt8PtrTy(llvmCtx));
     }
 
     auto fnName = extendDefName + "_" + funcInfo.GetVirtualMethod()->GetIdentifierWithoutPrefix() + "_GetOuterTiFn";
