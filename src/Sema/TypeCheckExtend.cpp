@@ -564,39 +564,57 @@ void TypeChecker::TypeCheckerImpl::CheckExtendDecl(ASTContext& ctx, ExtendDecl& 
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckExtendOrphanRule(const ASTContext& ctx, ExtendDecl& ed)
+namespace {
+struct ImplementedInterfaces {
+    std::unordered_set<DataTy> all;
+    std::unordered_set<DataTy> checkedForDuplicates;
+};
+
+ImplementedInterfaces CollectImplementedInterfaces(
+    TypeManager& typeManager, const ASTContext& ctx, const ExtendDecl& ed, Ptr<InheritableDecl> extendedTypeTarget)
 {
-    CJC_ASSERT(ed.extendedType && ed.extendedType->GetTy());
-    // Collect interfaces which has already been extended in other packages.
-    auto extendedTypeTarget = Ty::GetDeclPtrOfTy<InheritableDecl>(ed.extendedType->GetTy());
-    std::unordered_set<DataTy> otherPackageExtendInterfaceTy{};
-    // 1. collect direct inherited interfaces of type decl.
+    ImplementedInterfaces interfaces;
     if (extendedTypeTarget && extendedTypeTarget->GetTy()) {
-        auto iTys = typeManager.GetAllSuperTys(*extendedTypeTarget->GetTy(), {}, false);
-        otherPackageExtendInterfaceTy.insert(iTys.begin(), iTys.end());
+        interfaces.all = typeManager.GetAllSuperTys(*extendedTypeTarget->GetTy(), {}, false);
     }
-    // 2. collect direct and indirect extend decls.
+    // CheckExtendInterfaces diagnoses duplicates from the type declaration and extensions of this type.
+    interfaces.checkedForDuplicates = interfaces.all;
     auto extends = extendedTypeTarget ? CollectAllRelatedExtends(typeManager, *extendedTypeTarget)
                                       : typeManager.GetAllExtendsByTy(*ed.extendedType->GetTy());
     for (const auto& extend : extends) {
-        // Replace other extended interfaces with the current extended interface generics to ensure that the interface
-        // generics are the same when ty is compared. If it cannot be replaced, an empty typeMapping is generated.
+        if (extend->fullPackageName == ctx.fullPackageName) {
+            continue;
+        }
+        const bool sameType = Ty::GetDeclPtrOfTy<InheritableDecl>(extend->GetTy()) == extendedTypeTarget;
+        // Compare interfaces using the current extension's type parameters.
         TypeSubst typeMapping = InverseMapping(GenerateTypeMapping(ed, extend->GetTy()->TyArgs()));
-        if (extend->fullPackageName != ctx.fullPackageName) {
-            for (const auto& inheritedType : extend->inheritedTypes) {
-                if (!inheritedType->GetTy()) {
-                    continue;
-                }
-                for (auto superTy : typeManager.GetAllSuperTys(*inheritedType->GetTy())) {
-                    otherPackageExtendInterfaceTy.insert(typeManager.GetInstantiatedTy(superTy, typeMapping));
-                }
+        for (const auto& inheritedType : extend->inheritedTypes) {
+            if (!inheritedType->GetTy()) {
+                continue;
+            }
+            if (sameType) {
+                auto directTy = typeManager.GetInstantiatedTy(inheritedType->DataTy(), typeMapping);
+                interfaces.checkedForDuplicates.insert(directTy);
+            }
+            for (auto superTy : typeManager.GetAllSuperTys(*inheritedType->GetTy())) {
+                interfaces.all.insert(typeManager.GetInstantiatedTy(superTy, typeMapping));
             }
         }
     }
-    // Check whether extended type is imported.
+    return interfaces;
+}
+} // namespace
+
+void TypeChecker::TypeCheckerImpl::CheckExtendOrphanRule(const ASTContext& ctx, ExtendDecl& ed)
+{
+    CJC_ASSERT(ed.extendedType && ed.extendedType->GetTy());
+    auto extendedTypeTarget = Ty::GetDeclPtrOfTy<InheritableDecl>(ed.extendedType->GetTy());
     bool isImportedExtendedType = (extendedTypeTarget && extendedTypeTarget->fullPackageName != ctx.fullPackageName) ||
         ed.extendedType->GetTy()->IsBuiltin();
-    // Check whether all extended interfaces are imported.
+    if (!isImportedExtendedType || ed.inheritedTypes.empty()) {
+        return;
+    }
+    const auto implemented = CollectImplementedInterfaces(typeManager, ctx, ed, extendedTypeTarget);
     std::set<ModalTy, CmpTyByNameModal> externalDecls = {};
     for (const auto& inheritedType : ed.inheritedTypes) {
         if (!inheritedType->GetTy()) {
@@ -605,13 +623,15 @@ void TypeChecker::TypeCheckerImpl::CheckExtendOrphanRule(const ASTContext& ctx, 
         auto allSuperTys = typeManager.GetAllSuperTys(*inheritedType->GetTy());
         for (auto& ty : allSuperTys) {
             auto decl = Ty::GetDeclPtrOfTy(ty);
-            if (decl && decl->fullPackageName != ctx.fullPackageName && otherPackageExtendInterfaceTy.count(ty) == 0) {
+            // An existing extension through a subinterface only exempts ancestors of the named interface.
+            const auto& exempt = ty == inheritedType->DataTy() ? implemented.checkedForDuplicates : implemented.all;
+            if (decl && decl->fullPackageName != ctx.fullPackageName && exempt.count(ty) == 0) {
                 externalDecls.insert(ty);
             }
         }
     }
     // Report errors.
-    if (isImportedExtendedType && !externalDecls.empty()) {
+    if (!externalDecls.empty()) {
         std::string extendedType =
             extendedTypeTarget ? extendedTypeTarget->identifier.Val() : ed.extendedType->GetTy().String();
         DiagnosticBuilder diagnose = diag.DiagnoseRefactor(DiagKindRefactor::sema_type_cannot_extend_imported_interface,
