@@ -894,6 +894,37 @@ bool TypeChecker::TypeCheckerImpl::IsInterfaceFuncWithSameSignature(
 }
 
 namespace {
+// Only substitute explicit type arguments when CompareFuncCandidates succeeds in both directions.
+//     func f<T>(x: T): Unit where T <: Base {}
+//     func f<T>(x: Base): Unit {}
+//     f<Sub>(Sub())  // Sub <: Base
+// Comparing the declarations succeeds in both directions because the reverse comparison can infer T = Base.
+// The call fixes T to Sub, so the first overload has the more specific parameter.
+//     func f<T>(x: T): Unit {}
+//     func f<T>(x: Int64): Unit {}
+//     f<Int64>(1)
+// Comparing the declarations already favors the second overload. Substituting Int64 first would make both
+// parameter types identical and lose that preference.
+OverloadCmp CompareExplicitParamTypes(
+    TypeManager& typeManager, const FunctionMatchingUnit& i, const FunctionMatchingUnit& j)
+{
+    if (i.tysInArgOrder.size() != j.tysInArgOrder.size()) {
+        return OverloadCmp::EQUAL;
+    }
+    bool iToJ = true;
+    bool jToI = true;
+    for (size_t t = 0; t < i.tysInArgOrder.size(); ++t) {
+        auto iTy = typeManager.ApplySubstPack(i.tysInArgOrder[t], i.typeMapping);
+        auto jTy = typeManager.ApplySubstPack(j.tysInArgOrder[t], j.typeMapping);
+        iToJ = iToJ && typeManager.IsSubtype(iTy.Ty(), jTy.Ty());
+        jToI = jToI && typeManager.IsSubtype(jTy.Ty(), iTy.Ty());
+    }
+    if (iToJ == jToI) {
+        return OverloadCmp::EQUAL;
+    }
+    return iToJ ? OverloadCmp::BETTER : OverloadCmp::WORSE;
+}
+
 // this is used for arrayGet intrinsic
 // 1) func arrayGet<T>(arr: RawArray<T> @local!, index: Int64) -> T @local!
 // 2) func arrayGet<T>(arr: RawArray<T> @local?, index: Int64) -> T @local? where T <: Copyable
@@ -940,9 +971,7 @@ bool TypeChecker::TypeCheckerImpl::CompareFuncCandidates(
     FunctionMatchingUnit& i, FunctionMatchingUnit& j, const CallExpr& ce, ModalTy target)
 {
     size_t argSize = i.tysInArgOrder.size();
-    // Only resolve for generic when candidate is generic related and its parameter's types contains generic type.
-    bool isGeneric = GetCurrentGeneric(j.fd, ce) != nullptr;
-    if (isGeneric && Utils::In(j.tysInArgOrder, [](auto ty) { return ty->HasGeneric(); })) {
+    if (GetCurrentGeneric(j.fd, ce) && Utils::In(j.tysInArgOrder, [](auto ty) { return ty->HasGeneric(); })) {
         InstCtxScope ic(*this);
         ic.SetRefDeclSimple(j.fd, ce);
         ArgumentTypeUnit atu(i.tysInArgOrder, j.tysInArgOrder, {});
@@ -1109,6 +1138,7 @@ std::vector<size_t> TypeChecker::TypeCheckerImpl::ResolveOverload(const ASTConte
     std::vector<bool> targetMark(targetNum, true); // When get false, the target is excluded.
     FilterOverriden(typeManager, candidates, targetMark);
     auto isCtorCall = ce.callKind == CallKind::CALL_OBJECT_CREATION || ce.callKind == CallKind::CALL_STRUCT_CREATION;
+    bool hasExplicitTypeArgs = !isCtorCall && !NeedFurtherInstantiation(ce.baseFunc->GetTypeArgs());
     if (isCtorCall) {
         if (!ce.modal.HasLocal() && !Ty::IsTyCorrect(target)) {
             FilterBetterThisModeCtorCall(typeManager, candidates, targetMark);
@@ -1127,6 +1157,11 @@ std::vector<size_t> TypeChecker::TypeCheckerImpl::ResolveOverload(const ASTConte
             }
             auto iToJ = CompareFuncCandidates(*candidates[i], *candidates[j], ce, target);
             auto jToI = CompareFuncCandidates(*candidates[j], *candidates[i], ce, target);
+            if (iToJ && jToI && hasExplicitTypeArgs) {
+                auto cmp = CompareExplicitParamTypes(typeManager, *candidates[i], *candidates[j]);
+                iToJ = cmp != OverloadCmp::WORSE;
+                jToI = cmp != OverloadCmp::BETTER;
+            }
             if (!iToJ && !jToI) {
                 if (auto modalComparison = CompareRawArrayIntrinsicModes(typeManager, *candidates[i], *candidates[j])) {
                     iToJ = *modalComparison;
@@ -1162,32 +1197,28 @@ void TypeChecker::TypeCheckerImpl::InstantiatePartOfTheGenericParameters(
     std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates)
 {
     for (auto& candidate : candidates) {
-        if (candidate->typeMapping.u2i.empty()) {
-            // If the typeMapping is empty, current candidate has no generic type parameter. No need to do
-            // instantiation.
+        const auto& mapping = candidate->typeMapping;
+        if (mapping.u2i.empty() || IsClassOrEnumConstructor(candidate->fd)) {
             continue;
         }
-        if (IsClassOrEnumConstructor(candidate->fd)) {
-            continue;
-        }
-        SubstPack outerDeclTypeMapping = candidate->typeMapping;
+        auto instantiate = [this, &candidate](const SubstPack& subst) {
+            for (auto& ty : candidate->tysInArgOrder) {
+                ty = typeManager.ApplySubstPack(ty, subst);
+            }
+        };
         CJC_NULLPTR_CHECK(candidate->fd.funcBody);
         auto generic = candidate->fd.funcBody->generic.get();
-        if (generic) {
-            // Delete the generic types that introduced from current candidate. Only type parameters introduced by the
-            // outer decls are retained.
-            for (auto& it : generic->typeParameters) {
-                outerDeclTypeMapping.u2i.erase(StaticCast<GenericsTy*>(it->DataTy()));
-            }
-            if (outerDeclTypeMapping.u2i.empty()) {
-                // If the candidate does not introduce type parameters from the outer layer, there is no need to
-                // instantiate the parameters.
-                continue;
-            }
+        if (!generic) {
+            instantiate(mapping);
+            continue;
         }
-        // Do instantiation.
-        for (auto& it : candidate->tysInArgOrder) {
-            it = typeManager.ApplySubstPack(it, outerDeclTypeMapping);
+        // Keep function type parameters generic during overload comparison.
+        auto outerDeclTypeMapping = mapping;
+        for (auto& param : generic->typeParameters) {
+            outerDeclTypeMapping.u2i.erase(StaticCast<GenericsTy>(param->DataTy()));
+        }
+        if (!outerDeclTypeMapping.u2i.empty()) {
+            instantiate(outerDeclTypeMapping);
         }
     }
 }

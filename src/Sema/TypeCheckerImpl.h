@@ -1203,9 +1203,10 @@ private:
     void FillEnumTypeArgumentsTy(const AST::Decl& ctorDecl, const SubstPack& typeMapping, AST::MemberAccess& ma);
     void FillTypeArgumentsTy(const AST::FuncDecl& fd, const AST::CallExpr& ce, SubstPack& typeMapping);
     /**
-     * Instantiates the type argument introduced from the outer layer decl.
+     * Instantiate type parameters from enclosing declarations.
      */
-    void InstantiatePartOfTheGenericParameters(std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates);
+    void InstantiatePartOfTheGenericParameters(
+        std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates);
     /**
      * Compare arguments and parameters. Choose the most consistent one.
      * Each parameter of the result must be the best match.
