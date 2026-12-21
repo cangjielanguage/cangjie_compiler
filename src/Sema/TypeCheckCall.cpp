@@ -560,7 +560,8 @@ bool ChkArgsOrder(DiagnosticEngine& diag, const CallExpr& ce)
     bool foundNamedArg = false;
     for (auto& arg : ce.args) {
         if (foundNamedArg) {
-            if (arg->name.Empty()) {
+            // A trailing closure takes its name from the last parameter during candidate matching.
+            if (arg->name.Empty() && !arg->TestAttr(Attribute::IMPLICIT_ADD)) {
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_unordered_arguments, *arg);
                 return false;
             }
