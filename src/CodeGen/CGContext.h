@@ -425,6 +425,22 @@ public:
     std::unordered_map<llvm::BasicBlock*, std::unordered_map<llvm::Value*, llvm::Value*>>
         genericParamsSizeBlockLevelCacheMap;
     std::unordered_map<const CHIR::ClassDef*, uint16_t> vtableSizeMap;
+    std::unordered_map<const CHIR::Type*, bool> mayHoldHeapRefCache;
+
+    bool TryGetMayHoldHeapRef(const CHIR::Type* type, bool& result) const
+    {
+        auto it = mayHoldHeapRefCache.find(type);
+        if (it == mayHoldHeapRefCache.end()) {
+            return false;
+        }
+        result = it->second;
+        return true;
+    }
+
+    void CacheMayHoldHeapRef(const CHIR::Type* type, bool result)
+    {
+        (void)mayHoldHeapRefCache.emplace(type, result);
+    }
 
 private:
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND

@@ -24,6 +24,7 @@ class Type;
 class CHIRBuilder;
 } // namespace CHIR
 namespace CodeGen {
+class CGModule;
 
 /// Which write barrier a store to an instance member variable must use.
 enum class ModalWriteKind : uint8_t {
@@ -37,7 +38,8 @@ enum class ModalWriteKind : uint8_t {
 /// whose location is a GetElementRef, or -- for non-member stores -- anything else, in which
 /// case the result is NONE. Resolves the field path and the effective modal itself using
 /// \p builder, which the caller obtains from its IRBuilder2 context.
-ModalWriteKind ClassifyModalWrite(Cangjie::CHIR::CHIRBuilder& builder, const Cangjie::CHIR::Expression& store);
+ModalWriteKind ClassifyModalWrite(
+    Cangjie::CHIR::CHIRBuilder& builder, Cangjie::CodeGen::CGModule& cgMod, const Cangjie::CHIR::Expression& store);
 } // namespace CodeGen
 } // namespace Cangjie
 
