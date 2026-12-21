@@ -893,7 +893,10 @@ void StructInheritanceChecker::CheckIncompleteOverrideOrImplOfExtend(
         return;
     }
     auto childOuterEd = StaticCast<ExtendDecl*>(childOuter);
-    auto childOuterDecl = childOuterEd->extendedType->GetTarget();
+    auto childOuterDecl = GetRealTarget(childOuterEd->extendedType->GetTarget());
+    if (!childOuterDecl) {
+        return;
+    }
     auto isChildInCheckingDecl = [this, &childOuterDecl]() {
         if (checkingDecls.empty()) {
             return false;
@@ -909,7 +912,7 @@ void StructInheritanceChecker::CheckIncompleteOverrideOrImplOfExtend(
         }
         return false;
     };
-    if (!childOuterDecl || !childOuterDecl->GetTy()->HasGeneric() || isChildInCheckingDecl()) {
+    if (!childOuterDecl->GetTy()->HasGeneric() || isChildInCheckingDecl()) {
         return;
     }
     auto curClassTy = DynamicCast<ClassTy>(checkingDecls[0]->DataTy());

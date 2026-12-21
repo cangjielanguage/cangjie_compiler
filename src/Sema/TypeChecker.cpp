@@ -416,6 +416,9 @@ bool TypeChecker::TypeCheckerImpl::CheckReturnThisInFuncBody(const FuncBody& fb)
         bool returnThis = false;
         auto visitor = [&returnThis, &checkExprType](Ptr<Node> n) {
             CJC_ASSERT(n);
+            if (Is<FuncDecl>(n) || Is<LambdaExpr>(n)) {
+                return VisitAction::SKIP_CHILDREN;
+            }
             if (n->astKind != ASTKind::RETURN_EXPR) {
                 return VisitAction::WALK_CHILDREN;
             }
@@ -426,15 +429,52 @@ bool TypeChecker::TypeCheckerImpl::CheckReturnThisInFuncBody(const FuncBody& fb)
         Walker(expr, visitor).Walk();
         return returnThis;
     };
+    auto exclaveValue = [](const ExclaveExpr* exclave) -> Ptr<Expr> {
+        if (exclave == nullptr || exclave->body == nullptr || exclave->body->body.empty()) {
+            return nullptr;
+        }
+        auto excl = DynamicCast<Expr>(Ptr<Node>(exclave->body->body.back()));
+        return excl ? &UnwrapParenExpr(*excl) : nullptr;
+    };
     if (fb.body != nullptr && !fb.body->body.empty()) {
         auto lastNode = fb.body->body.back().get();
-        if (auto expr = DynamicCast<Expr*>(lastNode); expr) {
+        if (auto exclave = DynamicCast<ExclaveExpr>(lastNode)) {
+            lastNode = exclaveValue(exclave);
+        }
+        if (auto expr = DynamicCast<Expr>(lastNode)) {
             while (expr->desugarExpr) {
                 expr = expr->desugarExpr.get();
             }
             // When function's last expression has 'This' type and current funcBody has parent class decl,
             // 'This' type is valid.
-            return checkExprType(expr) && Is<ClassDecl>(fb.parentClassLike);
+            if (!checkExprType(expr) || !Is<ClassDecl>(fb.parentClassLike)) {
+                return false;
+            }
+            // 'This' is valid only when every return expression of the body has 'This' type, an earlier
+            // `return Base()` must not be ignored.
+            bool allReturnsThis = true;
+            // Besides the forms recognized by `checkExprType`, a return expression whose type is 'This'
+            // is accepted here, so that returns which were not checked before keep compiling.
+            // Calls are excluded, because a call on another object may return the 'This' type of it.
+            auto returnsThis = [&checkExprType](Ptr<Expr> expr) {
+                return expr && ((expr->GetTy() && expr->GetTy()->IsNothing()) || checkExprType(expr) ||
+                    (!Is<CallExpr>(expr) && Is<ClassThisTy>(expr->DataTy())));
+            };
+            Walker(fb.body.get(), [&returnsThis, &allReturnsThis, &exclaveValue](Ptr<Node> n) {
+                CJC_ASSERT(n);
+                // Return expressions of nested functions and lambdas belong to them.
+                if (Is<FuncDecl>(n) || Is<LambdaExpr>(n)) {
+                    return VisitAction::SKIP_CHILDREN;
+                }
+                if (auto re = DynamicCast<ReturnExpr>(n)) {
+                    allReturnsThis = allReturnsThis && returnsThis(re->expr);
+                } else if (auto exclave = DynamicCast<ExclaveExpr>(n)) {
+                    auto value = exclaveValue(exclave);
+                    allReturnsThis = allReturnsThis && value && returnsThis(value);
+                }
+                return VisitAction::WALK_CHILDREN;
+            }).Walk();
+            return allReturnsThis;
         }
     }
     return false;

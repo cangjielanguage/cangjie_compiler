@@ -1814,10 +1814,11 @@ bool IsLegalAccess(Symbol* curComposite, const Decl& d, const AST::Node& node, I
     auto vd = DynamicCast<const VarDecl*>(&d);
     auto fd = DynamicCast<const FuncDecl*>(&d);
     auto cld = DynamicCast<const ClassLikeDecl*>(&d);
+    bool hasVisibility = d.astKind == ASTKind::STRUCT_DECL || d.astKind == ASTKind::ENUM_DECL ||
+        d.astKind == ASTKind::TYPE_ALIAS_DECL || d.astKind == ASTKind::MACRO_DECL;
     auto bid = DynamicCast<BuiltInDecl>(&d);
-    if (!vd && !fd && !cld && !bid) {
-        // There are four kinds of members in class, VarDecl, funcDecl, classDecl and interfaceDecl. If decl is not one
-        // of these, then there is no need to check visibility.
+    if (!vd && !fd && !cld && !hasVisibility && !bid) {
+        // Only these declarations carry visibility. If the declaration is not one of them, no need to check visibility.
         return true;
     }
     // Public & external decls are always accessible. But public in extend may not export.
@@ -1825,6 +1826,12 @@ bool IsLegalAccess(Symbol* curComposite, const Decl& d, const AST::Node& node, I
     // allowing access any kind of decl for special.
     if (node.TestAnyAttr(Attribute::IN_CORE, Attribute::IN_MACRO)) {
         return true;
+    }
+    // A constructor call written in source must see its enclosing class-like declaration. Synthesized references
+    // without a source position, such as effect handler desugaring, may access internal helper constructors.
+    if (!node.begin.IsZero() && IsClassOrEnumConstructor(d) && d.outerDecl &&
+        !IsLegalAccess(curComposite, *d.outerDecl, node, importManager, typeManager)) {
+        return false;
     }
     if (!node.IsSamePackage(d) && node.curFile && node.astKind == ASTKind::MEMBER_ACCESS) {
         auto ma = StaticCast<MemberAccess>(&node);

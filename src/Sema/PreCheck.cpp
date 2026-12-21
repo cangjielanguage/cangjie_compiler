@@ -831,9 +831,6 @@ void TypeChecker::TypeCheckerImpl::ResolveOneDecl(ASTContext& ctx, Decl& decl)
             }
             for (auto& superType : id->inheritedTypes) {
                 superType->SetTy(GetTyFromASTType(ctx, superType.get()));
-                if (auto clt = DynamicCast<ClassLikeTy>(superType->DataTy()); clt && Ty::IsTyCorrect(id->GetTy())) {
-                    (void)clt->directSubtypes.emplace(id->DataTy());
-                }
             }
             break;
         }
@@ -1190,6 +1187,21 @@ void TypeChecker::TypeCheckerImpl::AssumptionSanityCheck(const Generic& generic)
             continue;
         }
         SanityCheckForOneGenericTy(*genericTy);
+    }
+}
+
+void TypeChecker::TypeCheckerImpl::RegisterDirectSubtypes(ASTContext& ctx)
+{
+    for (auto sym : SearchSymbol::GetAllDecls(ctx)) {
+        auto id = DynamicCast<InheritableDecl>(sym->node);
+        if (id == nullptr || !Ty::IsTyCorrect(id->GetTy())) {
+            continue;
+        }
+        for (auto& superType : id->inheritedTypes) {
+            if (auto clt = DynamicCast<ClassLikeTy>(superType->DataTy()); clt) {
+                clt->directSubtypes.emplace(id->DataTy());
+            }
+        }
     }
 }
 
@@ -2118,6 +2130,7 @@ void TypeChecker::TypeCheckerImpl::PreCheckUsage(ASTContext& ctx, Package& pkg)
     BuildEnumConstructorMap(ctx);
     // Resolve all type names.
     ResolveNames(ctx);
+    RegisterDirectSubtypes(ctx);
     // Default-param desugar funcs already exist; attach exclave now that param tys are resolved.
     Utils::ProfileRecorder::Start("PreCheck", "AttachDefaultParamExclave");
     AttachExclaveToDefaultParamFunctions(pkg);
