@@ -98,7 +98,7 @@ OwnedPtr<CallExpr> CreateCallExpr(VarDecl& vd, Decl& func)
 } // namespace
 
 std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::FindResourceMemberFuncs(
-    ASTContext& ctx, VarDecl& x, const std::string& fieldName)
+    const ASTContext& ctx, VarDecl& x, const std::string& fieldName)
 {
     // Members of a generic type parameter are inherited from its upper bounds, so it has no decl to
     // look up the members from. Search the field in each upper bound instead, which is what member
@@ -128,7 +128,7 @@ std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::FindResourceMemberFuncs
 }
 
 Ptr<FuncDecl> TypeChecker::TypeCheckerImpl::FindResourceMemberFunc(
-    ASTContext& ctx, VarDecl& x, const std::string& fieldName)
+    const ASTContext& ctx, VarDecl& x, const std::string& fieldName)
 {
     auto funcs = FindResourceMemberFuncs(ctx, x, fieldName);
     return funcs.empty() ? nullptr : funcs.front();
