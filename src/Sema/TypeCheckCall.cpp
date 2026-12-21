@@ -504,6 +504,13 @@ bool IsPossibleVariadicFunction(const FuncTy& funcTy, const CallExpr& ce)
     return Ty::IsTyCorrect(funcTy.paramTys.back()) && funcTy.paramTys.back()->IsStructArray();
 }
 
+bool IsVariadicLambdaArg(const CallExpr& ce, const FuncDecl& fd, size_t index)
+{
+    // A positional lambda may be an array element. Check it during variadic resolution.
+    return ce.args[index]->name.Empty() && !IsCallSourceExprVariadic(ce) && IsFuncDeclPossibleVariadic(fd) &&
+        index + 1 >= GetPositionalParamSize(fd);
+}
+
 std::vector<Ptr<FuncDecl>> SyntaxFilterCandidates(const CallExpr& ce, const std::vector<Ptr<FuncDecl>>& candidates)
 {
     std::vector<Ptr<FuncDecl>> definitelyMismatched;
@@ -523,6 +530,8 @@ std::vector<Ptr<FuncDecl>> SyntaxFilterCandidates(const CallExpr& ce, const std:
                 // ignore the mismatched size of arguments.
                 definitelyMismatch = paramTys.empty() || !IsPossibleTrailingClosureParam(paramTys.back().Ty());
                 break;
+            } else if (IsVariadicLambdaArg(ce, *fd, i)) {
+                continue;
             } else if (ce.args[i]->name.Empty() && paramTys.size() <= i) {
                 definitelyMismatch = true;
                 break;
