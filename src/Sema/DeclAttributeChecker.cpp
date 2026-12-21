@@ -137,8 +137,10 @@ void InheritMemberAttrRecursively(Decl& memberDecl, bool isStatic)
                     fd->EnableAttr(Attribute::STATIC);
                 }
                 if (fd->propDecl && !fd->TestAttr(Attribute::IMPLICIT_ADD)) {
-                    fd->CloneAttrs(*fd->propDecl);
-                    fd->DisableAttr(Attribute::MUT);
+                    // Preserve the accessor's own mutability when inheriting property attributes.
+                    auto attrs = fd->propDecl->GetAttrs();
+                    attrs.SetAttr(Attribute::MUT, !isStatic && fd->TestAttr(Attribute::MUT));
+                    fd->CopyAttrs(attrs);
                 }
                 break;
             }
