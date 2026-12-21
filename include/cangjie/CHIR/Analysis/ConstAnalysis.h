@@ -9,6 +9,7 @@
 
 #include <cmath>
 
+#include "cangjie/CHIR/Analysis/SInt.h"
 #include "cangjie/CHIR/Analysis/ValueAnalysis.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
 #include "cangjie/CHIR/Checker/OverflowChecking.h"
@@ -448,17 +449,28 @@ private:
     std::optional<Block*> HandleMultiBranchTerminator(const TConstDomain& state, const MultiBranch* multi) const
     {
         auto cond = multi->GetCondition();
-        if (auto condVal = state.CheckAbstractValue(cond); condVal) {
-            auto intVal = static_cast<const ConstUIntVal*>(condVal)->GetVal();
-            auto cases = multi->GetCaseVals();
-            for (size_t i = 0; i < cases.size(); ++i) {
-                if (intVal == cases[i]) {
-                    return multi->GetCaseBlockByIndex(i);
-                }
-            }
-            return multi->GetDefaultBlock();
+        auto condVal = state.CheckAbstractValue(cond);
+        if (!condVal) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        auto condType = cond->GetType();
+        uint64_t intVal;
+        if (condType->IsSignedInteger() && condVal->GetConstKind() == ConstValue::ConstKind::INT) {
+            intVal = static_cast<uint64_t>(StaticCast<const ConstIntVal*>(condVal)->GetVal());
+        } else if (condType->IsUnsignedInteger() && condVal->GetConstKind() == ConstValue::ConstKind::UINT) {
+            intVal = StaticCast<const ConstUIntVal*>(condVal)->GetVal();
+        } else {
+            return std::nullopt;
+        }
+        // MultiBranch case values are the selector's bit pattern zero-extended to 64 bits.
+        intVal = SInt(ToWidth(*condType), intVal).UVal();
+        auto cases = multi->GetCaseVals();
+        for (size_t i = 0; i < cases.size(); ++i) {
+            if (intVal == cases[i]) {
+                return multi->GetCaseBlockByIndex(i);
+            }
+        }
+        return multi->GetDefaultBlock();
     }
 
     // ============= Helper functions for Unary/BinaryExpression ============= //
