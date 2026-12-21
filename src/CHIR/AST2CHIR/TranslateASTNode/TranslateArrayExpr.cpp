@@ -84,18 +84,13 @@ CHIR::Type* Translator::GetExactParentType(
         result =
             classTy->GetExactParentType(funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
     } else {
-        std::unordered_map<const GenericType*, Type*> replaceTable;
-        auto classInstArgs = fuzzyParentType.GetTypeArgs();
         auto extendDefs = fuzzyParentType.GetExtends(&builder);
         CJC_ASSERT(!extendDefs.empty());
         // extend def
         for (auto ex : extendDefs) {
-            auto classGenericArgs = ex->GetExtendedType()->GetTypeArgs();
-            CJC_ASSERT(classInstArgs.size() == classGenericArgs.size());
-            for (size_t i = 0; i < classInstArgs.size(); ++i) {
-                if (auto genericTy1 = DynamicCast<GenericType*>(classGenericArgs[i])) {
-                    replaceTable.emplace(genericTy1, classInstArgs[i]);
-                }
+            auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(fuzzyParentType);
+            if (!matched) {
+                continue;
             }
             auto func = ex->GetExpectedFunc(
                 funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);
@@ -105,8 +100,13 @@ CHIR::Type* Translator::GetExactParentType(
         }
         // extend def's super interface
         for (auto ex : extendDefs) {
+            auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(fuzzyParentType);
+            if (!matched) {
+                continue;
+            }
             for (auto ty : ex->GetImplementedInterfaceTys()) {
-                result = ty->GetExactParentType(
+                auto superInterfaceTy = ReplaceRawGenericArgType(*ty, replaceTable, builder);
+                result = StaticCast<ClassType*>(superInterfaceTy)->GetExactParentType(
                     funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
                 if (result != nullptr) {
                     return result;
