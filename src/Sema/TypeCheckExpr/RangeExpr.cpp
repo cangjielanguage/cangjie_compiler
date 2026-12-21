@@ -77,7 +77,7 @@ bool TypeChecker::TypeCheckerImpl::ChkRangeExpr(ASTContext& ctx, ModalTy target,
 
     auto rangeTy = targetTy;
     if (targetTy->IsInterface()) {
-        auto candiTys = promotion.Downgrade(re.decl->GetTy(), target);
+        auto candiTys = promotion.Downgrade(re.decl->GetTy(), targetTy);
         if (candiTys.empty()) {
             // If range type cannot be inferred from target type, syn range expr.
             if (synAndCheckRangeTy()) {
