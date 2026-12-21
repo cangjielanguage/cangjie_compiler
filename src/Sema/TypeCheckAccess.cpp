@@ -57,6 +57,19 @@ bool IsReferenceReceiver(const Ty& ty)
     return ty.IsClassLike() || (ty.IsGeneric() && TypeCheckUtil::MaybeClassLike(ty) && !MaybeStruct(ty));
 }
 
+// Strip parentheses and VArray subscripts to find the expression whose value is being modified.
+const Expr& GetMutationBase(const Expr& expr)
+{
+    auto base = &TypeCheckUtil::UnwrapParenExpr(expr);
+    while (auto sub = DynamicCast<SubscriptExpr>(base)) {
+        if (!sub->IsVArrayAccess()) {
+            break;
+        }
+        base = &TypeCheckUtil::UnwrapParenExpr(*sub->baseExpr);
+    }
+    return *base;
+}
+
 void CheckMutationInStructNonMut(DiagnosticEngine& diag, const StructDecl& sd, const Expr& expr)
 {
     CJC_NULLPTR_CHECK(sd.body);
@@ -243,13 +256,18 @@ void TypeChecker::TypeCheckerImpl::CheckIllegalMemberHelper(
 
 void TypeChecker::TypeCheckerImpl::CheckMutationInStruct(const ASTContext& ctx, const Expr& expr) const
 {
-    auto target = expr.GetTarget();
+    const auto& base = GetMutationBase(expr);
+    auto target = base.GetTarget();
     if (!target || target->astKind != ASTKind::VAR_DECL) {
         return;
     }
     auto vd = StaticAs<ASTKind::VAR_DECL>(target);
     // `static` variables are checked by other functions.
     if (vd->TestAttr(Attribute::STATIC)) {
+        return;
+    }
+    // Immutable VArray bindings already have an assignment diagnostic.
+    if (&base != &expr && !vd->isVar) {
         return;
     }
     Symbol* outFunc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC_LIKE, expr.scopeName);
@@ -265,7 +283,7 @@ void TypeChecker::TypeCheckerImpl::CheckMutationInStruct(const ASTContext& ctx, 
     if (!sd) {
         return;
     }
-    CheckMutationInStructNonMut(diag, *sd, expr);
+    CheckMutationInStructNonMut(diag, *sd, base);
 }
 
 bool TypeChecker::TypeCheckerImpl::CheckIfUseInout(const FuncDecl& decl)
