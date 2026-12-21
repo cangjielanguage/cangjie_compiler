@@ -164,6 +164,9 @@ void TypeChecker::TypeCheckerImpl::CheckAndAddSubDecls(
         }
         hasSuperClass = true;
     } else if (auto tad = AST::As<ASTKind::TYPE_ALIAS_DECL>(target); tad) {
+        if (tad->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
+            return;
+        }
         CheckAndAddSubDecls(*tad->type, cd, hasSuperClass, superClassLikeNum);
     } else {
         // Can only implement class or interface.

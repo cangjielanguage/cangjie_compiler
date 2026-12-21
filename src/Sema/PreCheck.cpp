@@ -1460,8 +1460,10 @@ void TypeChecker::TypeCheckerImpl::CheckInheritanceCycleHelper(
 {
     if (te.astKind == ASTKind::REF_TYPE || te.astKind == ASTKind::QUALIFIED_TYPE) {
         auto target = te.GetTarget();
-        // If type's target is typeAliasDecl, recursively finding the real used type.
         if (auto tad = DynamicCast<TypeAliasDecl*>(target); tad && tad->type) {
+            if (tad->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
+                return;
+            }
             CheckInheritanceCycleHelper<T>(ctx, decl, *tad->type, path, extendDecl);
         } else if (target && target->checkFlag != InheritanceVisitStatus::VISITED) {
             CheckInheritanceCycleDFS(ctx, *target, path, extendDecl);
