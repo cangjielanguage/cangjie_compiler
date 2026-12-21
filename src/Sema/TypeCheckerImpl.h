@@ -1434,6 +1434,7 @@ private:
     // Returns true if further checks can be omitted.
     bool CheckRefExprCheckTyArgs(const AST::RefType& rt, const AST::Decl& target);
     bool CheckRefTypeCheckAccessLegality(const ASTContext& ctx, AST::RefType& rt, const AST::Decl& target);
+    bool CheckExpandedAliasConstraints(const AST::Type& type);
     void CheckRefTypeWithRealTarget(AST::RefType& rt);
     void HandleAliasForRefType(AST::RefType& rt, Ptr<AST::Decl>& target);
     bool CheckTypeParametersForAliasRef(AST::RefType& rt, const AST::TypeAliasDecl& aliasDecl);
