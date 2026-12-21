@@ -830,7 +830,10 @@ OwnedPtr<TrailingClosureExpr> ParserImpl::ParseTrailingClosureExpr(OwnedPtr<Expr
         if (it->kind == AnnotationKind::NUMERIC_OVERFLOW) {
             ret->lambda->EnableAttr(Attribute::NUMERIC_OVERFLOW);
             ret->lambda->overflowStrategy = it->overflowStrategy;
-            break;
+        } else if (it->kind == AnnotationKind::ENSURE_PREPARED_TO_MOCK) {
+            ret->lambda->EnableAttr(Attribute::MOCK_SUPPORTED);
+        } else {
+            DiagExpectedDeclaration(ret->lambda->begin, "lambda expression");
         }
     }
     CheckBaseOfTrailingClosureExpr(baseExpr);
