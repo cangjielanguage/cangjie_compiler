@@ -1674,7 +1674,7 @@ private:
     void CheckExtendDecl(ASTContext& ctx, AST::ExtendDecl& ed);
     void SetExtendExternalAttr(const ASTContext& ctx, AST::ExtendDecl& ed);
     void CheckExtendOrphanRule(const ASTContext& ctx, AST::ExtendDecl& ed);
-    void CheckImmutExtendInhertMutSuper(const AST::Type& inheritedType, const AST::ExtendDecl& ed);
+    void CheckImmutableInheritance(const AST::Type& inheritedType, const AST::Decl& ed);
     /**
      * Check if a type implements duplicate interfaces,
      * remove duplicate interfaces and invalid interfaces in extendDecl->interfaces.

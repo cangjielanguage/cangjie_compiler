@@ -490,7 +490,7 @@ void TypeChecker::TypeCheckerImpl::CheckExtendRules(const ASTContext& ctx)
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckImmutExtendInhertMutSuper(const Type& inheritedType, const ExtendDecl& ed)
+void TypeChecker::TypeCheckerImpl::CheckImmutableInheritance(const Type& inheritedType, const Decl& ed)
 {
     if (!ed.GetTy().IsCorrect() || !ed.GetTy()->IsImmutableType()) {
         return;
@@ -509,7 +509,7 @@ void TypeChecker::TypeCheckerImpl::CheckImmutExtendInhertMutSuper(const Type& in
         }
     }
     for (auto& it : id->inheritedTypes) {
-        CheckImmutExtendInhertMutSuper(*it, ed);
+        CheckImmutableInheritance(*it, ed);
     }
 }
 
@@ -535,7 +535,7 @@ void TypeChecker::TypeCheckerImpl::CheckExtendDecl(ASTContext& ctx, ExtendDecl& 
                 CheckSealedInheritance(*extendedDecl, **it);
                 CheckThreadContextInheritance(*extendedDecl, **it);
             }
-            CheckImmutExtendInhertMutSuper(**it, ed);
+            CheckImmutableInheritance(**it, ed);
             ++it;
         }
     }

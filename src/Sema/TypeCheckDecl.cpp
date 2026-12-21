@@ -576,6 +576,7 @@ void TypeChecker::TypeCheckerImpl::CheckEnumDecl(ASTContext& ctx, EnumDecl& ed)
         Synthesize({ctx, SynPos::NONE}, interfaceType.get());
         if (auto id = AST::As<ASTKind::INTERFACE_DECL>(Ty::GetDeclPtrOfTy(interfaceType->GetTy())); id) {
             CheckSealedInheritance(ed, *interfaceType);
+            CheckImmutableInheritance(*interfaceType, ed);
             (void)id->subDecls.insert(&ed);
         } else {
             // Can only implement interface. Set type to invalid (avoid invalid reference).
