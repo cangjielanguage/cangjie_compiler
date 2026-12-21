@@ -82,10 +82,23 @@ void CheckMutationInStructNonMut(DiagnosticEngine& diag, const StructDecl& sd, c
             varDecls.emplace(vd);
         }
     }
+    auto unwrapParen = [](Ptr<const Expr> e) {
+        while (auto pe = DynamicCast<const ParenExpr*>(e)) {
+            if (!pe->expr) {
+                break;
+            }
+            e = pe->expr.get();
+        }
+        return e;
+    };
     // Get the `baseExpr` of the form `x` (`RefExpr`) or `this.x.*` (`MemberAccess`).
     // Then check whether the target of the `x` is in the forbidden `varDecls`.
     Ptr<const Expr> baseExpr = &expr;
     while (baseExpr != nullptr) {
+        baseExpr = unwrapParen(baseExpr);
+        if (!baseExpr) {
+            break;
+        }
         auto target = baseExpr->GetTarget();
         if (Is<const RefExpr*>(baseExpr)) {
             if (varDecls.find(target) != varDecls.cend()) {
@@ -93,19 +106,20 @@ void CheckMutationInStructNonMut(DiagnosticEngine& diag, const StructDecl& sd, c
             }
             break;
         } else if (auto ma = DynamicCast<const MemberAccess*>(baseExpr); ma) {
-            if (IsReferenceReceiver(*ma->baseExpr->GetTy())) {
+            auto maBaseExpr = unwrapParen(ma->baseExpr.get());
+            if (maBaseExpr && maBaseExpr->GetTy() && IsReferenceReceiver(*maBaseExpr->GetTy())) {
                 // don't check member access of field of class like type, unless it is a member access of this
                 // e.g. let T be a class type with field v
                 // this.a = T() // this is a mutation to this
                 // this.a.v = T() // this is not a mutation, because a is of class type
                 break;
             }
-            if (auto re = DynamicCast<RefExpr*>(ma->baseExpr.get());
+            if (auto re = DynamicCast<const RefExpr*>(maBaseExpr);
                 re && re->isThis && varDecls.find(target) != varDecls.cend()) {
                 diag.Diagnose(expr, DiagKind::sema_cannot_modify_var, target->identifier.Val());
                 break;
             }
-            baseExpr = ma->baseExpr.get();
+            baseExpr = maBaseExpr;
         } else {
             break;
         }
@@ -260,26 +274,34 @@ void TypeChecker::TypeCheckerImpl::CheckIllegalMemberHelper(
 
 void TypeChecker::TypeCheckerImpl::CheckMutationInStruct(const ASTContext& ctx, const Expr& expr) const
 {
-    const auto& base = GetMutationBase(expr);
-    auto target = base.GetTarget();
-    if (!target || target->astKind != ASTKind::VAR_DECL) {
+    const auto& realExpr = GetMutationBase(expr);
+    auto target = realExpr.GetTarget();
+    auto vd = DynamicCast<VarDecl*>(target);
+    if (!vd) {
         return;
     }
-    auto vd = StaticAs<ASTKind::VAR_DECL>(target);
     // `static` variables are checked by other functions.
     if (vd->TestAttr(Attribute::STATIC)) {
         return;
     }
     // Immutable VArray bindings already have an assignment diagnostic.
-    if (&base != &expr && !vd->isVar) {
+    if (&realExpr != &expr && !vd->isVar) {
         return;
     }
-    Symbol* outFunc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC_LIKE, expr.scopeName);
+    if (vd->astKind == ASTKind::PROP_DECL) {
+        // Direct writes to p or this.p are checked as setter calls. For field.p, keep walking
+        // the receiver so a write through a stored struct field cannot bypass the mut check.
+        auto ma = DynamicCast<const MemberAccess*>(&realExpr);
+        if (!ma || GetThisOrSuper(ma->baseExpr.get())) {
+            return;
+        }
+    }
+    Symbol* outFunc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC_LIKE, realExpr.scopeName);
     if (!outFunc || !outFunc->node || outFunc->node->TestAnyAttr(Attribute::CONSTRUCTOR, Attribute::MUT)) {
         return;
     }
     Ptr<StructDecl> sd = nullptr;
-    Symbol* outDecl = ScopeManager::GetCurOuterDeclOfScopeLevelX(ctx, expr, 0);
+    Symbol* outDecl = ScopeManager::GetCurOuterDeclOfScopeLevelX(ctx, realExpr, 0);
     // The `expr` may be nested in a `struct` or an `extend` of `struct`, and we use `StructTy` to get the `struct`.
     if (outDecl && outDecl->node->GetTy().IsCorrect() && outDecl->node->GetTy()->IsStruct()) {
         sd = RawStaticCast<StructTy*>(outDecl->node->DataTy())->decl;
@@ -287,7 +309,7 @@ void TypeChecker::TypeCheckerImpl::CheckMutationInStruct(const ASTContext& ctx, 
     if (!sd) {
         return;
     }
-    CheckMutationInStructNonMut(diag, *sd, base);
+    CheckMutationInStructNonMut(diag, *sd, realExpr);
 }
 
 bool TypeChecker::TypeCheckerImpl::CheckIfUseInout(const FuncDecl& decl)

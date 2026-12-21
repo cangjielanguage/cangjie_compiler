@@ -1432,3 +1432,50 @@ main() {}
     EXPECT_EQ(diagnostics.front().rKind, DiagKindRefactor::sema_generic_constraint_not_looser);
 }
 #endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, ParenthesizedReceiverDoesNotBypassStructMutabilityChecks)
+{
+    instance->code = R"(
+struct Inner {
+    public var x: Int64 = 1
+    public mut func inc(): Unit { x += 1 }
+}
+struct OuterA {
+    public var inner: Inner = Inner()
+    public func bad(): Unit { (inner).inc() }
+}
+struct OuterB {
+    public var n: Int64 = 10
+    public mut func badMut(): Unit { n += 1 }
+    public func bad(): Unit { (this).badMut() }
+}
+struct S {
+    public var x: Int64 = 1
+    public mut prop p: Int64 {
+        get() { x }
+        set(v) { x = v }
+    }
+}
+struct OuterC {
+    public var s: S = S()
+    public func bad(): Unit { (s).p++ }
+}
+main(): Unit {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 3U);
+    size_t cannotModify = 0;
+    size_t immutableFunc = 0;
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.kind == DiagKind::sema_cannot_modify_var) {
+            ++cannotModify;
+        } else if (diagnostic.kind == DiagKind::sema_immutable_function_cannot_access_mutable_function) {
+            ++immutableFunc;
+        }
+    }
+    EXPECT_EQ(cannotModify, 2U);
+    EXPECT_EQ(immutableFunc, 1U);
+}
+#endif
