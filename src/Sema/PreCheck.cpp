@@ -1591,7 +1591,7 @@ void TypeChecker::TypeCheckerImpl::AddAssumptionForType(ASTContext& ctx, const T
     if (type.astKind != ASTKind::REF_TYPE && type.astKind != ASTKind::QUALIFIED_TYPE) {
         return;
     }
-    auto aliasedTypeTarget = type.GetTarget();
+    auto aliasedTypeTarget = TypeCheckUtil::GetRealTarget(type.GetTarget());
     if (!aliasedTypeTarget || !type.GetTy() || type.GetTy()->typeArgs.empty()) {
         return;
     }
