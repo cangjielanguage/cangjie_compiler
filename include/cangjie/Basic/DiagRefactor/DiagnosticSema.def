@@ -607,4 +607,6 @@ ERROR(sema_arkts_decl_cannot_be_extended,
     "'@ArkTS' declaration '%s' cannot be extended")
 ERROR(sema_arkts_foreign_runtime_unavailable,
     "'@ArkTS' foreign %s '%s' requires a standard library built with ArkTS interop support")
+ERROR(driver_same_file_name_in_different_directories,
+    "source files '%s' and '%s' have the same file name in different directories. Rename one of the files.")
 ERROR(sema_diag_end, "")

@@ -192,6 +192,11 @@ struct DiagRange {
 
 DiagCategory Diagnostic::GetDiagnoseCategory(DiagKindRefactor diagKind)
 {
+    // This kind sits inside the sema ordinal range so existing codes stay put.
+    // It is still a driver error.
+    if (diagKind == DiagKindRefactor::driver_same_file_name_in_different_directories) {
+        return DiagCategory::OTHER;
+    }
     static const std::array<DiagRange, 11> RANGES = {{
         {DiagKindRefactor::lex_diag_begin, DiagKindRefactor::lex_diag_end, DiagCategory::LEX},
         {DiagKindRefactor::parse_diag_begin, DiagKindRefactor::parse_diag_end, DiagCategory::PARSE},

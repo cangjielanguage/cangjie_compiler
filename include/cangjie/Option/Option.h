@@ -1262,6 +1262,9 @@ private:
         DiagnosticEngine& diag) const;
 
     bool ProcessInputs(const std::vector<std::string>& inputs);
+    // Private symbols keep only the file name. Reject a repeated name
+    // when those files come from different directories.
+    bool RejectSameFileNameInDifferentDirectories(DiagnosticEngine& diag) const;
     bool HandleArchiveExtension(DiagnosticEngine& diag, const std::string& value);
     bool HandleCJOExtension(DiagnosticEngine& diag, const std::string& value);
     bool HandleCJExtension(DiagnosticEngine& diag, const std::string& value);

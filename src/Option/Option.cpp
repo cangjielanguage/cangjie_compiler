@@ -977,7 +977,31 @@ bool GlobalOptions::ProcessInputs(const std::vector<std::string>& inputs)
         (void)diag.DiagnoseRefactor(DiagKindRefactor::driver_require_one_package_directory, DEFAULT_POSITION);
         return false;
     }
+    if (ret && !RejectSameFileNameInDifferentDirectories(diag)) {
+        return false;
+    }
     return ret;
+}
+
+bool GlobalOptions::RejectSameFileNameInDifferentDirectories(DiagnosticEngine& diag) const
+{
+    // Mangling of a private declaration uses the file name and drops the directory.
+    // Two inputs that share that name from different directories would get the same symbol.
+    std::unordered_map<std::string, std::pair<std::string, std::string>> seen;
+    for (const auto& file : srcFiles) {
+        auto absolute = GetAbsPath(file);
+        const std::string& path = absolute.has_value() ? absolute.value() : file;
+        auto name = GetFileName(path);
+        auto dir = GetDirPath(path);
+        auto [it, inserted] = seen.emplace(name, std::make_pair(dir, file));
+        if (inserted || it->second.first == dir) {
+            continue;
+        }
+        (void)diag.DiagnoseRefactor(DiagKindRefactor::driver_same_file_name_in_different_directories,
+            DEFAULT_POSITION, it->second.second, file);
+        return false;
+    }
+    return true;
 }
 
 void GlobalOptions::CollectOrderedInputFiles(ArgInstance& arg, uint64_t idx)
