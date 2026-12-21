@@ -183,6 +183,9 @@ std::vector<AST::DataTy> GetDeclTypeParams(const AST::Decl& decl);
 /** Get mapped type of given @p tyVar . If the tyVar is not mapped in TypeSubst/MultiTypeSubst, return itself. */
 AST::DataTy GetMappedTy(const MultiTypeSubst& mts, TyVar* tyVar);
 AST::DataTy GetMappedTy(const TypeSubst& typeMapping, TyVar* tyVar);
+
+// Restore the original generic parameters of a cloned type before instantiation.
+AST::ModalTy GetOriginalTy(AST::ModalTy ty, const TypeSubst& g2gTyMap, TypeManager& typeManager);
 /** Occurs check for tyVars in @p typeMapping */
 bool HaveCyclicSubstitution(TypeManager& tyMgr, const TypeSubst& typeMapping);
 

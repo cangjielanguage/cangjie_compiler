@@ -1524,3 +1524,29 @@ main() {
     EXPECT_EQ(cstr, 1U);
 }
 #endif
+
+TEST_F(TypeCheckerTest, RestoreGenericFunctionTypePreservesCallingConvention)
+{
+    GenericParamDecl cloned;
+    GenericParamDecl original;
+    cloned.identifier = "Cloned";
+    original.identifier = "Original";
+    TypeManager types;
+    auto from = types.GetGenericsTy(cloned);
+    auto to = types.GetGenericsTy(original);
+    TypeSubst mapping{{from, to}};
+    for (auto cfg : {FuncTy::Config{true, false, false}, FuncTy::Config{true, false, true},
+             FuncTy::Config{false, true, false}}) {
+        DataTy param = from;
+        DataTy input = types.GetFunctionTy({param}, param, cfg);
+        auto restored = TypeCheckUtil::GetOriginalTy(input, mapping, types);
+        auto func = DynamicCast<FuncTy*>(restored.Ty());
+        ASSERT_NE(func, nullptr);
+        ASSERT_EQ(func->paramTys.size(), 1u);
+        EXPECT_EQ(func->paramTys.front().Ty(), DataTy(to));
+        EXPECT_EQ(func->retTy.Ty(), DataTy(to));
+        EXPECT_EQ(func->isC, cfg.isC);
+        EXPECT_EQ(func->isClosureTy, cfg.isClosureTy);
+        EXPECT_EQ(func->hasVariableLenArg, cfg.hasVariableLenArg);
+    }
+}
