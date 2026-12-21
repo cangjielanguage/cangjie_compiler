@@ -11,16 +11,16 @@
  */
 #include "DiagnosticEngineImpl.h"
 
+#include <initializer_list>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <string>
 #include <thread>
 
-#include "cangjie/AST/Utils.h"
 #include "cangjie/Basic/DiagnosticEmitter.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
 #include "cangjie/Basic/DiagnosticJsonFormatter.h"
-#include "cangjie/Basic/Display.h"
 #include "cangjie/Basic/Print.h"
 #include "cangjie/Utils/CheckUtils.h"
 #include "cangjie/Utils/Unicode.h"
@@ -33,8 +33,29 @@ namespace Cangjie {
 #if defined(ERROR)
 #undef ERROR
 #endif
-// Define the errorData array (declaration is in DiagnosticEngine.h)
-const std::vector<ErrorData> errorData = {
+namespace {
+/**
+ * This is class to keep diagnostic data for single error.
+ * Format of one diagnostic like:
+ * ```
+ * error: `error message'
+ *  ==> file.cj:line:column
+ *   |      source code 1
+ *   |      ^^^^^^^^^^^^^ 'mainHint'
+ *   |    source code 2            source code 3
+ *   |    ~~~~~~ `otherHint 1`       ~~~~~~ 'otherHint 2`
+ * ```
+ * note: the 'error message' and 'mainHint' share same source code position. the 'otherHints' need register new position
+ *       if it has.
+ * */
+struct ErrorData {
+    std::string_view message;
+    std::string_view mainHint{};
+    // Aggregate initialization extends the backing arrays' lifetime to that of ERROR_DATA.
+    std::initializer_list<std::string_view> otherHints{};
+};
+
+constexpr ErrorData ERROR_DATA[] = {
 #define ERROR(Kind, ...) {__VA_ARGS__},
 #define WARNING(Kind, Group, ...) {__VA_ARGS__},
 #include "cangjie/Basic/DiagRefactor/DiagnosticAll.def"
@@ -42,8 +63,7 @@ const std::vector<ErrorData> errorData = {
 #undef ERROR
 };
 
-// Define DIAG_KIND_STR array (declaration is in DiagnosticEngine.h)
-const std::vector<std::string_view> DIAG_KIND_STR = {
+constexpr std::string_view DIAG_KIND_STR[] = {
 #define NOTE(Kind, Info) #Kind,
 #define ERROR(Kind, Info) #Kind,
 #define WARNING(Kind, Group, Info) #Kind,
@@ -52,10 +72,8 @@ const std::vector<std::string_view> DIAG_KIND_STR = {
 #undef WARNING
 #undef NOTE
 };
-const size_t DIAG_KIND_STR_SIZE = DIAG_KIND_STR.size();
 
-// Define DiagSeveritys array (declaration is in DiagnosticEngine.h)
-const std::vector<DiagSeverity> DiagSeveritys = {
+constexpr DiagSeverity DIAG_SEVERITIES[] = {
 #define ERROR(Kind, Info) DiagSeverity::DS_ERROR,
 #define NOTE(Kind, Info) DiagSeverity::DS_NOTE,
 #define WARNING(Kind, Group, Info) DiagSeverity::DS_WARNING,
@@ -65,8 +83,7 @@ const std::vector<DiagSeverity> DiagSeveritys = {
 #undef NOTE
 };
 
-// Define DiagMessages array (declaration is in DiagnosticEngine.h)
-const std::vector<std::string_view> DiagMessages = {
+constexpr std::string_view DIAG_MESSAGES[] = {
 #define ERROR(Kind, Info) Info,
 #define WARNING(Kind, Group, Info) Info,
 #define NOTE(Kind, Info) Info,
@@ -76,8 +93,7 @@ const std::vector<std::string_view> DiagMessages = {
 #undef NOTE
 };
 
-// Define warnGroups array (declaration is in DiagnosticEngine.h)
-const std::vector<WarnGroup> warnGroups = {
+constexpr WarnGroup WARN_GROUPS[] = {
 #define ERROR(Kind, ...) WarnGroup::NONE,
 #define WARNING(Kind, Group, ...) WarnGroup::Group,
 #define NOTE(Kind, Info) WarnGroup::NONE,
@@ -87,8 +103,7 @@ const std::vector<WarnGroup> warnGroups = {
 #undef NOTE
 };
 
-// Define rDiagSeveritys array (declaration is in DiagnosticEngine.h)
-const std::vector<DiagSeverity> rDiagSeveritys = {
+constexpr DiagSeverity R_DIAG_SEVERITIES[] = {
 #define ERROR(Kind, ...) DiagSeverity::DS_ERROR,
 #define WARNING(Kind, ...) DiagSeverity::DS_WARNING,
 #include "cangjie/Basic/DiagRefactor/DiagnosticAll.def"
@@ -96,8 +111,7 @@ const std::vector<DiagSeverity> rDiagSeveritys = {
 #undef ERROR
 };
 
-// Define rWarnGroups array (declaration is in DiagnosticEngine.h)
-const std::vector<WarnGroup> rWarnGroups = {
+constexpr WarnGroup R_WARN_GROUPS[] = {
 #define ERROR(Kind, ...) WarnGroup::NONE,
 #define WARNING(Kind, Group, ...) WarnGroup::Group,
 #include "cangjie/Basic/DiagRefactor/DiagnosticAll.def"
@@ -105,23 +119,92 @@ const std::vector<WarnGroup> rWarnGroups = {
 #undef ERROR
 };
 
-// Define warnGroupDescrs array (declaration is in DiagnosticEngine.h)
-const std::vector<std::string_view> warnGroupDescrs = {
+constexpr std::string_view WARN_GROUP_DESCRS[] = {
 #define WARN_GROUP(DESCR, KIND) DESCR,
 #include "cangjie/Basic/DiagRefactor/DiagnosticWarnGroupKind.def"
 #undef WARN_GROUP
 };
-const size_t WARN_GROUP_DESCRS_SIZE = warnGroupDescrs.size();
 
-// Define RE_DIAG_KIND_STR array (declaration is in DiagnosticEngine.h)
-const std::vector<std::string_view> RE_DIAG_KIND_STR = {
+constexpr std::string_view RE_DIAG_KIND_STR[] = {
 #define ERROR(Kind, ...) #Kind,
 #define WARNING(Kind, ...) #Kind,
 #include "cangjie/Basic/DiagRefactor/DiagnosticAll.def"
 #undef WARNING
 #undef ERROR
 };
-const size_t RE_DIAG_KIND_STR_SIZE = RE_DIAG_KIND_STR.size();
+
+constexpr size_t DIAG_COUNT = static_cast<size_t>(DiagKind::sema_diag_end) + 1;
+constexpr size_t RE_DIAG_COUNT = static_cast<size_t>(DiagKindRefactor::sema_diag_end) + 1;
+static_assert(std::size(DIAG_KIND_STR) == DIAG_COUNT);
+static_assert(std::size(DIAG_MESSAGES) == DIAG_COUNT);
+static_assert(std::size(DIAG_SEVERITIES) == DIAG_COUNT);
+static_assert(std::size(WARN_GROUPS) == DIAG_COUNT);
+static_assert(std::size(RE_DIAG_KIND_STR) == RE_DIAG_COUNT);
+static_assert(std::size(ERROR_DATA) == RE_DIAG_COUNT);
+static_assert(std::size(R_DIAG_SEVERITIES) == RE_DIAG_COUNT);
+static_assert(std::size(R_WARN_GROUPS) == RE_DIAG_COUNT);
+static_assert(std::size(WARN_GROUP_DESCRS) == static_cast<size_t>(WarnGroup::UNGROUPED));
+
+constexpr DiagColor GetSeverityColor(DiagSeverity severity)
+{
+    return severity == DiagSeverity::DS_WARNING ? DiagColor::YELLOW : DiagColor::RED;
+}
+} // namespace
+
+Diagnostic::Diagnostic(Position s, Position e, DiagKind kind)
+    : start(s), end(e), kind(kind), rKind(DiagKindRefactor::parse_diag_begin)
+{
+    const auto index = static_cast<size_t>(kind);
+    CJC_ASSERT(index < DIAG_COUNT);
+    diagSeverity = DIAG_SEVERITIES[index];
+    diagCategory = GetDiagnoseCategory(kind);
+    warnGroup = WARN_GROUPS[index];
+}
+
+Diagnostic::Diagnostic()
+{
+    const auto index = static_cast<size_t>(kind);
+    CJC_ASSERT(index < DIAG_COUNT);
+    diagSeverity = DIAG_SEVERITIES[index];
+    diagCategory = GetDiagnoseCategory(kind);
+    warnGroup = WARN_GROUPS[index];
+}
+
+Diagnostic::Diagnostic(bool refactor, const Range& range, DiagKindRefactor kind, std::vector<std::string> arguments)
+    : isRefactor(refactor), rKind(kind)
+{
+    const auto index = static_cast<size_t>(kind);
+    CJC_ASSERT(index < RE_DIAG_COUNT);
+    const auto& data = ERROR_DATA[index];
+    diagSeverity = R_DIAG_SEVERITIES[index];
+    warnGroup = R_WARN_GROUPS[index];
+    errorMessage = InsertArguments(data.message, arguments);
+    mainHint = IntegratedString{range, std::string{data.mainHint}, GetSeverityColor(diagSeverity)};
+    diagCategory = GetDiagnoseCategory(kind);
+}
+
+std::string_view Diagnostic::GetDiagKindName() const
+{
+    if (isRefactor && !isConvertedToRefactor) {
+        const auto index = static_cast<size_t>(rKind);
+        return index < RE_DIAG_COUNT ? RE_DIAG_KIND_STR[index] : std::string_view{};
+    }
+    const auto index = static_cast<size_t>(kind);
+    return index < DIAG_COUNT ? DIAG_KIND_STR[index] : std::string_view{};
+}
+
+std::string_view Diagnostic::GetWarnGroupDescription() const
+{
+    if (warnGroup == WarnGroup::NONE) {
+        return "none";
+    }
+    if (warnGroup == WarnGroup::UNGROUPED) {
+        return "ungrouped";
+    }
+    const auto index = static_cast<size_t>(warnGroup);
+    CJC_ASSERT(index < std::size(WARN_GROUP_DESCRS));
+    return WARN_GROUP_DESCRS[index];
+}
 
 size_t HashForPosition(const Position& pos)
 {
@@ -265,8 +348,9 @@ int Diagnostic::GetDiagKind() const
     return static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(rKind);
 }
 
-std::string Diagnostic::InsertArguments(std::string& rawString, std::vector<std::string>& arguments)
+std::string Diagnostic::InsertArguments(std::string_view message, const std::vector<std::string>& arguments)
 {
+    std::string rawString{message};
     if (rawString == "") {
         return rawString;
     }
@@ -349,17 +433,16 @@ void DiagnosticBuilder::AddHint(const Range& range, std::vector<std::string>& ar
 {
     diag.CheckRange(diagnostic.GetDiagCategory(), range);
 
-    auto errData = errorData[static_cast<unsigned>(diagnostic.rKind)];
-    
-    if (diagnostic.otherHints.size() >= errData.otherHints.size()) {
+    const auto& hints = ERROR_DATA[static_cast<size_t>(diagnostic.rKind)].otherHints;
+    const auto index = diagnostic.otherHints.size();
+    if (index >= hints.size()) {
         CJC_ASSERT(arguments.size() <= 1);
         auto str = arguments.empty() ? "" : arguments.front();
         diagnostic.otherHints.emplace_back(range, str, OTHER_HINT_COLOR);
         return;
     }
-    auto insertedStr = Diagnostic::InsertArguments(errData.otherHints.at(diagnostic.otherHints.size()), arguments);
-    auto styledString = IntegratedString(range, insertedStr, OTHER_HINT_COLOR);
-    diagnostic.otherHints.push_back(styledString);
+    diagnostic.otherHints.emplace_back(range, Diagnostic::InsertArguments(hints.begin()[index], arguments),
+        OTHER_HINT_COLOR);
 }
 
 void DiagnosticBuilder::AddNote(const SubDiagnostic& sub)
@@ -527,7 +610,7 @@ void DiagnosticEngineImpl::HandleDiagnostic(Diagnostic& diagnostic) noexcept
             IsSupressedUnusedMain(diagnostic)) {
             return;
         } else if (diagnostic.warnGroup != WarnGroup::UNGROUPED) {
-            std::string warnGroupName = std::string(warnGroupDescrs[static_cast<unsigned>(diagnostic.warnGroup)]);
+            std::string warnGroupName{diagnostic.GetWarnGroupDescription()};
             auto msg = "this warning can be suppressed by setting the compiler option `-Woff " + warnGroupName + "`";
             auto note = SubDiagnostic(msg);
             diagnostic.subDiags.push_back(note);
@@ -624,7 +707,7 @@ std::string DiagnosticEngineImpl::GetArgStr(
 
 void DiagnosticEngineImpl::ConvertArgsToDiagMessage(Diagnostic& diagnostic) noexcept
 {
-    std::string formatStr = std::string(DiagMessages[static_cast<size_t>(diagnostic.kind)]);
+    std::string formatStr = std::string(DIAG_MESSAGES[static_cast<size_t>(diagnostic.kind)]);
     // C string format length, like length of '%f', '%d'.
     const static size_t formatLens = 2;
     uint8_t index = 0;
@@ -901,10 +984,10 @@ static void ConvertOldDiagToNew(Diagnostic& d)
 {
     d.isConvertedToRefactor = d.isRefactor = true;
     d.errorMessage = d.diagMessage;
-    CJC_ASSERT(SEVE_TO_COLOR.find(d.diagSeverity) != SEVE_TO_COLOR.end());
+    CJC_ASSERT(d.diagSeverity != DiagSeverity::DS_HINT);
     auto first = d.start;
     auto second = (d.end == DEFAULT_POSITION || d.end > d.start) ? d.end : d.start + 1;
-    d.mainHint = IntegratedString{MakeRange(first, second), "", SEVE_TO_COLOR.at(d.diagSeverity)};
+    d.mainHint = IntegratedString{MakeRange(first, second), "", GetSeverityColor(d.diagSeverity)};
     if (!d.notes.empty()) {
         for (auto& n : d.notes) {
             first = n.start;

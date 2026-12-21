@@ -1027,7 +1027,7 @@ const std::vector<VersionInfo>& GlobalOptions::GetSupportedCompatVersions()
     static const std::vector<VersionInfo> supportedVersions = [] {
         std::vector<VersionInfo> versions;
         for (const auto& optionValue : Options::GetPredefinedValues(Options::ID::COMPAT_VERSION)) {
-            VersionInfo version = ParseVersion(optionValue.value, false, false);
+            VersionInfo version = ParseVersion(std::string{optionValue.value}, false, false);
             CJC_ASSERT(version.isValid);
             if (version.isValid) {
                 versions.push_back(version);
@@ -1154,30 +1154,27 @@ void GlobalOptions::DeprecatedOptionCheck(const OptionArgInstance& arg) const
 bool GlobalOptions::TryParseOption(OptionArgInstance& arg, ArgList& argList)
 {
 #ifdef CANGJIE_VISIBLE_OPTIONS_ONLY
-    if (std::count(arg.info.groups.begin(), arg.info.groups.end(), Options::Group::VISIBLE) == 0) {
+    if (!arg.info.BelongsGroup(Options::Group::VISIBLE)) {
         return false;
     };
 #endif
-    if (!experimentalMode && std::count(arg.info.groups.begin(), arg.info.groups.end(), Options::Group::STABLE) == 0) {
+    if (!experimentalMode && !arg.info.BelongsGroup(Options::Group::STABLE)) {
         ErrorExperimentalOption(arg.str);
         return false;
     }
-    if (arg.info.values.size() != 0) {
+    if (!arg.info.values.empty()) {
         auto result = std::find_if(arg.info.values.begin(), arg.info.values.end(),
-            [value = arg.value, this](const Options::OptionValue& optionValue) {
-                std::set<Options::Backend> backends{GetOptionsBackend()};
-                return value == optionValue.value &&
-                    OptionTable::BelongsTo(backends, optionValue.backends, Options::Backend::ALL) != 0;
+            [&arg, this](const Options::OptionValue& optionValue) {
+                return arg.value == optionValue.value && optionValue.Supports(GetOptionsBackend());
             });
 #ifdef CANGJIE_VISIBLE_OPTIONS_ONLY
-        if (result != arg.info.values.end() &&
-            std::count(result->groups.begin(), result->groups.end(), Options::Group::VISIBLE) == 0) {
-            Errorf("invalid value: '%s'\n", result->value.c_str());
+        if (result != arg.info.values.end() && !result->groups.Contains(Options::Group::VISIBLE)) {
+            Errorf("invalid value: '%s'\n", arg.value.c_str());
             return false;
         };
 #endif
         if (result != arg.info.values.end() && !experimentalMode &&
-            std::count(result->groups.begin(), result->groups.end(), Options::Group::STABLE) == 0) {
+            !result->groups.Contains(Options::Group::STABLE)) {
             ErrorExperimentalOption(arg.str);
             return false;
         }

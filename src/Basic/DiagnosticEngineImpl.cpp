@@ -112,7 +112,7 @@ DiagnosticBuilder DiagnosticEngine::DiagnoseRefactor(DiagKindRefactor kind, cons
     auto newRange = MakeRange(info.MapPos(range.begin), info.MapPos(range.end, true));
     Diagnostic diagnostic(true, newRange, kind, std::move(formatArgs));
     AddMacroCallNote(diagnostic, info, range.begin);
-    return DiagnosticBuilder(*this, diagnostic);
+    return DiagnosticBuilder(*this, std::move(diagnostic));
 }
 
 DiagnosticBuilder DiagnosticEngine::DiagnoseRefactor(DiagKindRefactor kind, const MacroCallDiagInfo& info,
@@ -122,7 +122,7 @@ DiagnosticBuilder DiagnosticEngine::DiagnoseRefactor(DiagKindRefactor kind, cons
     Range range = MakeRange(begin, begin + 1);
     Diagnostic diagnostic(true, range, kind, std::move(formatArgs));
     AddMacroCallNote(diagnostic, info, pos);
-    return DiagnosticBuilder(*this, diagnostic);
+    return DiagnosticBuilder(*this, std::move(diagnostic));
 }
 
 void DiagnosticEngine::Prepare()

@@ -14,6 +14,9 @@
 #define CANGJIE_BASIC_DIAGNOSTICENGINE_H
 
 #include <list>
+#include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "cangjie/AST/Node.h"
@@ -26,14 +29,14 @@ namespace Cangjie {
 const int DEFAULT_DIAG_NUM = 8;
 class DiagnosticEngine;
 using ArgType = std::variant<int, std::string, char, Position>;
-// It is true if all args type are std::string, otherwise false.
+// Accept strings and implicitly convertible arguments such as string literals.
 template <typename... Args> constexpr bool IsAllString = std::conjunction_v<std::is_convertible<Args, std::string>...>;
 const DiagColor MAIN_HINT_COLOR = DiagColor::RED;
 const DiagColor OTHER_HINT_COLOR = DiagColor::CYAN;
 const DiagColor NOTE_COLOR = DiagColor::BLUE;
 const DiagColor HELP_COLOR = DiagColor::GREEN;
 const DiagColor NO_COLOR = DiagColor::NO_COLOR;
-const std::string MACROCALL_CODE = "the code after the macro is expanded as follows";
+inline constexpr std::string_view MACROCALL_CODE = "the code after the macro is expanded as follows";
 
 /**
  * DiagArgument is a struct packing the argument of Diagnose function.
@@ -46,6 +49,9 @@ public:
     {
     }
     DiagArgument(const std::string& args) : arg(args)
+    {
+    }
+    DiagArgument(std::string&& args) : arg(std::move(args))
     {
     }
     DiagArgument(const char* args) : arg(args)
@@ -63,7 +69,6 @@ public:
     DiagArgument(Position pos) : arg(pos)
     {
     }
-    ~DiagArgument() = default;
 };
 
 /*
@@ -82,12 +87,6 @@ enum class DiagKind {
 #undef NOTE
 };
 
-// Diagnostic kind strings, defined in DiagnosticEngine.cpp.
-extern const std::vector<std::string_view> DIAG_KIND_STR;
-
-// Diagnostic kind strings size, defined in DiagnosticEngine.cpp.
-extern const size_t DIAG_KIND_STR_SIZE;
-
 enum class DiagSeverity : uint8_t { DS_ERROR, DS_WARNING, DS_NOTE, DS_HINT };
 
 enum class DiagCategory : uint8_t {
@@ -103,59 +102,7 @@ enum class DiagCategory : uint8_t {
     OTHER
 };
 
-// Diagnostic severitys, defined in DiagnosticEngine.cpp.
-extern const std::vector<DiagSeverity> DiagSeveritys;
-
-// Diagnostic messages, defined in DiagnosticEngine.cpp.
-extern const std::vector<std::string_view> DiagMessages;
-
-// Diagnostic warnGroups, defined in DiagnosticEngine.cpp.
-extern const std::vector<WarnGroup> warnGroups;
-
-/**
- * This is class to keep diagnostic data for single error.
- * Format of one diagnostic like:
- * ```
- * error: `error message'
- *  ==> file.cj:line:column
- *   |      source code 1
- *   |      ^^^^^^^^^^^^^ 'mainHint'
- *   |    source code 2            source code 3
- *   |    ~~~~~~ `otherHint 1`       ~~~~~~ 'otherHint 2`
- * ```
- * note: the 'error message' and 'mainHint' share same source code position. the 'otherHints' need register new position
- *       if it has.
- * */
-struct ErrorData {
-    std::string message;
-    std::string mainHint;
-    std::vector<std::string> otherHints{};
-    ErrorData(std::string message1 = "", std::string mainHint1 = "", std::vector<std::string> otherHints1 = {})
-        : message(std::move(message1)), mainHint(std::move(mainHint1)), otherHints(std::move(otherHints1))
-    {
-    }
-};
-
-/**
- *  This is new diagKind for refactoring, will replace previous DiagKind if all diag have been modified.
- */
-extern const std::vector<ErrorData> errorData;
-
-const std::map<DiagSeverity, DiagColor> SEVE_TO_COLOR{
-    {DiagSeverity::DS_ERROR, DiagColor::RED}, {DiagSeverity::DS_WARNING, DiagColor::YELLOW},
-    {DiagSeverity::DS_NOTE, DiagColor::RED}};
 const DiagKind DEFAULT_KIND = DiagKind::sema_diag_begin;
-
-/**
- *  This is new diagKind for refactoring, will replace previous DiagKind if all diag have been modified.
- */
-extern const std::vector<DiagSeverity> rDiagSeveritys;
-
-extern const std::vector<WarnGroup> rWarnGroups;
-
-extern const std::vector<std::string_view> warnGroupDescrs;
-
-extern const size_t WARN_GROUP_DESCRS_SIZE;
 
 /**
  *  This is new diagKind for refactoring, will replace previous DiagKind if all diag have been modified.
@@ -167,12 +114,6 @@ enum class DiagKindRefactor : unsigned {
 #undef WARNING
 #undef ERROR
 };
-
-// Diagnostic kind strings, defined in DiagnosticEngine.cpp.
-extern const std::vector<std::string_view> RE_DIAG_KIND_STR;
-
-// Diagnostic kind strings size, defined in DiagnosticEngine.cpp.
-extern const size_t RE_DIAG_KIND_STR_SIZE;
 
 struct Range {
     Position begin;
@@ -225,7 +166,7 @@ struct IntegratedString {
 struct Substitution {
     Range range = MakeRange(DEFAULT_POSITION, DEFAULT_POSITION);
     std::string str;
-    Substitution(Range& r, std::string& s) : range(r), str(s)
+    Substitution(const Range& r, std::string s) : range(r), str(std::move(s))
     {
     }
 };
@@ -240,21 +181,21 @@ struct DiagHelp {
     void AddSubstitution(Position p, std::string s)
     {
         auto range = MakeRange(p, p + 1);
-        substitutions.emplace_back(range, s);
+        substitutions.emplace_back(range, std::move(s));
     }
     void AddSubstitution(Range range, std::string s)
     {
-        substitutions.emplace_back(range, s);
+        substitutions.emplace_back(range, std::move(s));
     }
     void AddSubstitution(const Token& t, std::string s)
     {
         auto range = MakeRange(t.Begin(), t.End());
-        substitutions.emplace_back(range, s);
+        substitutions.emplace_back(range, std::move(s));
     }
     void AddSubstitution(AST::Node& node, std::string s)
     {
         auto range = MakeRange(node.begin, node.end);
-        substitutions.emplace_back(range, s);
+        substitutions.emplace_back(range, std::move(s));
     }
     bool IsShowSource() const
     {
@@ -278,18 +219,18 @@ struct SubDiagnostic {
     explicit SubDiagnostic(std::string s) : subDiagMessage(std::move(s))
     {
     }
-    SubDiagnostic(const Range& range, const std::string& s) : subDiagMessage(s)
+    SubDiagnostic(const Range& range, std::string s) : subDiagMessage(std::move(s))
     {
         mainHint = IntegratedString{range, "", NOTE_COLOR};
     }
 
-    void AddMainHint(const Range& range, const std::string& str)
+    void AddMainHint(const Range& range, std::string str)
     {
-        mainHint = IntegratedString{range, str, NOTE_COLOR};
+        mainHint = IntegratedString{range, std::move(str), NOTE_COLOR};
     }
-    void AddHelp(DiagHelp& h)
+    void AddHelp(DiagHelp h)
     {
-        help = h;
+        help = std::move(h);
     }
     bool IsShowSource() const
     {
@@ -340,61 +281,25 @@ private:
  */
 class Diagnostic {
 public:
+    Diagnostic(Position s, Position e, DiagKind kind);
+
     template <typename... Args>
-    Diagnostic(const Position s, const Position e, const DiagKind kind, const Args... args) : start(s), end(e),
-        kind(kind), args{args...}
+    Diagnostic(Position s, Position e, DiagKind kind, Args&&... arguments)
+        : Diagnostic(s, e, kind)
     {
-        diagSeverity = DiagSeveritys[static_cast<size_t>(kind)];
-        diagCategory = GetDiagnoseCategory(kind);
-        warnGroup = warnGroups[static_cast<unsigned>(kind)];
-        // Refactor kind is set by default.
-        rKind = DiagKindRefactor::parse_diag_begin;
-    };
-    // This is new diagKind for refactoring, will replace previous DiagKind if all diag have been modified.
+        args.reserve(sizeof...(Args));
+        (args.emplace_back(std::forward<Args>(arguments)), ...);
+    }
+
     template <typename... Args>
-    Diagnostic(bool refactor, const Range range, const DiagKindRefactor kind, const Args... args)
-        : isRefactor(refactor), rKind(kind)
+    Diagnostic(bool refactor, const Range& range, DiagKindRefactor kind, Args&&... args)
+        : Diagnostic(refactor, range, kind, std::vector<std::string>{std::forward<Args>(args)...})
     {
         static_assert(IsAllString<Args...>, "the diagnostic only support string type argument");
-
-        std::vector<std::string> arguments{args...};
-        auto errData = errorData[static_cast<unsigned>(kind)];
-        diagSeverity = rDiagSeveritys[static_cast<unsigned>(kind)];
-        warnGroup = rWarnGroups[static_cast<unsigned>(kind)];
-
-        errorMessage = InsertArguments(errData.message, arguments);
-        if (SEVE_TO_COLOR.find(diagSeverity) != SEVE_TO_COLOR.end()) {
-            mainHint = IntegratedString(range, errData.mainHint, SEVE_TO_COLOR.at(diagSeverity));
-        } else {
-            mainHint = IntegratedString(range, errData.mainHint, DiagColor::RED);
-        }
-
-        diagCategory = GetDiagnoseCategory(kind);
     }
 
-    Diagnostic(bool refactor, const Range& range, DiagKindRefactor kind, std::vector<std::string> arguments)
-        : isRefactor(refactor), rKind(kind)
-    {
-        auto errData = errorData[static_cast<unsigned>(kind)];
-        diagSeverity = rDiagSeveritys[static_cast<unsigned>(kind)];
-        warnGroup = rWarnGroups[static_cast<unsigned>(kind)];
-
-        errorMessage = InsertArguments(errData.message, arguments);
-        if (SEVE_TO_COLOR.find(diagSeverity) != SEVE_TO_COLOR.end()) {
-            mainHint = IntegratedString(range, errData.mainHint, SEVE_TO_COLOR.at(diagSeverity));
-        } else {
-            mainHint = IntegratedString(range, errData.mainHint, DiagColor::RED);
-        }
-
-        diagCategory = GetDiagnoseCategory(kind);
-    }
-
-    Diagnostic()
-    {
-        diagSeverity = DiagSeveritys[static_cast<size_t>(kind)];
-        diagCategory = GetDiagnoseCategory(kind);
-        warnGroup = warnGroups[static_cast<unsigned>(kind)];
-    };
+    Diagnostic(bool refactor, const Range& range, DiagKindRefactor kind, std::vector<std::string> arguments);
+    Diagnostic();
 
     Position start;                            /**< Diagnostic start position */
     Position end;                              /**< Diagnostic end position */
@@ -449,7 +354,9 @@ public:
     void HandleBadOtherHints();
     static DiagCategory GetDiagnoseCategory(DiagKind diagKind);
     static DiagCategory GetDiagnoseCategory(DiagKindRefactor diagKind);
-    static std::string InsertArguments(std::string& rawString, std::vector<std::string>& arguments);
+    std::string_view GetDiagKindName() const;
+    std::string_view GetWarnGroupDescription() const;
+    static std::string InsertArguments(std::string_view message, const std::vector<std::string>& arguments);
 };
 
 struct DiagnosticInfo {
@@ -640,32 +547,30 @@ public:
     DiagnosticBuilder& operator=(DiagnosticBuilder&& p);
 
     /// @brief Use for old diagnostic to add note.
-    template <typename... Args> void AddNote(const Position& pos, DiagKind kind, Args... args)
+    template <typename... Args> void AddNote(const Position& pos, DiagKind kind, Args&&... args)
     {
         auto end = pos == DEFAULT_POSITION ? pos : pos + 1;
-        Diagnostic myDiag(pos, end, kind, args...);
-        diagnostic.notes.push_back(myDiag);
+        diagnostic.notes.emplace_back(pos, end, kind, std::forward<Args>(args)...);
     }
 
     /// @brief Use for old diagnostic to add note.
-    template <typename... Args> void AddNote(const AST::Node& node, const Position& pos, DiagKind kind, Args... args)
+    template <typename... Args> void AddNote(const AST::Node& node, const Position& pos, DiagKind kind, Args&&... args)
     {
         auto begin = node.GetMacroCallPos(pos);
         auto end = begin == DEFAULT_POSITION ? begin : begin + 1;
-        Diagnostic myDiag(begin, end, kind, args...);
-        diagnostic.notes.push_back(myDiag);
+        diagnostic.notes.emplace_back(begin, end, kind, std::forward<Args>(args)...);
     }
 
     /// @brief Use for old diagnostic to add note.
-    template <typename... Args> void AddNote(const AST::Node& node, DiagKind kind, Args... args)
+    template <typename... Args> void AddNote(const AST::Node& node, DiagKind kind, Args&&... args)
     {
-        AddNote(node.GetBegin(), kind, args...);
+        AddNote(node.GetBegin(), kind, std::forward<Args>(args)...);
     }
 
-    template <typename... Args> void AddHint(const Position& pos, Args... args)
+    template <typename... Args> void AddHint(const Position& pos, Args&&... args)
     {
         static_assert(IsAllString<Args...>, "args of AddHint in diagnostic builder should all be string.");
-        std::vector<std::string> arguments{args...};
+        std::vector<std::string> arguments{std::forward<Args>(args)...};
         auto finalPos = pos;
         if (diagnostic.macroDiagInfo) {
             finalPos = diagnostic.macroDiagInfo->MapPos(pos, true);
@@ -674,10 +579,10 @@ public:
         AddHint(range, arguments);
     }
 
-    template <typename... Args> void AddHint(const Range& range, Args... args)
+    template <typename... Args> void AddHint(const Range& range, Args&&... args)
     {
         static_assert(IsAllString<Args...>, "args of AddHint in diagnostic builder should all be string.");
-        std::vector<std::string> arguments{args...};
+        std::vector<std::string> arguments{std::forward<Args>(args)...};
         if (diagnostic.macroDiagInfo) {
             return AddHint(MakeRange(diagnostic.macroDiagInfo->MapPos(range.begin),
                                      diagnostic.macroDiagInfo->MapPos(range.end, true)),
@@ -686,18 +591,18 @@ public:
         AddHint(range, arguments);
     }
 
-    template <typename... Args> void AddHint(const Token& tok, Args... args)
+    template <typename... Args> void AddHint(const Token& tok, Args&&... args)
     {
         static_assert(IsAllString<Args...>, "args of AddHint in diagnostic builder should all be string.");
-        std::vector<std::string> arguments{args...};
+        std::vector<std::string> arguments{std::forward<Args>(args)...};
         Range range = MakeRange(tok.Begin(), tok.End());
         AddHint(range, arguments);
     }
 
-    template <typename... Args> void AddHint(const AST::Node& node, Args... args)
+    template <typename... Args> void AddHint(const AST::Node& node, Args&&... args)
     {
         static_assert(IsAllString<Args...>, "args of AddHint in diagnostic builder should all be string.");
-        std::vector<std::string> arguments{args...};
+        std::vector<std::string> arguments{std::forward<Args>(args)...};
         AddHint(MakeRange(node.GetBegin(), node.GetEnd()), arguments);
     }
 
@@ -712,12 +617,11 @@ public:
      * */
     void AddHint(const Range& range, std::vector<std::string>& arguments);
 
-    template <typename... Args> void AddMainHintArguments(Args... args)
+    template <typename... Args> void AddMainHintArguments(Args&&... args)
     {
         static_assert(IsAllString<Args...>, "args of AddHint in diagnostic builder should all be string.");
-        std::vector<std::string> arguments{args...};
-        auto insertedStr = Diagnostic::InsertArguments(diagnostic.mainHint.str, arguments);
-        diagnostic.mainHint.str = insertedStr;
+        std::vector<std::string> arguments{std::forward<Args>(args)...};
+        diagnostic.mainHint.str = Diagnostic::InsertArguments(diagnostic.mainHint.str, arguments);
     }
 
     void AddNote(const SubDiagnostic& sub);
@@ -827,13 +731,13 @@ public:
      * @return DiagnosticBuilder A temporary local instance which contains Diagnostic.
      */
     template <typename... Args>
-    DiagnosticBuilder Diagnose(const Position start, const Position end, DiagKind kind, Args... args)
+    DiagnosticBuilder Diagnose(const Position start, const Position end, DiagKind kind, Args&&... args)
     {
         if (HardDisable()) {
             return DiagnosticBuilder(*this, Diagnostic{});
         }
-        Diagnostic diagnostic(start, end, kind, args...);
-        return DiagnosticBuilder(*this, diagnostic);
+        Diagnostic diagnostic(start, end, kind, std::forward<Args>(args)...);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     /**
@@ -843,56 +747,56 @@ public:
      * @param args The Diagnostic format arguments.
      * @return DiagnosticBuilder A temporary local instance which contains Diagnostic.
      */
-    template <typename... Args> DiagnosticBuilder Diagnose(const Position pos, DiagKind kind, Args... args)
+    template <typename... Args> DiagnosticBuilder Diagnose(const Position pos, DiagKind kind, Args&&... args)
     {
-        return Diagnose(pos, pos + 1, kind, args...);
+        return Diagnose(pos, pos + 1, kind, std::forward<Args>(args)...);
     }
 
     template <typename... Args>
-    DiagnosticBuilder Diagnose(const AST::Node& node, const Position pos, DiagKind kind, Args... args)
+    DiagnosticBuilder Diagnose(const AST::Node& node, const Position pos, DiagKind kind, Args&&... args)
     {
         if (node.isInMacroCall) {
             auto diagnostic = Diagnostic{};
             diagnostic.isInMacroCall = true;
-            return DiagnosticBuilder(*this, diagnostic);
+            return DiagnosticBuilder(*this, std::move(diagnostic));
         }
         if (node.curMacroCall) {
             auto begin = node.GetMacroCallPos(pos);
-            Diagnostic diagnostic(begin, begin + 1, kind, args...);
+            Diagnostic diagnostic(begin, begin + 1, kind, std::forward<Args>(args)...);
             AddMacroCallNote(diagnostic, node, pos);
-            return DiagnosticBuilder(*this, diagnostic);
+            return DiagnosticBuilder(*this, std::move(diagnostic));
         }
-        return Diagnose(pos, kind, args...);
+        return Diagnose(pos, kind, std::forward<Args>(args)...);
     }
 
-    template <typename... Args> DiagnosticBuilder Diagnose(const AST::Node& node, DiagKind kind, Args... args)
+    template <typename... Args> DiagnosticBuilder Diagnose(const AST::Node& node, DiagKind kind, Args&&... args)
     {
         if (node.isInMacroCall) {
             auto diagnostic = Diagnostic{};
             diagnostic.isInMacroCall = true;
-            return DiagnosticBuilder(*this, diagnostic);
+            return DiagnosticBuilder(*this, std::move(diagnostic));
         }
         // Refactor the Diagnose of the node after the macro expansion.
         if (node.curMacroCall) {
-            Diagnostic diagnostic(node.GetBegin(), node.GetEnd(), kind, args...);
+            Diagnostic diagnostic(node.GetBegin(), node.GetEnd(), kind, std::forward<Args>(args)...);
             AddMacroCallNote(diagnostic, node, node.begin);
-            return DiagnosticBuilder(*this, diagnostic);
+            return DiagnosticBuilder(*this, std::move(diagnostic));
         }
-        return Diagnose(node.GetBegin(), kind, args...);
+        return Diagnose(node.GetBegin(), kind, std::forward<Args>(args)...);
     }
 
-    DiagnosticBuilder Diagnose(const Diagnostic& diagnostic)
+    DiagnosticBuilder Diagnose(Diagnostic diagnostic)
     {
-        return {*this, diagnostic};
+        return {*this, std::move(diagnostic)};
     }
 
-    template <typename... Args> DiagnosticBuilder Diagnose(DiagKind kind, Args... args)
+    template <typename... Args> DiagnosticBuilder Diagnose(DiagKind kind, Args&&... args)
     {
         if (HardDisable()) {
             return DiagnosticBuilder(*this, Diagnostic{});
         }
-        Diagnostic diagnostic(DEFAULT_POSITION, DEFAULT_POSITION, kind, args...);
-        return DiagnosticBuilder(*this, diagnostic);
+        Diagnostic diagnostic(DEFAULT_POSITION, DEFAULT_POSITION, kind, std::forward<Args>(args)...);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
     ///@}
 
@@ -900,92 +804,84 @@ public:
     /// DiagnoseRefactor issues a diagnose with more user-friendly message than \ref Diagnose. New code should
     /// always use DiagnoseRefactor.
     template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const Position pos, Args... args)
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const Position pos, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         // The span of 'range' is left off and right on, like: [begin, end).
         auto info = FindMacroCallInfo(pos);
         if (info) {
-            std::vector<std::string> formatArgs{std::string(args)...};
-            return DiagnoseRefactor(kind, *info, pos, std::move(formatArgs));
+            return DiagnoseRefactor(kind, *info, pos, {std::forward<Args>(args)...});
         }
         Range range = MakeRange(pos, pos + 1);
-        Diagnostic diagnostic(true, range, kind, args...);
-        return DiagnosticBuilder(*this, diagnostic);
+        Diagnostic diagnostic(true, range, kind, std::forward<Args>(args)...);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const Range range, Args... args)
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const Range& range, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         auto info = FindMacroCallInfo(range.begin);
         if (info) {
-            std::vector<std::string> formatArgs{std::string(args)...};
-            return DiagnoseRefactor(kind, *info, range, std::move(formatArgs));
+            return DiagnoseRefactor(kind, *info, range, {std::forward<Args>(args)...});
         }
         CheckRange(Diagnostic::GetDiagnoseCategory(kind), range);
-        Diagnostic diagnostic(true, range, kind, args...);
-        return DiagnosticBuilder(*this, diagnostic);
+        Diagnostic diagnostic(true, range, kind, std::forward<Args>(args)...);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const Token& token, Args... args)
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const Token& token, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         auto range = MakeRange(token.Begin(), token.End());
-        Diagnostic diagnostic(true, range, kind, args...);
-        return DiagnosticBuilder(*this, diagnostic);
+        Diagnostic diagnostic(true, range, kind, std::forward<Args>(args)...);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
-    template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, Args... args)
+    // A Position, Range or Token after the node selects one of the overloads below.
+    template <typename... Args, std::enable_if_t<IsAllString<Args...>, int> = 0>
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         auto range = MakeRange(node.GetBegin(), node.GetEnd());
-        Diagnostic diagnostic(true, range, kind, args...);
+        Diagnostic diagnostic(true, range, kind, std::forward<Args>(args)...);
         diagnostic.node = &node;
         diagnostic.isInMacroCall = node.isInMacroCall;
         AddMacroCallNote(diagnostic, node, node.begin);
-        return DiagnosticBuilder(*this, diagnostic);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, const Position pos, Args... args)
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, const Position pos, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         // The span of 'range' is left off and right on, like: [begin, end).
         auto begin = node.GetMacroCallPos(pos, true);
         Range range = MakeRange(begin, begin + 1);
-        Diagnostic diagnostic(true, range, kind, args...);
+        Diagnostic diagnostic(true, range, kind, std::forward<Args>(args)...);
         diagnostic.node = &node;
         diagnostic.isInMacroCall = node.isInMacroCall;
         AddMacroCallNote(diagnostic, node, pos);
-        return DiagnosticBuilder(*this, diagnostic);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, const Range range, Args... args)
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, const Range& range, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         CheckRange(Diagnostic::GetDiagnoseCategory(kind), range);
         auto newRange = MakeRealRange(node, range.begin, range.end);
-        Diagnostic diagnostic(true, newRange, kind, args...);
+        Diagnostic diagnostic(true, newRange, kind, std::forward<Args>(args)...);
         diagnostic.node = &node;
         diagnostic.isInMacroCall = node.isInMacroCall;
         AddMacroCallNote(diagnostic, node, range.begin);
-        return DiagnosticBuilder(*this, diagnostic);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     template <typename... Args>
-    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, const Token& token, Args... args)
+    DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const AST::Node& node, const Token& token, Args&&... args)
     {
-        static_assert(IsAllString<Args...>, "the diagnose only support string type argument");
         auto range = MakeRealRange(node, token.Begin(), token.End(), token.kind == TokenKind::END);
-        Diagnostic diagnostic(true, range, kind, args...);
+        Diagnostic diagnostic(true, range, kind, std::forward<Args>(args)...);
         diagnostic.node = &node;
         diagnostic.isInMacroCall = node.isInMacroCall;
         AddMacroCallNote(diagnostic, node, token.Begin());
-        return DiagnosticBuilder(*this, diagnostic);
+        return DiagnosticBuilder(*this, std::move(diagnostic));
     }
 
     DiagnosticBuilder DiagnoseRefactor(DiagKindRefactor kind, const MacroCallDiagInfo& info, const Range& range,
