@@ -280,9 +280,13 @@ void GlobalDeclAnalysis::ParsePattern(const AST::VarWithPatternDecl& rootDecl, A
     }
 }
 
-void GlobalDeclAnalysis::ParseVarWithPatternDecl(const AST::VarWithPatternDecl& root)
+void GlobalDeclAnalysis::RegisterPatterns(const ElementList<Ptr<const AST::Decl>>& decls)
 {
-    ParsePattern(root, *root.irrefutablePattern.get());
+    for (auto decl : decls.stableOrderValue) {
+        if (auto pattern = DynamicCast<const AST::VarWithPatternDecl*>(decl)) {
+            ParsePattern(*pattern, *pattern->irrefutablePattern);
+        }
+    }
 }
 
 void GlobalDeclAnalysis::AdditionalAnalysisDepOfNonStaticCtor(const AST::FuncDecl& func,
@@ -384,15 +388,6 @@ static void RestoreCJMPDependencies(Ptr<const AST::Decl> decl, std::vector<Ptr<c
 
 void GlobalDeclAnalysis::AnalysisDependency(const ElementList<Ptr<const AST::Decl>>& nodesWithDeps)
 {
-    // We have to handle the `VarPatternDecl` specially, cause it may holds
-    // multiple variable declarations, all the dependencies to these variables
-    // should be transformed to be dependencies to the `VarPatternDecl` itself
-    for (auto node : nodesWithDeps.stableOrderValue) {
-        if (auto tuple = DynamicCast<const AST::VarWithPatternDecl*>(node); tuple) {
-            ParseVarWithPatternDecl(*tuple);
-        }
-    }
-
     for (auto node : nodesWithDeps.stableOrderValue) {
         // Note: what are we doing here?
         if (auto vd = DynamicCast<AST::VarDecl*>(node);
@@ -689,8 +684,11 @@ InitOrder GlobalDeclAnalysis::SortLocalConstVarDep(const InitOrder& initOrder)
 
 InitOrder GlobalDeclAnalysis::Run(const ElementList<Ptr<const AST::Decl>>& nodesWithDeps,
     const std::unordered_map<Ptr<const AST::File>, std::vector<Ptr<const AST::Decl>>>& fileAndVarMap,
-    CompilationCache& cachedInfo)
+    CompilationCache& cachedInfo, const ElementList<Ptr<const AST::FuncDecl>>& localConstFuncs)
 {
+    // Function bodies can refer to lifted bindings before we analyze local initializers.
+    RegisterPatterns(nodesWithDeps);
+    RegisterPatterns(localConstVars);
     auto orderedFiles = SortGlobalVarDep(nodesWithDeps, fileAndVarMap, cachedInfo);
     // No need to carry on if we find a circular dependency in files
     if (diag.GetErrorCount() != 0) {
@@ -709,8 +707,17 @@ InitOrder GlobalDeclAnalysis::Run(const ElementList<Ptr<const AST::Decl>>& nodes
     }
     funcsAndVars.AddElements(localConstVars.stableOrderValue);
 
-    auto finalInitOrder = SortLocalConstVarDep(initOrder);
-    return finalInitOrder;
+    // Analyze lifted functions after file dependencies are cached. Register all callees before walking their bodies.
+    ElementList<Ptr<const AST::Decl>> localFuncs;
+    for (auto func : localConstFuncs.stableOrderValue) {
+        if (!funcsAndVars.HasElement(func)) {
+            localFuncs.AddElement(func);
+        }
+    }
+    funcsAndVars.AddElements(localFuncs.stableOrderValue);
+    AnalysisDependency(localFuncs);
+
+    return SortLocalConstVarDep(initOrder);
 }
 
 template <class T> TarjanSort<T>::~TarjanSort()

@@ -39,11 +39,12 @@ public:
     * @param nodesWithDeps AST decls
     * @param fileAndVarMap key is file, value is decls in this file
     * @param cachedInfo incremental compilation cached info
+    * @param localConstFuncs lifted functions callable from local constant initializers
     * @return InitOrder ordered var decls
     */
     InitOrder Run(const ElementList<Ptr<const AST::Decl>>& nodesWithDeps,
         const std::unordered_map<Ptr<const AST::File>, std::vector<Ptr<const AST::Decl>>>& fileAndVarMap,
-        CompilationCache& cachedInfo);
+        CompilationCache& cachedInfo, const ElementList<Ptr<const AST::FuncDecl>>& localConstFuncs);
 
 private:
     bool SkipDependencyTo(const AST::Decl& decl);
@@ -67,7 +68,7 @@ private:
         std::vector<Ptr<const AST::Decl>>& localConstVarDeps);
     void AnalysisDepOf(const AST::Decl& rootDecl, std::vector<Ptr<const AST::Decl>>& dependencies,
         std::vector<Ptr<const AST::Decl>>& localConstVarDeps);
-    void ParseVarWithPatternDecl(const AST::VarWithPatternDecl& root);
+    void RegisterPatterns(const ElementList<Ptr<const AST::Decl>>& decls);
     void ParsePattern(const AST::VarWithPatternDecl& rootDecl, AST::Pattern& pattern);
     void AddDependencyImpl(const AST::Decl& depDecl, std::vector<Ptr<const AST::Decl>>& dependencies) const;
     void AddDependency(const AST::Decl& depDecl, std::vector<Ptr<const AST::Decl>>& dependencies);
