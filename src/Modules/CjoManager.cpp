@@ -224,11 +224,17 @@ Ptr<std::unordered_map<std::string, Ptr<AST::Decl>>> CjoManagerImpl::GetExportId
 
 const std::map<std::string, OrderedDeclSet>& CjoManager::GetPackageMembers(const std::string& fullPackageName) const
 {
+    return GetPackageMembers(fullPackageName, AccessLevel::PRIVATE);
+}
+
+const std::map<std::string, OrderedDeclSet>& CjoManager::GetPackageMembers(
+    const std::string& fullPackageName, AccessLevel minimum) const
+{
     const static std::map<std::string, OrderedDeclSet> EMPTY_MAP;
     auto iter = impl->GetPackageNameMap().find(fullPackageName);
     if (iter != impl->GetPackageNameMap().cend()) {
         CJC_NULLPTR_CHECK(iter->second);
-        return iter->second->declMap;
+        return iter->second->GetMembers(minimum);
     }
     return EMPTY_MAP;
 }
@@ -236,8 +242,14 @@ const std::map<std::string, OrderedDeclSet>& CjoManager::GetPackageMembers(const
 const OrderedDeclSet& CjoManager::GetPackageMembersByName(
     const std::string& fullPackageName, const std::string& name) const
 {
+    return GetPackageMembersByName(fullPackageName, name, AccessLevel::PRIVATE);
+}
+
+const OrderedDeclSet& CjoManager::GetPackageMembersByName(
+    const std::string& fullPackageName, const std::string& name, AccessLevel minimum) const
+{
     const static OrderedDeclSet EMPTY_DECLS;
-    auto& declMap = GetPackageMembers(fullPackageName);
+    auto& declMap = GetPackageMembers(fullPackageName, minimum);
     auto iter = declMap.find(name);
     if (iter != declMap.cend()) {
         return iter->second;
@@ -575,21 +587,28 @@ void CjoManager::AddImportedPackageFromASTNode(OwnedPtr<AST::Package>&& pkg) con
 }
 
 void CjoManagerImpl::AddImportsToMap(
-    const ImportSpec& import, const std::string& importedPackage, std::map<std::string, OrderedDeclSet>& declMap) const
+    const ImportSpec& import, const std::string& importedPackage, const std::string& sourcePackage,
+    PackageInfo::DeclMap& declMap) const
 {
     auto pkgInfo = GetPackageInfo(importedPackage);
     if (!pkgInfo) {
         return; // Failed to load current package.
     }
     auto importLevel = GetAccessLevel(import);
+    auto relation = Modules::GetPackageRelation(sourcePackage, importedPackage);
+    const auto& members = pkgInfo->GetMembers(Modules::RequiredExportLevel(relation, importLevel));
     if (import.content.kind == ImportKind::IMPORT_ALL) {
-        for (auto& [name, decls] : pkgInfo->declMap) {
+        for (auto& [name, decls] : members) {
             auto& targetMap = declMap[name];
             Modules::AddImportedDeclToMap(decls, targetMap, importLevel);
         }
         return;
     }
-    auto& decls = pkgInfo->declMap[import.content.identifier];
+    auto it = members.find(import.content.identifier);
+    if (it == members.end()) {
+        return;
+    }
+    const auto& decls = it->second;
     if (import.content.kind == ImportKind::IMPORT_SINGLE) {
         auto& targetMap = declMap[import.content.identifier];
         Modules::AddImportedDeclToMap(decls, targetMap, importLevel);
@@ -599,7 +618,7 @@ void CjoManagerImpl::AddImportsToMap(
     }
 }
 
-void CjoManager::AddPackageDeclMap(const std::string& fullPackageName, const std::string& importedPackage)
+void CjoManager::AddPackageDeclMap(const std::string& fullPackageName, const std::string&)
 {
     auto pkgInfo = impl->GetPackageInfo(fullPackageName);
     // Failed to load current package or already collect the decls.
@@ -607,8 +626,8 @@ void CjoManager::AddPackageDeclMap(const std::string& fullPackageName, const std
         return;
     }
     impl->AddVisitedPackage(fullPackageName);
-    auto relation = importedPackage.empty() ? Modules::PackageRelation::CHILD
-                                            : Modules::GetPackageRelation(importedPackage, fullPackageName);
+    pkgInfo->restrictedViews.clear();
+    std::map<AccessLevel, std::vector<std::pair<Ptr<ImportSpec>, std::string>>, std::greater<>> exports;
     for (auto& file : pkgInfo->pkg->files) {
         // For imported package, 'file->decls' will only contains public decls.
         for (auto& decl : file->decls) {
@@ -632,10 +651,20 @@ void CjoManager::AddPackageDeclMap(const std::string& fullPackageName, const std
             if (pkgName.empty()) {
                 continue;
             }
-            AddPackageDeclMap(pkgName, fullPackageName);
-            if (import->IsReExport() && Modules::IsVisible(*import, relation)) {
-                impl->AddImportsToMap(*import, pkgName, pkgInfo->declMap);
+            AddPackageDeclMap(pkgName);
+            if (import->IsReExport()) {
+                exports[GetAccessLevel(*import)].emplace_back(import.get(), pkgName);
             }
+        }
+    }
+    // Build successively more inclusive views only for levels with restricted re-exports.
+    auto members = &pkgInfo->declMap;
+    for (const auto& [level, imports] : exports) {
+        if (level != AccessLevel::PUBLIC) {
+            members = &pkgInfo->restrictedViews.emplace(level, *members).first->second;
+        }
+        for (const auto& [import, name] : imports) {
+            impl->AddImportsToMap(*import, name, fullPackageName, *members);
         }
     }
 }
@@ -654,6 +683,9 @@ void CjoManager::AddGeneratedDeclToDeclMap(AST::Decl& decl) const
     }
 
     AddDeclToMap(decl, pkgInfo->declMap);
+    for (auto& [level, members] : pkgInfo->restrictedViews) {
+        AddDeclToMap(decl, members);
+    }
 }
 
 std::string CjoManager::GetPackageCjoPath(const std::string& fullPackageName) const

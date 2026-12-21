@@ -92,6 +92,8 @@ public:
 
     /** This should not be used for source package. */
     const AST::OrderedDeclSet& GetPackageMembersByName(const AST::Package& package, const std::string& name) const;
+    const AST::OrderedDeclSet& GetPackageMembersByName(
+        const AST::Package& package, const std::string& name, Ptr<const AST::File> file) const;
     /** Get accessible 'targetPackage' decls from 'srcPackage'. NOTE: used by LSP */
     std::map<std::string, AST::OrderedDeclSet> GetPackageMembers(
         const std::string& srcFullPackageName, const std::string& targetFullPackageName) const;

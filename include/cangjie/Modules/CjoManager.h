@@ -50,8 +50,8 @@ public:
      */
     void LoadPackageDeclsOnDemand(const std::vector<Ptr<AST::Package>>& packages, bool fromLsp = false) const;
     /**
-     * Collect visible package of current 'fullPackageName'
-     * @param importedPackage the package which imports 'fullPackageName'. Empty for source package.
+     * Collect package members independently of the importer.
+     * @param importedPackage Retained for API compatibility. Visibility is checked at lookup time.
      */
     void AddPackageDeclMap(const std::string& fullPackageName, const std::string& importedPackage = "");
     /**
@@ -81,6 +81,10 @@ public:
         const std::string& fullPackageName) const;
     const AST::OrderedDeclSet& GetPackageMembersByName(
         const std::string& fullPackageName, const std::string& name) const;
+    const std::map<std::string, AST::OrderedDeclSet>& GetPackageMembers(
+        const std::string& fullPackageName, AST::AccessLevel minimum) const;
+    const AST::OrderedDeclSet& GetPackageMembersByName(
+        const std::string& fullPackageName, const std::string& name, AST::AccessLevel minimum) const;
     const AST::OrderedDeclSet& GetImplicitPackageMembersByName(
         const std::string& fullPackageName, const std::string& name) const;
 

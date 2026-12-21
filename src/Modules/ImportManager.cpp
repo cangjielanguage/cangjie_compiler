@@ -703,6 +703,28 @@ bool IsPackageAccessible(const AST::Package& pkg, const AST::ImportSpec& import,
     return !(package.accessible == AccessLevel::INTERNAL && relation != PackageRelation::CHILD &&
         !IsSuperPackage(pkg.fullPackageName, fullPackageName));
 }
+
+void CheckPackageReExport(DiagnosticEngine& diag, const ImportSpec& import, const Range& range,
+    const std::string& packageName)
+{
+    if (import.IsReExport()) {
+        diag.DiagnoseRefactor(
+            DiagKindRefactor::package_re_export_package_name, range, packageName, GetAccessLevelStr(import));
+    }
+}
+
+void CheckImportedName(const CjoManager& manager, DiagnosticEngine& diag, const ImportSpec& import,
+    const std::string& packageName, Modules::PackageRelation relation)
+{
+    const auto& im = import.content;
+    const auto& decls = manager.GetPackageMembersByName(
+        packageName, im.identifier, Modules::RequiredExportLevel(relation, GetAccessLevel(import)));
+    if (std::none_of(decls.begin(), decls.end(), [relation](auto it) { return Modules::IsVisible(*it, relation); })) {
+        auto range = im.prefixPoses.empty() ? MakeRange(im.identifier) :
+            MakeRange(im.prefixPoses.front(), im.identifier.End());
+        diag.DiagnoseRefactor(DiagKindRefactor::package_decl_not_find_in_package, range, im.identifier, packageName);
+    }
+}
 } // namespace
 
 void ImportManager::CheckImports(const AST::Package& pkg)
@@ -740,23 +762,10 @@ void ImportManager::CheckImports(const AST::Package& pkg)
             } else if (import->IsImportAll()) {
                 continue;
             } else if (cjoManager->IsImportPackage(*import)) {
-                if (import->IsReExport()) {
-                    diag.DiagnoseRefactor(DiagKindRefactor::package_re_export_package_name, range, fullPackageName,
-                        GetAccessLevelStr(*import));
-                }
+                CheckPackageReExport(diag, *import, range, fullPackageName);
                 continue;
             }
-            // Report error when the imported name cannot be found.
-            auto decls = cjoManager->GetPackageMembersByName(package->fullPackageName, import->content.identifier);
-            Utils::EraseIf(decls, [relation](auto it) { return !Modules::IsVisible(*it, relation); });
-            if (decls.empty()) {
-                auto& im = import->content;
-                auto nameRange = im.prefixPoses.empty()
-                    ? MakeRange(im.identifier)
-                    : MakeRange(im.prefixPoses.front(), im.identifier.End());
-                diag.DiagnoseRefactor(
-                    DiagKindRefactor::package_decl_not_find_in_package, nameRange, im.identifier, fullPackageName);
-            }
+            CheckImportedName(*cjoManager, diag, *import, fullPackageName, relation);
         }
     }
 }
@@ -1347,6 +1356,7 @@ void ImportManager::AddImportedDeclsForFile(const Package& pkg, const File& file
         }
         auto relation = GetPackageRelation(pkg.fullPackageName, fullPackageName);
         auto importLevel = GetAccessLevel(*import);
+        const auto minimum = Modules::RequiredExportLevel(relation, importLevel);
         const bool importAll = import->content.kind == ImportKind::IMPORT_ALL;
         auto addMembers = [&](const std::string& name, const OrderedDeclSet& members) {
             auto visibleDecls = GetVisibleDeclToMap(members, importLevel, relation);
@@ -1357,7 +1367,7 @@ void ImportManager::AddImportedDeclsForFile(const Package& pkg, const File& file
             RecordImportedAliases(members, name, importAll);
         };
         if (importAll) {
-            for (const auto& [name, members] : cjoManager->GetPackageMembers(fullPackageName)) {
+            for (const auto& [name, members] : cjoManager->GetPackageMembers(fullPackageName, minimum)) {
                 addMembers(name, members);
             }
             continue;
@@ -1371,7 +1381,7 @@ void ImportManager::AddImportedDeclsForFile(const Package& pkg, const File& file
         } else {
             const auto& name = import->content.kind == ImportKind::IMPORT_SINGLE ? import->content.identifier.Val()
                                                                                  : import->content.aliasName.Val();
-            addMembers(name, cjoManager->GetPackageMembersByName(fullPackageName, import->content.identifier));
+            addMembers(name, cjoManager->GetPackageMembersByName(fullPackageName, import->content.identifier, minimum));
             import->content.isDecl = true;
         }
     }
@@ -1439,7 +1449,18 @@ std::vector<Ptr<Decl>> ImportManager::GetAllImportedDecls(const File& file) cons
 
 const OrderedDeclSet& ImportManager::GetPackageMembersByName(const Package& package, const std::string& name) const
 {
-    return cjoManager->GetPackageMembersByName(package.fullPackageName, name);
+    return GetPackageMembersByName(package, name, nullptr);
+}
+
+const OrderedDeclSet& ImportManager::GetPackageMembersByName(
+    const Package& package, const std::string& name, Ptr<const File> file) const
+{
+    auto source = file && file->curPackage ? file->curPackage : curPackage;
+    if (!source) {
+        return cjoManager->GetPackageMembersByName(package.fullPackageName, name);
+    }
+    auto relation = Modules::GetPackageRelation(source->fullPackageName, package.fullPackageName);
+    return cjoManager->GetPackageMembersByName(package.fullPackageName, name, Modules::RequiredExportLevel(relation));
 }
 
 // For LSP
@@ -1450,7 +1471,7 @@ std::map<std::string, AST::OrderedDeclSet> ImportManager::GetPackageMembers(
         return {};
     }
     auto relation = Modules::GetPackageRelation(srcFullPackageName, targetFullPackageName);
-    auto members = cjoManager->GetPackageMembers(targetFullPackageName);
+    const auto& members = cjoManager->GetPackageMembers(targetFullPackageName, Modules::RequiredExportLevel(relation));
     std::map<std::string, AST::OrderedDeclSet> res;
     for (auto& [name, decls] : members) {
         AST::OrderedDeclSet visibleDecls;

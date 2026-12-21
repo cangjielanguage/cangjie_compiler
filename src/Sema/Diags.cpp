@@ -499,7 +499,7 @@ void DiagPackageMemberNotFound(
     DiagnosticEngine& diag, const ImportManager& importManager, const MemberAccess& ma, const PackageDecl& pd)
 {
     auto range = ma.field.ZeroPos() ? MakeRange(ma.begin, ma.end) : MakeRange(ma.field);
-    auto decls = importManager.GetPackageMembersByName(*pd.srcPackage, ma.field);
+    auto decls = importManager.GetPackageMembersByName(*pd.srcPackage, ma.field, ma.curFile);
     if (decls.empty()) {
         diag.DiagnoseRefactor(DiagKindRefactor::sema_not_member_of, ma, range, ma.field, "package", pd.identifier);
     } else {
