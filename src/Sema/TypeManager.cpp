@@ -3173,7 +3173,7 @@ ModalTy TypeManager::SubstituteTypeAliasInTy(ModalTy ty, bool needSubstituteGene
                 return {found->second, ty.Mode()};
             }
             // This type will not be used, just for placeholder and marking current is substituted with typealias.
-            return {GetIntersectionTy({{&raw, {}}}), ty.Mode()};
+            return {GetIntersectionTy({&raw}), ty.Mode()};
         }
         default:
             return {&raw, ty.Mode()};
