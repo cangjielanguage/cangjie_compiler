@@ -744,3 +744,31 @@ main(): Int64 {
     ASSERT_EQ(tops.size(), 1u);
     EXPECT_EQ(*tops.begin(), caA->second);
 }
+
+// An extend on a specific generic instantiation (extend G<Int64> <: I) must not make G<T>.f
+// an override of I.f for other instantiations such as G<String>.
+TEST_F(GetTopOverriddenFuncDeclTest, GenericExtendForInstantiationDoesNotAffectOtherInstances)
+{
+    BeginMainPackage("", {}, R"(
+interface I { func f(): Int64 }
+open class G<T> {
+    public open func f(): Int64 { 1 }
+}
+extend G<Int64> <: I {}
+main(): Int64 {
+    let a: G<String> = G<String>()
+    return a.f()
+}
+    )");
+    ASSERT_TRUE(instance->Compile(CompileStage::SEMA));
+    ASSERT_EQ(diag.GetErrorCount(), 0u);
+
+    auto callee = FindResolvedCallee("f", instance->GetSourcePackages()[0]->files[0]);
+    ASSERT_TRUE(callee) << "a.f() call did not resolve to a function";
+    EXPECT_EQ(QualName(callee.get()), "G.f");
+
+    auto top = GetTop(callee.get());
+    ASSERT_TRUE(top);
+    EXPECT_EQ(QualName(top), "G.f");
+    EXPECT_NE(QualName(top), "I.f");
+}

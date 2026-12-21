@@ -354,7 +354,12 @@ MemberFuncSet OverrideFunctionResolver::CollectTopOverriddenInSupers(AST::Ty& in
     } else {
         extendDecls = typeManager->GetAllExtendsByTy(instBaseTy);
     }
+    auto instBaseTypeArgs = typeManager->GetTypeArgs(instBaseTy);
     for (auto extendDecl : extendDecls) {
+        if (!extendDecl || !extendDecl->extendedType || !extendDecl->extendedType->GetTy() ||
+            !typeManager->CheckGenericDeclInstantiation(extendDecl, instBaseTypeArgs)) {
+            continue;
+        }
         auto superDeclsVec = extendDecl->GetAllSuperDecls(true);
         superDecls.insert(superDeclsVec.begin(), superDeclsVec.end());
     }
