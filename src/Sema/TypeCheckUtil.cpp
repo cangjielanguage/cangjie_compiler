@@ -502,6 +502,16 @@ bool IsGenericUpperBoundCall(const Expr& expr, Decl& target)
     return found != ma->foundUpperBoundMap.end() && !found->second.empty();
 }
 
+bool IsInheritedMemberVisible(const Decl& member, const std::string& currentPkg)
+{
+    if (member.TestAttr(Attribute::PRIVATE)) {
+        return false;
+    }
+    // Protected members are visible in subclasses even across unrelated packages.
+    auto relation = Modules::GetPackageRelation(currentPkg, member.fullPackageName);
+    return member.TestAttr(Attribute::PROTECTED) || Modules::IsVisible(member, relation);
+}
+
 bool IsNode1ScopeVisibleForNode2(const Node& node1, const Node& node2)
 {
     auto scopeName1 = ScopeManagerApi::GetScopeNameWithoutTail(node1.scopeName);

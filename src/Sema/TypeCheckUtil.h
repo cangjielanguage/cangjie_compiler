@@ -141,6 +141,7 @@ bool IsOverloadableOperator(TokenKind op);
 bool CanSkipDiag(const AST::Node& node);
 bool IsFieldOperator(const std::string& field);
 bool IsGenericUpperBoundCall(const AST::Expr& expr, AST::Decl& target);
+bool IsInheritedMemberVisible(const AST::Decl& member, const std::string& currentPkg);
 bool IsNode1ScopeVisibleForNode2(const AST::Node& node1, const AST::Node& node2);
 size_t CountOptionNestedLevel(AST::DataTy ty);
 AST::ModalTy UnboxOptionType(AST::ModalTy ty);

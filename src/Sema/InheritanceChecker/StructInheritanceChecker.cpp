@@ -22,7 +22,6 @@
 #include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
-#include "cangjie/Modules/ModulesUtils.h"
 #include "cangjie/Sema/TestManager.h"
 #include "cangjie/Sema/TypeManager.h"
 #include "cangjie/Utils/ProfileRecorder.h"
@@ -48,22 +47,12 @@ void RemoveMembersShouldNotInherit(MemberMap& members)
     }
 }
 
-bool IsInvisibleMember(const Decl& member, const std::string& currentPkg)
-{
-    if (member.TestAttr(Attribute::PRIVATE)) {
-        return true;
-    }
-    auto relation = Modules::GetPackageRelation(currentPkg, member.fullPackageName);
-    // 'IsVisible' is used for toplevel decl, member decl with 'PROTECTED' is also visible in children.
-    return !Modules::IsVisible(member, relation) && !member.TestAttr(Attribute::PROTECTED);
-}
-
 /** Remove members which is only visible in defined package. */
 void RemoveInvisibleMember(MemberMap& members, const std::string& currentPkg)
 {
     for (auto it = members.cbegin(); it != members.cend();) {
         CJC_NULLPTR_CHECK(it->second.decl);
-        it = IsInvisibleMember(*it->second.decl, currentPkg) ? members.erase(it) : ++it;
+        it = IsInheritedMemberVisible(*it->second.decl, currentPkg) ? ++it : members.erase(it);
     }
 }
 
@@ -719,7 +708,7 @@ std::pair<MemberMap, MemberMap> StructInheritanceChecker::GetVisibleExtendMember
         MergeInheritedMembers(interfaceMap, curInterfaceMap, ed->extendedType->DataTy());
         auto typeMapping = MultiTypeSubstToTypeSubst(mts);
         for (auto& edMember : extend->GetMemberDecls()) {
-            if (!edMember->GetTy().IsCorrect() || IsInvisibleMember(*edMember, decl.fullPackageName)) {
+            if (!edMember->GetTy().IsCorrect() || !IsInheritedMemberVisible(*edMember, decl.fullPackageName)) {
                 continue;
             }
             auto memberTy = typeManager.GetInstantiatedTy(edMember->DataTy(), typeMapping);
