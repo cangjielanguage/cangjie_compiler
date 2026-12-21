@@ -215,7 +215,7 @@ void TypeChecker::TypeCheckerImpl::CanTargetOfRefBeCapturedCaseMutFunc(
         bool implicitReceiver = nre.astKind == ASTKind::REF_EXPR && decl.IsFuncOrProp() &&
             IsInstanceMember(decl) && !IsClassOrEnumConstructor(decl);
         bool structField = decl.astKind == ASTKind::VAR_DECL && decl.TestAttr(Attribute::IN_STRUCT);
-        if (fd->TestAttr(Attribute::MUT) && curFuncBody.funcDecl != fd && (structField || implicitReceiver)) {
+        if (IsNestedInMutFunc(curFuncBody, *fd) && (structField || implicitReceiver)) {
             diag.Diagnose(nre, DiagKind::sema_capture_this_or_instance_field_in_func, decl.identifier.Val(),
                 "mutable function '" + fd->identifier + "'");
         }

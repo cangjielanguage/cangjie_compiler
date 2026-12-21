@@ -208,9 +208,7 @@ void TypeChecker::TypeCheckerImpl::CheckUsageOfThis(const ASTContext& ctx, const
     // When 'outMostFunc' is funcDecl, 'curFuncBody' must have valid value.
     if (outMostFunc) {
         // 'this' cannot be captured by lambda or internal function in a mut function.
-        bool lambdaOrNestedFuncInMutFunc =
-            outMostFunc->TestAttr(Attribute::MUT) && curFuncBody && (curFuncBody->funcDecl != outMostFunc);
-        if (lambdaOrNestedFuncInMutFunc) {
+        if (curFuncBody && IsNestedInMutFunc(*curFuncBody, *outMostFunc)) {
             diag.Diagnose(re, DiagKind::sema_capture_this_or_instance_field_in_func, re.ref.identifier.Val(),
                 "mutable function '" + outMostFunc->identifier + "'");
         }

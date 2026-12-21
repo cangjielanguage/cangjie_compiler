@@ -281,6 +281,7 @@ TyVars GetTyVarsToSolve(const SubstPack& maps);
 bool HasTyVarsToSolve(const SubstPack& maps);
 bool HasUnsolvedTyVars(const TypeSubst& subst, const std::set<Ptr<TyVar>>& tyVars);
 std::vector<AST::ModalTy> GetParamTysInArgsOrder(TypeManager& tyMgr, const AST::CallExpr& ce, const AST::FuncDecl& fd);
+bool IsNestedInMutFunc(const AST::FuncBody& body, const AST::FuncDecl& outer);
 Ptr<AST::Generic> GetCurrentGeneric(const AST::FuncDecl& fd, const AST::CallExpr& ce);
 std::string GetArgName(const AST::FuncDecl& fd, const AST::FuncArg& arg);
 std::optional<std::pair<AST::ModalTy, size_t>> GetParamTyAccordingToArgName(

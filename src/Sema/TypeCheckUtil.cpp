@@ -935,6 +935,13 @@ std::string GetArgName(const FuncDecl& fd, const FuncArg& arg)
     return arg.name;
 }
 
+bool IsNestedInMutFunc(const FuncBody& body, const FuncDecl& outer)
+{
+    // A default argument helper reads the receiver of its owning method directly.
+    return outer.TestAttr(Attribute::MUT) && body.funcDecl != &outer &&
+        (!body.funcDecl || body.funcDecl->ownerFunc != &outer);
+}
+
 Ptr<Generic> GetCurrentGeneric(const FuncDecl& fd, const CallExpr& ce)
 {
     CJC_NULLPTR_CHECK(fd.funcBody);
