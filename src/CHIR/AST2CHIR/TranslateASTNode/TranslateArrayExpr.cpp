@@ -148,6 +148,5 @@ Ptr<Value> Translator::InitVArrayByLambda(const AST::ArrayExpr& vArray)
         ->GetResult();
     auto initFn = TranslateExprArg(*vArray.args[0]);
     auto nullItem = CreateAndAppendConstantExpression<NullLiteral>(eleTy, *currentBlock)->GetResult();
-    return CreateAndAppendExpression<VArrayBuilder>(loc, vArrayTy, sizeVal, nullItem, initFn, currentBlock)
-        ->GetResult();
+    return TryCreate<VArrayBuilder>(currentBlock, loc, vArrayTy, sizeVal, nullItem, initFn)->GetResult();
 }

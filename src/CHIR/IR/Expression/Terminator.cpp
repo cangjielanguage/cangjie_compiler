@@ -255,6 +255,22 @@ Block* TryRawArrayAllocate::GetErrorBlock() const
     return GetSuccessor(1);
 }
 
+TryVArrayBuilder::TryVArrayBuilder(Value* size, Value* item, Value* initFunc,
+    Block* normal, Block* exception, Block* parent)
+    : VArrayBuilderBase(ExprKind::TRY_VARRAY_BUILDER, size, item, initFunc, {normal, exception}, parent)
+{
+}
+
+Block* TryVArrayBuilder::GetSuccessBlock() const
+{
+    return GetSuccessor(0);
+}
+
+Block* TryVArrayBuilder::GetErrorBlock() const
+{
+    return GetSuccessor(1);
+}
+
 TrySpawn::TrySpawn(Value* val, Value* arg, Block* normal, Block* exception, Block* parent)
     : SpawnBase(ExprKind::TRY_SPAWN, {val, arg}, {normal, exception}, parent)
 {
@@ -520,6 +536,16 @@ TryRawArrayAllocate* TryRawArrayAllocate::Clone(CHIRBuilder& builder, Block& par
     CJC_NULLPTR_CHECK(result);
     auto newNode = builder.CreateExpression<TryRawArrayAllocate>(
         result->GetType(), GetElementType(), GetSize(), GetSuccessBlock(), GetErrorBlock(), &parent);
+    parent.AppendExpression(newNode);
+    newNode->GetResult()->AppendAttributeInfo(result->GetAttributeInfo());
+    return newNode;
+}
+
+TryVArrayBuilder* TryVArrayBuilder::Clone(CHIRBuilder& builder, Block& parent) const
+{
+    CJC_NULLPTR_CHECK(result);
+    auto newNode = builder.CreateExpression<TryVArrayBuilder>(
+        result->GetType(), GetSize(), GetItem(), GetInitFunc(), GetSuccessBlock(), GetErrorBlock(), &parent);
     parent.AppendExpression(newNode);
     newNode->GetResult()->AppendAttributeInfo(result->GetAttributeInfo());
     return newNode;

@@ -17,7 +17,6 @@
 #include "cangjie/CHIR/Checker/VarInitCheck.h"
 #include "cangjie/CHIR/Interpreter/ConstEval.h"
 #include "cangjie/CHIR/Optimization/ArrayLambdaOpt.h"
-#include "cangjie/CHIR/Optimization/ArrayListConstStartOpt.h"
 #include "cangjie/CHIR/Optimization/ConstPropagation.h"
 #include "cangjie/CHIR/Optimization/DeadCodeElimination.h"
 #include "cangjie/CHIR/Optimization/Devirtualization.h"
@@ -40,6 +39,7 @@
 #include "cangjie/CHIR/Transformation/GenerateVTable/GenerateVTable.h"
 #include "cangjie/CHIR/Transformation/MarkClassHasInited.h"
 #include "cangjie/CHIR/Transformation/MetaTransform.h"
+#include "cangjie/CHIR/Transformation/MutReceiverWriteback.h"
 #include "cangjie/CHIR/Transformation/NoSideEffectMarker.h"
 #include "cangjie/CHIR/Transformation/ReplaceSrcCodeImportedVal.h"
 #include "cangjie/CHIR/Transformation/SanitizerCoverage.h"
@@ -426,19 +426,6 @@ bool ToCHIR::RunVarInitChecking()
     return diag.GetErrorCount() == 0;
 }
 
-void ToCHIR::RunArrayListConstStartOpt()
-{
-    if (!opts.IsCHIROptimizationLevelOverO2()) {
-        return;
-    }
-    Utils::ProfileRecorder recorder("CHIR Opt", "ArrayListOpt");
-    auto functionInline = FunctionInline(builder, opts.optimizationLevel, opts.chirDebugOptimizer);
-    auto pass = ArrayListConstStartOpt(builder, functionInline);
-    pass.RunOnPackage(*chirPkg);
-    MergeEffectMap(pass.GetEffectMap(), effectMap);
-    DumpCHIRToFile("RunArrayListConstStartOpt");
-}
-
 void ToCHIR::RunFunctionInline()
 {
     if (!opts.IsOptimizationExisted(GlobalOptions::OptimizationFlag::FUNC_INLINING)) {
@@ -631,7 +618,6 @@ void ToCHIR::RunOptimizationPass()
 {
     Utils::ProfileRecorder recorder("CHIR", "CHIR Opt");
     OptimizeFuncReturnType();
-    RunArrayListConstStartOpt();
     RunUnitUnify();
     RunFunctionInline();
     RedundantLoadElimination();
@@ -1306,6 +1292,8 @@ void ToCHIR::Canonicalization()
 
     // 5. update member var path, from name to offset
     UpdateMemberVarPath(*chirPkg, builder).Run();
+
+    MutReceiverWriteback(*chirPkg, builder).Run();
 
     // 6. set mark on some functions that have no side effect
     NoSideEffectMarker(*chirPkg).Run();

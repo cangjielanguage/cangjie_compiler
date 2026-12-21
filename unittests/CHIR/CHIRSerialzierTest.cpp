@@ -483,6 +483,9 @@ CHIRFormat::CHIRExprKind Serialize(const ExprKind& kind)
         case ExprKind::TRY_RAW_ARRAY_ALLOCATE:
             ret = CHIRExprKind_TryRawArrayAllocate;
             break;
+        case ExprKind::TRY_VARRAY_BUILDER:
+            ret = CHIRExprKind_TryVArrayBuilder;
+            break;
         case ExprKind::NEG:
             ret = CHIRExprKind_Neg;
             break;

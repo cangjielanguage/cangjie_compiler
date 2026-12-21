@@ -87,35 +87,6 @@ llvm::Value* GenerateFuncPtrForAutoEnv(IRBuilder2& irBuilder, CHIRInvokeWrapper&
     loadInst->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(irBuilder.GetLLVMContext(), {}));
     return llvm::cast<llvm::Value>(loadInst);
 }
-
-void GenIRToUnboxResult(IRBuilder2& irBuilder, const CHIRInvokeWrapper& invoke)
-{
-    auto& chirBuilder = irBuilder.GetCGContext().GetCHIRBuilder();
-    auto& cgCtx = irBuilder.GetCGModule().GetCGContext();
-    auto thisValue = **(irBuilder.GetCGModule() | invoke.GetThisParam());
-    auto originalNonRefVal = cgCtx.GetOriginalNonRefValOfBoxedValue(thisValue);
-    if (!originalNonRefVal || !invoke.TestVritualMethodAttr(CHIR::Attribute::MUT)) {
-        return;
-    }
-
-    auto [handleBoxedBB, handleEndBB] =
-        Vec2Tuple<2>(irBuilder.CreateAndInsertBasicBlocks({"handle_boxed", "handle_end"}));
-    // The boxed `this` and the location it is written back to belong to the same region, so one
-    // modal drives both the type-info mask and the write-back barrier: a region-resident
-    // destination must register region->heap edges for the reference slots.
-    const bool boxInLocalRegion = DeRef(*invoke.GetThisParam()->GetType())->IsLocalRegion(chirBuilder);
-    auto thisValueTI = irBuilder.GetTypeInfoFromObject(thisValue, boxInLocalRegion);
-    irBuilder.CreateCondBr(irBuilder.CreateTypeInfoIsReferenceCall(thisValueTI), handleEndBB, handleBoxedBB);
-
-    irBuilder.SetInsertPoint(handleBoxedBB);
-    auto basePtr = cgCtx.GetBasePtrOf(originalNonRefVal);
-    auto sizeOfTI = irBuilder.GetSizeFromTypeInfo(thisValueTI);
-    std::vector<llvm::Value*> copyGenericParams{basePtr, originalNonRefVal, thisValue, sizeOfTI};
-    irBuilder.CallIntrinsicGCWriteGeneric(copyGenericParams, boxInLocalRegion);
-    irBuilder.CreateBr(handleEndBB);
-
-    irBuilder.SetInsertPoint(handleEndBB);
-}
 } // namespace
 
 llvm::Value* CodeGen::GenerateInvoke(IRBuilder2& irBuilder, CHIRInvokeWrapper invoke)
@@ -143,7 +114,6 @@ llvm::Value* CodeGen::GenerateInvoke(IRBuilder2& irBuilder, CHIRInvokeWrapper in
     funcPtr = irBuilder.CreateBitCast(funcPtr, concreteFuncType->GetLLVMFunctionType()->getPointerTo());
 
     auto result = irBuilder.CreateCallOrInvoke(*concreteFuncType, funcPtr, argsVal);
-    GenIRToUnboxResult(irBuilder, invoke);
     return result;
 }
 

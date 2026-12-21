@@ -173,6 +173,8 @@ private:
     void CheckAllocateBase(const AllocateBase& expr, const Function& topLevelFunc);
     void CheckTryRawArrayAllocate(const TryRawArrayAllocate& expr, const Function& topLevelFunc);
     void CheckRawArrayAllocateBase(const RawArrayAllocateBase& expr, const Function& topLevelFunc);
+    void CheckTryVArrayBuilder(const TryVArrayBuilder& expr, const Function& topLevelFunc);
+    void CheckVArrayBuilderBase(const VArrayBuilderBase& expr, const Function& topLevelFunc);
     void CheckExclave(const Exclave& expr, const Function& topLevelFunc);
     // ===--------------------------------------------------------------------===//
     // Check Unary Expression

@@ -170,7 +170,8 @@ ReachingDefinitionAnalysis::ReachingDefinitionAnalysis(const Function* func) : A
                 }
                 return true;
             };
-            if (allocatedTy && canBeTracked(allocatedTy)) {
+            if (allocatedTy && canBeTracked(allocatedTy) && !ReferenceEscapesThroughInout(*expr->GetResult())) {
+                // Escaped addresses remain aliased even after later local stores.
                 allocateIdxMap.emplace(expr->GetResult(), allocateIdx++);
             }
         }
@@ -256,6 +257,10 @@ void ReachingDefinitionAnalysis::HandleApplyExpr(ReachingDefinitionDomain& state
 
 void ReachingDefinitionAnalysis::HandleIntrinsicExpr(ReachingDefinitionDomain& state, const IntrinsicBase* intrinsic)
 {
+    if (intrinsic->GetIntrinsicKind() == IntrinsicKind::VARRAY_SET) {
+        // A VArray update mutates the enclosing value, including nested fields.
+        KillTrackedReachingDefs(state, GetRootRefLocation(intrinsic->GetArg(0)));
+    }
     // If the tracked object is the parameter of the inout intrinsic
     if (intrinsic->GetIntrinsicKind() == CHIR::IntrinsicKind::INOUT_PARAM) {
         auto args = intrinsic->GetArgs();

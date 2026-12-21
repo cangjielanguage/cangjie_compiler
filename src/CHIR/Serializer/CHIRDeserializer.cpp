@@ -32,6 +32,14 @@
 using namespace Cangjie::CHIR;
 
 namespace {
+// Serialized Try expressions append these blocks after their normal operands.
+// Each offset is relative to the normal operand count, not to the whole vector.
+enum TryBlockOffset : size_t {
+    SUCCESS_BLOCK_OFFSET = 0,
+    ERROR_BLOCK_OFFSET = 1,
+    BLOCK_COUNT
+};
+
 Cangjie::OverflowStrategy DeserializeOverflowStrategy(CHIRFormat::OverflowStrategy strategy)
 {
     using Cangjie::OverflowStrategy;
@@ -793,6 +801,7 @@ static std::pair<ExprKind, bool> CHIRExprKindToExprKind(CHIRFormat::CHIRExprKind
         case FK::CHIRExprKind_RawArrayInitByValue:   return {ExprKind::RAW_ARRAY_INIT_BY_VALUE, false};
         case FK::CHIRExprKind_VArrayExpr:            return {ExprKind::VARRAY, false};
         case FK::CHIRExprKind_VArrayBuilder:         return {ExprKind::VARRAY_BUILDER, false};
+        case FK::CHIRExprKind_TryVArrayBuilder:      return {ExprKind::TRY_VARRAY_BUILDER, true};
         // others
         case FK::CHIRExprKind_Constant:           return {ExprKind::CONSTANT, false};
         case FK::CHIRExprKind_Debug:              return {ExprKind::DEBUGEXPR, false};
@@ -924,8 +933,23 @@ template <> Expression* CHIRDeserializer::CHIRDeserializerImpl::Deserialize(cons
         case ExprKind::VARRAY:
             return builder.CreateExpression<VArray>(resultTy, operands, owner);
         case ExprKind::VARRAY_BUILDER:
-            CJC_ASSERT(operands.size() == 3);
-            return builder.CreateExpression<VArrayBuilder>(resultTy, operands[0], operands[1], operands[2], owner);
+        case ExprKind::TRY_VARRAY_BUILDER: {
+            using OperandIndex = VArrayBuilderBase::ElementIdx;
+            constexpr auto normalOperandCount = static_cast<size_t>(OperandIndex::OPERAND_NUM);
+            auto isTry = kind == ExprKind::TRY_VARRAY_BUILDER;
+            auto blockCount = isTry ? static_cast<size_t>(TryBlockOffset::BLOCK_COUNT) : 0U;
+            CJC_ASSERT(operands.size() == normalOperandCount + blockCount);
+            auto size = operands[static_cast<size_t>(OperandIndex::SIZE_IDX)];
+            auto item = operands[static_cast<size_t>(OperandIndex::ITEM_IDX)];
+            auto initFunc = operands[static_cast<size_t>(OperandIndex::INIT_FUNC_IDX)];
+            if (!isTry) {
+                return builder.CreateExpression<VArrayBuilder>(resultTy, size, item, initFunc, owner);
+            }
+            auto successBlock = StaticCast<Block*>(operands[normalOperandCount + TryBlockOffset::SUCCESS_BLOCK_OFFSET]);
+            auto errorBlock = StaticCast<Block*>(operands[normalOperandCount + TryBlockOffset::ERROR_BLOCK_OFFSET]);
+            return builder.CreateExpression<TryVArrayBuilder>(
+                resultTy, size, item, initFunc, successBlock, errorBlock, owner);
+        }
         default:
             CJC_ABORT();
             return nullptr;
@@ -966,10 +990,10 @@ template <> Expression* CHIRDeserializer::CHIRDeserializerImpl::Deserialize(cons
     auto resultTy = GetType<Type>(obj->base()->resultTy());
     if (CHIRExprKindToExprKind(obj->base()->kind()).second) {
         CJC_NULLPTR_CHECK(obj->base()->operands());
-        CJC_ASSERT(obj->base()->operands()->size() == 2);
+        CJC_ASSERT(obj->base()->operands()->size() == TryBlockOffset::BLOCK_COUNT);
         auto operands = GetValue<Value>(obj->base()->operands());
-        auto normalBlock = StaticCast<Block>(operands[0]);
-        auto exceptionBlock = StaticCast<Block>(operands[1]);
+        auto normalBlock = StaticCast<Block>(operands[TryBlockOffset::SUCCESS_BLOCK_OFFSET]);
+        auto exceptionBlock = StaticCast<Block>(operands[TryBlockOffset::ERROR_BLOCK_OFFSET]);
         return builder.CreateExpression<TryAllocate>(resultTy, targetType, normalBlock, exceptionBlock, parentBlock);
     } else {
         return builder.CreateExpression<Allocate>(resultTy, targetType, parentBlock);

@@ -11,7 +11,11 @@
  */
 
 #include "cangjie/CHIR/Interpreter/BCHIRInterpreter.h"
+#include "cangjie/CHIR/IR/Type/ClassDef.h"
+#include "cangjie/CHIR/Utils/CHIRCasting.h"
+#include "cangjie/CHIR/Utils/Utils.h"
 #include <securec.h>
+#include <unordered_set>
 
 using namespace Cangjie::CHIR::Interpreter;
 
@@ -55,6 +59,39 @@ float RoundToFloat16(double value)
     }
     return static_cast<float>(std::copysign(integral * step, value));
 }
+template <OpCode op, typename S> S ComputeFloatArithmetic(S lhs, S rhs)
+{
+    if constexpr (op == OpCode::BIN_ADD) {
+        return lhs + rhs;
+    } else if constexpr (op == OpCode::BIN_SUB) {
+        return lhs - rhs;
+    } else if constexpr (op == OpCode::BIN_MUL) {
+        return lhs * rhs;
+    } else {
+        static_assert(op == OpCode::BIN_DIV);
+        // Only floating-point operands reach this helper; rhs may be +0.0 or -0.0.
+        // IEEE 754 then yields infinity or NaN, so an integer-style zero check is unnecessary.
+        return lhs / rhs;
+    }
+}
+
+double ComputeFloat64Power(double base, IVal exponent)
+{
+    if (auto integer = IValUtils::GetIf<IInt64>(&exponent)) {
+        // For integral n, (-x)^n = (-1)^n * x^n, so compute the magnitude using |base|.
+        // Converting Int64 to double can lose parity beyond 2^53: 9007199254740993 rounds
+        // to 9007199254740992, which would give (-1.0)^n the wrong sign.
+        auto magnitude = std::pow(std::fabs(base), static_cast<double>(integer->content));
+        // Taking the remainder modulo 2 tests parity: a nonzero remainder means an odd
+        // exponent, including negative odd exponents. Use the original Int64 so odd powers
+        // keep the base's sign and even powers use a positive sign. signbit also detects
+        // -0.0 and negative infinity, preserving their signs for odd powers.
+        return std::signbit(base) && integer->content % 2 != 0 ? -magnitude : magnitude;
+    }
+    CJC_ASSERT(std::holds_alternative<IFloat64>(exponent));
+    auto floating = IValUtils::Get<IFloat64>(std::move(exponent));
+    return std::pow(base, floating.content);
+}
 } // namespace
 
 const IVal& BCHIRInterpreter::PeekValueOfGlobal(Bchir::VarIdx id) const
@@ -95,6 +132,10 @@ void BCHIRInterpreter::Interpret()
         // pcExcOffset is going to 0 if entry point was X or 1 is entry point was X_EXC
         Bchir::ByteCodeIndex pcExcOffset{0};
         switch (current) {
+            case OpCode::ALLOCATE_RAW_ARRAY_EXC: {
+                InterpretAllocateRawArray<false, true>();
+                continue;
+            }
             case OpCode::ALLOCATE_RAW_ARRAY: {
                 InterpretAllocateRawArray<false, false>();
                 continue;
@@ -131,14 +172,14 @@ void BCHIRInterpreter::Interpret()
                 // intended missing break
                 // for the time being allocate never raises exception
             case OpCode::ALLOCATE_CLASS: {
-                auto classId = bchir.Get(pc + 1);
+                auto typeId = bchir.Get(pc + 1);
                 auto numField = bchir.Get(pc + Bchir::FLAG_TWO);
                 std::vector<IVal> content;
                 for (size_t i = 0; i < numField; i++) {
                     content.emplace_back(INullptr());
                 }
                 auto ptr = IPointer();
-                ptr.content = AllocateValue(IObject{classId, std::move(content)});
+                ptr.content = AllocateValue(IObject{typeId, std::move(content)});
                 interpStack.ArgsPush(ptr);
                 pc += Bchir::FLAG_THREE + pcExcOffset;
                 continue;
@@ -346,8 +387,12 @@ void BCHIRInterpreter::Interpret()
                 pc = sizeIdx + 1;
                 continue;
             }
+            case OpCode::VARRAY_GET_EXC:
+                pcExcOffset = 1;
+                [[fallthrough]];
             case OpCode::VARRAY_GET: {
                 InterpretVArrayGet();
+                pc += pcExcOffset;
                 continue;
             }
             case OpCode::RAW_ARRAY_LITERAL_INIT: {
@@ -557,18 +602,17 @@ void BCHIRInterpreter::Interpret()
             case OpCode::INSTANCEOF: {
                 auto ptr = interpStack.ArgsPop<IPointer>();
                 auto& obj = IValUtils::Get<IObject>(*ptr.content);
-                auto lhs = obj.classId;
-                auto rhs = bchir.Get(pc + 1);
-                interpStack.ArgsPush(IBool{IsSubclass(lhs, rhs)});
+                auto actual = IsInstanceOf(obj.typeId, bchir.Get(pc + 1));
+                interpStack.ArgsPush(IBool{actual});
                 pc += Bchir::FLAG_TWO;
                 continue;
             }
             case OpCode::BOX: {
-                auto classId = bchir.Get(pc + 1);
+                auto typeId = bchir.Get(pc + 1);
                 std::vector<IVal> content;
                 interpStack.ArgsPop(1, content);
                 auto ptr = IPointer();
-                ptr.content = AllocateValue(IObject{classId, std::move(content)});
+                ptr.content = AllocateValue(IObject{typeId, std::move(content)});
                 interpStack.ArgsPush(std::move(ptr));
                 pc += Bchir::FLAG_TWO;
                 continue;
@@ -620,15 +664,23 @@ void BCHIRInterpreter::Interpret()
                 InterpretDeref();
                 continue;
             }
+            case OpCode::INTRINSIC0_EXC:
+                pcExcOffset = 1;
+                [[fallthrough]];
             case OpCode::INTRINSIC0: {
                 InterpretIntrinsic<OpCode::INTRINSIC0>();
+                pc += pcExcOffset;
                 if (raiseExnToTopLevel) {
                     return;
                 }
                 continue;
             }
+            case OpCode::INTRINSIC1_EXC:
+                pcExcOffset = 1;
+                [[fallthrough]];
             case OpCode::INTRINSIC1: {
                 InterpretIntrinsic<OpCode::INTRINSIC1>();
+                pc += pcExcOffset;
                 if (raiseExnToTopLevel) {
                     return;
                 }
@@ -1123,6 +1175,51 @@ Bchir::ByteCodeIndex BCHIRInterpreter::FindMethod(Bchir::ByteCodeContent classId
     return methodIt->second;
 }
 
+bool BCHIRInterpreter::IsInstanceOf(Bchir::ByteCodeContent sourceTypeId, Bchir::ByteCodeContent targetTypeId)
+{
+    auto fallback = IsSubclass(bchir.GetClassId(sourceTypeId), bchir.GetClassId(targetTypeId));
+    if (!typeBuilder) {
+        return fallback;
+    }
+    auto source = bchir.GetTypeAt(sourceTypeId)->StripAllRefs();
+    auto target = bchir.GetTypeAt(targetTypeId)->StripAllRefs();
+    if (source->IsGenericRelated() || target->IsGenericRelated()) {
+        return fallback;
+    }
+    // The bytecode class table contains the superclass chain. Concrete CHIR
+    // types also retain implemented interfaces, including those from extends.
+    if (target->IsAutoEnvBase() && source->IsClass()) {
+        auto sourceEnv = StaticCast<ClassType*>(source);
+        std::unordered_set<const ClassType*> visited;
+        while (sourceEnv && !sourceEnv->IsAutoEnvBase()) {
+            if (!visited.insert(sourceEnv).second) {
+                return fallback;
+            }
+            sourceEnv = sourceEnv->GetSuperClassTy(typeBuilder);
+        }
+        if (!sourceEnv) {
+            return false;
+        }
+        auto [sourceParams, sourceRet] = GetFuncTypeWithoutThisPtrFromAutoEnvBaseType(*sourceEnv);
+        auto [targetParams, targetRet] =
+            GetFuncTypeWithoutThisPtrFromAutoEnvBaseType(*StaticCast<const ClassType*>(target));
+        if (sourceParams.size() != targetParams.size() ||
+            !sourceRet->IsEqualOrSubTypeOf(*targetRet, *typeBuilder)) {
+            return false;
+        }
+        for (size_t i = 0; i < sourceParams.size(); ++i) {
+            if (!targetParams[i]->IsEqualOrSubTypeOf(*sourceParams[i], *typeBuilder)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (!target->IsAutoEnvBase()) {
+        return source->IsEqualOrSubTypeOf(*target, *typeBuilder);
+    }
+    return fallback;
+}
+
 bool BCHIRInterpreter::IsSubclass(Bchir::ByteCodeContent lhs, Bchir::ByteCodeContent rhs)
 {
     if (lhs == rhs) {
@@ -1145,7 +1242,7 @@ template <OpCode op> void BCHIRInterpreter::InterpretInvoke()
     // argStack = ... :: DUMMY :: PTR :: ARG_1 :: ... :: ARG_N
     auto ptr = IValUtils::Get<IPointer>(interpStack.ArgsGet(numberArgs, 0));
     auto& object = IValUtils::Get<IObject>(*ptr.content);
-    auto classId = object.classId;
+    auto classId = bchir.GetClassId(object.typeId);
 
     auto funcThunkIdx = FindMethod(classId, static_cast<unsigned>(nameId));
 
@@ -1401,16 +1498,8 @@ template <OpCode op, typename T, typename S> bool BCHIRInterpreter::BinOpFloat()
 
         if constexpr (std::is_same_v<T, IFloat64>) {
             CJC_ASSERT(typeid(S) == typeid(double));
-            if (auto a2 = IValUtils::GetIf<IInt64>(&rhs)) {
-                interpStack.ArgsPush(
-                    IValUtils::PrimitiveValue<T, S>(pow(a1.content, static_cast<double>(a2->content))));
-                return false;
-            } else {
-                CJC_ASSERT(std::holds_alternative<IFloat64>(rhs));
-                auto ea2 = IValUtils::Get<IFloat64>(std::move(rhs));
-                interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(pow(a1.content, ea2.content)));
-                return false;
-            }
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(ComputeFloat64Power(a1.content, std::move(rhs))));
+            return false;
         }
         auto a2 = IValUtils::Get<T>(std::move(rhs));
         interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(static_cast<S>(pow(a1.content, a2.content))));
@@ -1422,14 +1511,14 @@ template <OpCode op, typename T, typename S> bool BCHIRInterpreter::BinOpFloat()
         return false;
     }
     auto a1 = interpStack.ArgsPop<T>();
-    if constexpr (op == OpCode::BIN_ADD) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content + a2.content));
-    } else if constexpr (op == OpCode::BIN_SUB) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content - a2.content));
-    } else if constexpr (op == OpCode::BIN_MUL) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content * a2.content));
-    } else if constexpr (op == OpCode::BIN_DIV) {
-        interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(a1.content / a2.content));
+    if constexpr (op == OpCode::BIN_ADD || op == OpCode::BIN_SUB ||
+        op == OpCode::BIN_MUL || op == OpCode::BIN_DIV) {
+        if constexpr (std::is_same_v<IFloat16, T>) {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(RoundToFloat16(
+                ComputeFloatArithmetic<op>(static_cast<double>(a1.content), static_cast<double>(a2.content)))));
+        } else {
+            interpStack.ArgsPush(IValUtils::PrimitiveValue<T, S>(ComputeFloatArithmetic<op>(a1.content, a2.content)));
+        }
     } else if constexpr (op == OpCode::BIN_EQUAL || op == OpCode::BIN_NOTEQ || op == OpCode::BIN_LT ||
         op == OpCode::BIN_GT || op == OpCode::BIN_LE || op == OpCode::BIN_GE) {
         return BinOpCompare<op, decltype(a1.content)>(a1.content, a2.content);
@@ -1751,7 +1840,7 @@ IVal* BCHIRInterpreter::AllocateValue(IVal&& value)
     if (objectVal == nullptr) {
         return ptr;
     }
-    auto finalizerIdx = bchir.GetClassFinalizer(objectVal->classId);
+    auto finalizerIdx = bchir.GetClassFinalizer(bchir.GetClassId(objectVal->typeId));
     if (finalizerIdx != 0) {
         (void)arena.finalizingObjects.emplace_back(ptr);
     }
@@ -1854,18 +1943,22 @@ void BCHIRInterpreter::InterpretVArrayGet()
 {
     auto initPc = pc++;
     auto pathSize = bchir.Get(pc++);
+    if (pathSize == 0) {
+        return RaiseError(initPc, "empty VArray access path");
+    }
     std::vector<IVal> path;
     interpStack.ArgsPop(pathSize, path);
     auto array = interpStack.ArgsPop<IArray>();
     for (size_t i = 0; i < pathSize; ++i) {
         auto arrayIndex = IValUtils::Get<IInt64>(path[i]).content;
-        if (arrayIndex < 0 || static_cast<size_t>(arrayIndex) >= array.content.size()) {
+        if (arrayIndex < 0 || static_cast<uint64_t>(arrayIndex) >= array.content.size()) {
             RaiseIndexOutOfBoundsException(static_cast<unsigned int>(initPc));
             return;
         }
         if (i + 1 == pathSize) {
             interpStack.ArgsPushIVal(std::move(array.content[static_cast<size_t>(arrayIndex)]));
         } else {
+            // Copy the nested value before replacing its owning outer array.
             auto nested = IValUtils::Get<IArray>(array.content[static_cast<size_t>(arrayIndex)]);
             array = std::move(nested);
         }
@@ -1874,13 +1967,16 @@ void BCHIRInterpreter::InterpretVArrayGet()
 
 void BCHIRInterpreter::InterpretRawArrayLiteralInit()
 {
-    pc++; // to array size
+    auto initPc = pc++; // to array size
     auto size = bchir.Get(pc);
     pc++; // to next operation
     std::vector<IVal> elems;
     interpStack.ArgsPop(size, elems);
     auto arrayPtr = interpStack.ArgsPop<IPointer>();
     auto& array = IValUtils::Get<IArray>(*arrayPtr.content);
+    if (array.content.size() != static_cast<size_t>(size) + 1) {
+        return RaiseError(initPc, "raw array literal size does not match its allocation");
+    }
     CJC_ASSERT(static_cast<Bchir::ByteCodeContent>(IValUtils::Get<IInt64>(array.content[0]).content) == size);
     for (size_t i = 0; i < static_cast<size_t>(size); ++i) {
         array.content[i + 1] = std::move(elems[i]);

@@ -208,7 +208,7 @@ public:
         std::set<ByteCodeContent> superClasses;
         VTable vtable;
         ByteCodeIndex finalizerIdx = 0; // func body index
-        // Required to go from `ClassId` to CHIR `Class*` during constant evaluation.
+        // Class definition identifier shared by all of its concrete instantiations.
         std::string mangledName;
     };
     // OPTIMIZE: we can do better to make this as a vector
@@ -288,6 +288,8 @@ public:
 
     void AddClass(ByteCodeContent id, ClassInfo&& classInfo);
     const ClassInfo& GetClass(ByteCodeContent id) const;
+    /** @brief Get shared class metadata for an instantiated type in the linked type table. */
+    ByteCodeContent GetClassId(ByteCodeContent typeId) const;
     bool ClassExists(ByteCodeContent id) const;
     void SetVtableEntry(ByteCodeContent classId, ByteCodeContent mId, ByteCodeIndex idx);
     /** @brief set the class finalizer */
@@ -342,6 +344,8 @@ private:
     Definition linkedByteCode;
     /** @brief class table after linking */
     ClassTable classTable;
+    /** @brief linked type ID -> shared class metadata ID; distinct instantiations share metadata. */
+    std::unordered_map<ByteCodeContent, ByteCodeContent> typeClassIds;
     /** @brief all special function pointers
      *
      * Assumption: ByteCodeIndex == 0 means that the function does not exist in BCHIR

@@ -17,21 +17,24 @@ void InheritanceInfoCollector::Collect(SubTypeMap& subtypeMap, DefsMap& defsMap)
     // Record every parent→child edge visible in this package. Closed-world policy
     // belongs in Devirtualization::CollectAllSubTypes / IsSubtypeSetComplete.
     for (const auto customTypeDef : package->GetAllCustomTypeDef()) {
-        Type* thisType = customTypeDef->GetType();
+        auto subType = customTypeDef->GetType();
+        auto defType = subType;
         if (customTypeDef->IsExtend()) {
-            thisType = StaticCast<ExtendDef*>(customTypeDef)->GetExtendedType();
-            if (auto customTy = DynamicCast<CustomType*>(thisType)) {
-                thisType = customTy->GetCustomTypeDef()->GetType();
+            if (auto customTy = DynamicCast<CustomType*>(subType)) {
+                defType = customTy->GetCustomTypeDef()->GetType();
             }
         }
 
-        defsMap[thisType].emplace_back(customTypeDef);
+        defsMap[defType].emplace_back(customTypeDef);
         for (auto parentTy : customTypeDef->GetSuperTypesInCurDef()) {
             auto parentDef = parentTy->GetClassDef();
             if (IsCoreObject(*parentDef)) {
                 continue;
             }
-            subtypeMap[parentDef].emplace_back(InheritanceInfo{parentTy, thisType});
+            // Keep the extended type's structure and generic parameters paired
+            // with its parent: extend<T> Wrap<Wrap<T>> <: I<T> contributes
+            // I<T> -> Wrap<Wrap<T>>, rather than Wrap's unrelated raw type.
+            subtypeMap[parentDef].emplace_back(InheritanceInfo{parentTy, subType});
         }
     }
 }

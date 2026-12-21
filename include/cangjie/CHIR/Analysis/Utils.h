@@ -84,6 +84,9 @@ std::string GetObjName(size_t index);
 /// get child object name from index and parent name.
 std::string GetObjChildName(std::string parentName, size_t fieldIdx);
 
+/// Whether this storage or a derived reference can escape through an inout argument.
+bool ReferenceEscapesThroughInout(const Value& value);
+
 /**
  * @brief from cangjie position to range.
  * @param loc location to change.

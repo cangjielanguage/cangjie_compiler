@@ -34,6 +34,35 @@ std::optional<SInt> CheckSingleSInt(const ValueRange& vr)
     return std::nullopt;
 }
 
+namespace {
+bool IntegerCastMayOverflow(const NumericCast& cast, const RangeDomain& state)
+{
+    if (cast.GetOverflowStrategy() != OverflowStrategy::THROWING || !cast.GetSourceType()->IsInteger() ||
+        !cast.GetTargetType()->IsInteger()) {
+        return false;
+    }
+    auto srcVal = state.CheckAbstractValue(cast.GetSourceValue());
+    if (!srcVal || srcVal->GetRangeKind() != ValueRange::RangeKind::SINT) {
+        // An unknown source range cannot prove the cast nonthrowing.
+        return true;
+    }
+    auto& source = StaticCast<const SIntRange*>(srcVal)->GetVal();
+    auto dstWidth = ToWidth(*cast.GetTargetType());
+    auto srcWidth = source.Width();
+    auto dstUnsigned = !StaticCast<const IntType*>(cast.GetTargetType())->IsSigned();
+    if (source.IsUnsigned()) {
+        auto hi = dstUnsigned ? SInt::UMaxValue(dstWidth) : SInt::SMaxValue(dstWidth);
+        return srcWidth >= dstWidth && source.NumericBound().UMaxValue().Ugt(hi.ZExt(srcWidth));
+    }
+    auto lo = source.NumericBound().SMinValue().SVal();
+    auto hi = source.NumericBound().SMaxValue().SVal();
+    auto minDst = dstUnsigned ? 0 : SInt::SMinValue(dstWidth).SVal();
+    auto maxDst = dstUnsigned ? SInt::UMaxValue(dstWidth).UVal()
+                              : static_cast<uint64_t>(SInt::SMaxValue(dstWidth).SVal());
+    return lo < minDst || (hi >= 0 && static_cast<uint64_t>(hi) > maxDst);
+}
+} // namespace
+
 RangePropagation::RangePropagation(
     CHIRBuilder& builder, RangeAnalysisWrapper* rangeAnalysisWrapper, DiagnosticEngine& diag, bool enIncre)
     : builder(builder), analysisWrapper(rangeAnalysisWrapper), diag(diag), enIncre(enIncre)
@@ -79,7 +108,13 @@ void RangePropagation::RunOnFunc(const Ptr<const Function>& func)
         } else if ((exprType->IsInteger() || exprType->IsBoolean()) &&
             (Is<Load>(expr) || Is<NumericCast>(expr) || Is<Field>(expr))) {
             if (auto absVal = state.CheckAbstractValue(expr->GetResult()); absVal && !exprType->IsString()) {
-                toBeRewrited.emplace_back(expr, index, GenerateConstExpr(exprType, absVal));
+                auto replacement = GenerateConstExpr(exprType, absVal);
+                if (auto cast = DynamicCast<const NumericCast*>(expr); replacement && cast &&
+                    IntegerCastMayOverflow(*cast, state)) {
+                    // Singleton results describe successful executions only.
+                    return;
+                }
+                toBeRewrited.emplace_back(expr, index, replacement);
                 RecordEffectMap(expr, func);
             }
         } else if (expr->GetExprKind() == ExprKind::INTRINSIC) {
@@ -251,7 +286,7 @@ void RangePropagation::CheckVarrayIndex(const Ptr<IntrinsicBase>& intrin, const 
         auto index = args[i];
         auto indexRange = RangeAnalysis::GetSIntDomainFromState(state, index);
         if (indexRange.IsTop()) {
-            return;
+            continue;
         }
         SIntDomain varraySizeNode{ConstantRange{SInt{IntWidth::I64, static_cast<uint64_t>(size)}}, false};
         SIntDomain zeroNode{ConstantRange{SInt::Zero(IntWidth::I64)}, false};

@@ -455,12 +455,13 @@ llvm::Value* CodeGen::GenerateApply(IRBuilder2& irBuilder, const CHIRApplyWrappe
         auto calleeFuncParentTy = calleeFunc->GetParentCustomTypeOrExtendedType();
         auto curFunc = irBuilder.GetInsertFunction();
         CJC_ASSERT(curFunc != nullptr);
+        auto explicitThis = apply.GetThisType();
         if (curCGFunc && curCGFunc->GetOriginal().TestAttr(CHIR::Attribute::STATIC) &&
-            curCHIRFuncParentTy == calleeFuncParentTy) {
+            curCHIRFuncParentTy == calleeFuncParentTy && explicitThis && explicitThis->StripAllRefs()->IsThis()) {
             // use the param `thisTI` if we are in context of static func
             thisTI = curFunc->arg_end() - 1;
         } else if (curCHIRFuncParentTy && curCHIRFuncParentTy == calleeFuncParentTy &&
-            curCHIRFuncParentTy->IsReferenceType()) {
+            curCHIRFuncParentTy->IsReferenceType() && explicitThis && explicitThis->StripAllRefs()->IsThis()) {
             // here we want to exclude those case where `this` param has no type info, but maybe the condition is
             // not correct if we are in context of a non-static func, then we can get the `thisTI` from the `this` param
             CJC_NULLPTR_CHECK(curCGFunc);

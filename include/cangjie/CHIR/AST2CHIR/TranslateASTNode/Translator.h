@@ -413,7 +413,7 @@ public:
      * @param chirParam The CHIR parameter.
      * @param parent The custom type definition.
      */
-    void CreateParamAnnotationInfo(const AST::FuncParam& astParam, Parameter& chirParam, CustomTypeDef& parent);
+    void CreateParamAnnotationInfo(const AST::FuncParam& astParam, Parameter& chirParam, CustomTypeDef* parent);
 
     /**
      * @brief Creates annotation information for a declaration.

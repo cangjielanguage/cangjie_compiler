@@ -73,6 +73,7 @@ DEFINE_NODE_TYPE_KIND(CHIR::TryUnaryExpression, CHIR::ExprKind::TRY_NEG);
 DEFINE_NODE_TYPE_KIND(CHIR::TryIntrinsic, CHIR::ExprKind::TRY_INTRINSIC);
 DEFINE_NODE_TYPE_KIND(CHIR::TryAllocate, CHIR::ExprKind::TRY_ALLOCATE);
 DEFINE_NODE_TYPE_KIND(CHIR::TryRawArrayAllocate, CHIR::ExprKind::TRY_RAW_ARRAY_ALLOCATE);
+DEFINE_NODE_TYPE_KIND(CHIR::TryVArrayBuilder, CHIR::ExprKind::TRY_VARRAY_BUILDER);
 DEFINE_NODE_TYPE_KIND(CHIR::TrySpawn, CHIR::ExprKind::TRY_SPAWN);
 DEFINE_NODE_TYPE_KIND(CHIR::Tuple, CHIR::ExprKind::TUPLE);
 DEFINE_NODE_TYPE_KIND(CHIR::Field, CHIR::ExprKind::FIELD);
@@ -253,7 +254,7 @@ template <> struct TypeAs<CHIR::IntType> {
 template <typename To>
 using ExprImplSeparately = std::enable_if_t<std::is_base_of_v<CHIR::Expression, To> &&
     ShouldInstantiate<To, CHIR::UnaryExpression, CHIR::BinaryExpression, CHIR::SpawnBase,
-        CHIR::AllocateBase, CHIR::RawArrayAllocateBase, CHIR::TypeCast, CHIR::NumericCastBase,
+        CHIR::AllocateBase, CHIR::RawArrayAllocateBase, CHIR::VArrayBuilderBase, CHIR::TypeCast, CHIR::NumericCastBase,
         CHIR::UnaryExpressionBase, CHIR::BinaryExpressionBase, CHIR::TryBinaryExpression,
         CHIR::FuncCall, CHIR::ApplyBase, CHIR::DynamicDispatch, CHIR::InvokeBase,
         CHIR::InvokeStaticBase, CHIR::IntrinsicBase>::value>;
@@ -354,6 +355,14 @@ template <> struct TypeAs<CHIR::RawArrayAllocateBase> {
     {
         return node.GetExprKind() == CHIR::ExprKind::RAW_ARRAY_ALLOCATE ||
             node.GetExprKind() == CHIR::ExprKind::TRY_RAW_ARRAY_ALLOCATE;
+    }
+};
+
+template <> struct TypeAs<CHIR::VArrayBuilderBase> {
+    static inline bool IsInstanceOf(const CHIR::Expression& node)
+    {
+        return node.GetExprKind() == CHIR::ExprKind::VARRAY_BUILDER ||
+            node.GetExprKind() == CHIR::ExprKind::TRY_VARRAY_BUILDER;
     }
 };
 

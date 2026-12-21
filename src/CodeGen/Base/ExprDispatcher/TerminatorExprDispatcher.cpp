@@ -17,6 +17,7 @@
 #include "Base/InvokeImpl.h"
 #include "Base/SpawnExprImpl.h"
 #include "Base/TypeCastImpl.h"
+#include "Base/VArrayExprImpl.h"
 #include "CGModule.h"
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
 #include "CJNative/CGCFFI.h"
@@ -75,7 +76,8 @@ llvm::Value* EmitDirectRet(IRBuilder2& irBuilder, const CHIR::LocalVar& ret)
 {
     auto& cgMod = irBuilder.GetCGModule();
     // RawArray returns are lowered as direct values instead of going through a return slot.
-    CJC_ASSERT(ret.GetExpr()->GetExprKind() == CHIR::ExprKind::RAW_ARRAY_ALLOCATE);
+    CJC_ASSERT(ret.GetExpr()->GetExprKind() == CHIR::ExprKind::RAW_ARRAY_ALLOCATE ||
+        ret.GetExpr()->GetExprKind() == CHIR::ExprKind::TRY_RAW_ARRAY_ALLOCATE);
     return irBuilder.CreateRet(**(cgMod | &ret));
 }
 } // namespace
@@ -249,6 +251,15 @@ llvm::Value* HandleTerminatorExpression(IRBuilder2& irBuilder, const CHIR::Expre
             auto unwindDest = tryRawArrayAllocate.GetSuccessor(1);
             CodeGenUnwindBlockScope unwindBlockScope(cgMod, cgMod.GetMappedBB(unwindDest));
             auto resultVal = GenerateRawArrayAllocate(irBuilder, tryRawArrayAllocate);
+            irBuilder.CreateBr(cgMod.GetMappedBB(normalDest));
+            return resultVal;
+        }
+        case CHIR::ExprKind::TRY_VARRAY_BUILDER: {
+            auto& tryVArrayBuilder = StaticCast<const CHIR::TryVArrayBuilder&>(chirExpr);
+            auto normalDest = tryVArrayBuilder.GetSuccessBlock();
+            auto unwindDest = tryVArrayBuilder.GetErrorBlock();
+            CodeGenUnwindBlockScope unwindBlockScope(cgMod, cgMod.GetMappedBB(unwindDest));
+            auto resultVal = GenerateVArrayBuilder(irBuilder, tryVArrayBuilder);
             irBuilder.CreateBr(cgMod.GetMappedBB(normalDest));
             return resultVal;
         }

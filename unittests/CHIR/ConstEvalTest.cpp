@@ -32,7 +32,7 @@ struct Fixture {
 
     explicit Fixture(const std::string& name)
         : cctx(&fileNameMap), builder(cctx), package(builder.CreatePackage(name)),
-        func(nullptr), entry(nullptr), converter(builder, bchir, *package)
+        func(nullptr), entry(nullptr), converter(builder, bchir)
     {
         auto funcTy = builder.GetType<FuncType>(std::vector<Type*>{}, builder.GetUnitTy());
         func = builder.CreateFunction(funcTy, name + "_fixture", name, name, name);
@@ -123,7 +123,7 @@ TEST(ConstEvalTest, PrimitiveMismatchAtConvertToChirYieldsNull)
 }
 
 // A reference decoded from a foreign cjo may carry no pointer/object
-// representation at all, or may name a class the class table does not hold.
+// representation at all, or may carry an index outside the linked type table.
 // Both are not foldable rather than an abort.
 TEST(ConstEvalTest, ReferenceWithUnexpectedRepresentationYieldsNull)
 {
@@ -176,4 +176,43 @@ TEST(ConstEvalTest, TupleValueShapeMismatchYieldsNull)
     EXPECT_EQ(fx.converter.ConvertToChir(*tupleTy, ITuple{{}}, insert, *fx.entry), nullptr);
     // The matching shape still produces the tuple expression.
     EXPECT_NE(fx.converter.ConvertToChir(*tupleTy, ITuple{{IInt64{1}}}, insert, *fx.entry), nullptr);
+}
+
+TEST(ConstEvalTest, UpcastGenericObjectRetainsItsConcreteDynamicType)
+{
+    Fixture fx("generic-dynamic-type");
+    auto baseDef = fx.builder.CreateClass(INVALID_LOCATION, "Base", "Base", "default", true, false);
+    auto baseTy = fx.builder.GetType<ClassType>(baseDef);
+    baseDef->SetType(*baseTy);
+    auto classDef = fx.builder.CreateClass(INVALID_LOCATION, "Box", "Box", "default", true, false);
+    auto generic = fx.builder.GetType<GenericType>("Box.T", "T");
+    classDef->SetType(*fx.builder.GetType<ClassType>(classDef, std::vector<Type*>{generic}));
+    classDef->EnableAttr(Attribute::GENERIC);
+    classDef->SetSuperClassTy(*baseTy);
+    MemberVarInfo member;
+    member.name = "value";
+    member.type = generic;
+    classDef->AddInstanceVar(member);
+    auto concrete = fx.builder.GetType<ClassType>(classDef, std::vector<Type*>{fx.builder.GetInt64Ty()});
+    auto typeId = static_cast<Bchir::ByteCodeContent>(fx.bchir.AddType(*concrete));
+    IVal object = IObject{typeId, {IInt64{42}}};
+    IVal pointer = IPointer{&object};
+    Allocate* allocation = nullptr;
+    StoreElementRef* store = nullptr;
+    std::function<void(Expression*)> insert = [&](Expression* expression) {
+        fx.entry->AppendExpression(expression);
+        if (expression->GetExprKind() == ExprKind::ALLOCATE) {
+            allocation = static_cast<Allocate*>(expression);
+        } else if (expression->GetExprKind() == ExprKind::STORE_ELEMENT_REF) {
+            store = static_cast<StoreElementRef*>(expression);
+        }
+    };
+    auto resultType = fx.builder.GetType<RefType>(baseTy);
+    auto result = fx.converter.ConvertToChir(*resultType, pointer, insert, *fx.entry);
+    ASSERT_NE(result, nullptr);
+    EXPECT_EQ(result->GetType(), resultType);
+    ASSERT_NE(allocation, nullptr);
+    EXPECT_EQ(allocation->GetType(), concrete);
+    ASSERT_NE(store, nullptr);
+    EXPECT_EQ(store->GetValue()->GetType(), fx.builder.GetInt64Ty());
 }

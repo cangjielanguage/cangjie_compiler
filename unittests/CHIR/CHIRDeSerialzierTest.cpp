@@ -471,6 +471,9 @@ ExprKind DeSerialize(const CHIRFormat::CHIRExprKind& kind)
         case CHIRExprKind_TryRawArrayAllocate:
             ret = ExprKind::TRY_RAW_ARRAY_ALLOCATE;
             break;
+        case CHIRExprKind_TryVArrayBuilder:
+            ret = ExprKind::TRY_VARRAY_BUILDER;
+            break;
             // Unary
         case CHIRExprKind_Neg:
             ret = ExprKind::NEG;

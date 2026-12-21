@@ -1365,23 +1365,29 @@ private:
     template <typename TIntrinsic> ExceptionKind HandleVArrayGet(const TConstDomain& state, const TIntrinsic* intrinsic)
     {
         // Intrinsic/varrayGet(arr, indexes...)
-        constexpr size_t varrayOperandIndex = 0;
         auto args = intrinsic->GetArgs();
-        if (args.size() != 2U) {
+        if (args.size() < 2U) {
             return ExceptionKind::NA;
         }
-        auto arrNode = args[varrayOperandIndex];
-        constexpr size_t indexOperandIndex = 1;
-        auto indexNode = args[indexOperandIndex];
-        auto indexVal = state.CheckAbstractValue(indexNode);
-        if (!indexVal) {
-            return ExceptionKind::NA;
+        auto arrType = args[0]->GetType()->StripAllRefs();
+        auto result = ExceptionKind::SUCCESS;
+        for (size_t i = 1; i < args.size(); ++i) {
+            CJC_ASSERT(arrType->IsVArray());
+            auto varrayType = StaticCast<VArrayType*>(arrType);
+            auto indexVal = state.CheckAbstractValue(args[i]);
+            if (!indexVal) {
+                result = ExceptionKind::NA;
+            } else {
+                CJC_ASSERT(indexVal->GetConstKind() == ConstValue::ConstKind::INT);
+                auto index = StaticCast<const ConstIntVal*>(indexVal)->GetVal();
+                if (RaiseOutOfBoundError(intrinsic, static_cast<uint64_t>(varrayType->GetSize()), index) ==
+                    ExceptionKind::FAIL) {
+                    return ExceptionKind::FAIL;
+                }
+            }
+            arrType = varrayType->GetElementType()->StripAllRefs();
         }
-        CJC_ASSERT(indexVal->GetConstKind() == ConstValue::ConstKind::INT);
-        auto index = StaticCast<const ConstIntVal*>(indexVal)->GetVal();
-        CJC_ASSERT(arrNode->GetType()->IsVArray());
-        auto len = StaticCast<VArrayType*>(arrNode->GetType())->GetSize();
-        return RaiseOutOfBoundError(intrinsic, static_cast<size_t>(len), index);
+        return result;
     }
 
     template <typename TIntrinsic> ExceptionKind HandleVArraySet(const TConstDomain& state, const TIntrinsic* intrinsic)

@@ -98,7 +98,8 @@ void CHIR2BCHIR::TranslateTerminatorExpression(Context& ctx, const Expression& e
             TranslateTryTerminatorJumps(ctx, *invoke);
             break;
         }
-        case ExprKind::TRY_INVOKESTATIC: {
+        case ExprKind::TRY_INVOKESTATIC:
+        case ExprKind::TRY_VARRAY_BUILDER: {
             PushOpCodeWithAnnotations(ctx, OpCode::ABORT, expr);
             break;
         }
@@ -124,6 +125,16 @@ void CHIR2BCHIR::TranslateTerminatorExpression(Context& ctx, const Expression& e
             auto& tryBinary = StaticCast<const TryBinaryExpression&>(expr);
             TranslateBinaryExpression(ctx, tryBinary);
             TranslateTryTerminatorJumps(ctx, tryBinary);
+            break;
+        }
+        case ExprKind::TRY_INTRINSIC: {
+            TranslateIntrinsicExpression(ctx, StaticCast<const TryIntrinsic&>(expr));
+            TranslateTryTerminatorJumps(ctx, expr);
+            break;
+        }
+        case ExprKind::TRY_RAW_ARRAY_ALLOCATE: {
+            PushOpCodeWithAnnotations<false, true>(ctx, OpCode::ALLOCATE_RAW_ARRAY_EXC, expr);
+            TranslateTryTerminatorJumps(ctx, expr);
             break;
         }
         case ExprKind::TRY_ALLOCATE: {

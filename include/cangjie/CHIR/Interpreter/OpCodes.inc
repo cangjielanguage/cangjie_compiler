@@ -19,8 +19,8 @@ OPCODE(LVAR, "LVAR", 1, false) // local variable
 OPCODE(GVAR_SET, "GVAR_SET", 1, false) // global variable
 OPCODE(LVAR_SET, "LVAR_SET", 1, false) // local variable
 // Memory related
-OPCODE(ALLOCATE_CLASS, "ALLOCATE_CLASS", 2, false) // id, fields
-OPCODE(ALLOCATE_CLASS_EXC, "ALLOCATE_CLASS_EXC", 3, true) // id, fields, jump index for exception
+OPCODE(ALLOCATE_CLASS, "ALLOCATE_CLASS", 2, false) // type ID, fields
+OPCODE(ALLOCATE_CLASS_EXC, "ALLOCATE_CLASS_EXC", 3, true) // type ID, fields, jump index for exception
 OPCODE(ALLOCATE_STRUCT, "ALLOCATE_STRUCT", 1, false) // number of fields
 OPCODE(ALLOCATE_STRUCT_EXC, "ALLOCATE_STRUCT_EXC", 2, true) // fields, jump index for exception
 OPCODE(ALLOCATE_RAW_ARRAY, "ALLOCATE_RAW_ARRAY", 0, false)
@@ -108,7 +108,7 @@ OPCODE(INVOKE, "INVOKE", 2, false) // number of arguments and method name
 OPCODE(INVOKE_EXC, "INVOKE_EXC", 3, true) // number of arguments, method name, jump index for exception
 OPCODE(TYPECAST, "TYPECAST", 3, false) // source type kind, target type kind, overflow stategy
 OPCODE(TYPECAST_EXC, "TYPECAST_EXC", 4, true) // src + target type kind, overflow strat, jump index for exception
-OPCODE(INSTANCEOF, "INSTANCEOF", 1, false)
+OPCODE(INSTANCEOF, "INSTANCEOF", 1, false) // type ID
 OPCODE(APPLY, "APPLY", 1, false)
 OPCODE(APPLY_EXC, "APPLY_EXC", 2, true) // number of arguments and  and jump index for exception
 OPCODE(CAPPLY, "CAPPLY", 1, false) // same as APPLY but used for CFunc
@@ -129,10 +129,11 @@ OPCODE(SWITCH, "SWITCH", 2, false) // value type, number of cases
 OPCODE(SPAWN, "SPAWN", 0, false)
 OPCODE(SPAWN_EXC, "SPAWN_EXC", 1, true) // jump index for exception
 // box/unbox and generics
-OPCODE(BOX, "BOX", 1, false) // class ID
+OPCODE(BOX, "BOX", 1, false) // type ID
 OPCODE(UNBOX, "UNBOX", 0, false)
 OPCODE(UNBOX_REF, "UNBOX_REF", 0, false)
 OPCODE(NOT_SUPPORTED, "NOT_SUPPORTED", 0, false)
 OPCODE(ABORT, "ABORT", 0, false) // abort interpretation, can exist only in const eval BCHIR but shouldn't be reached
+OPCODE(VARRAY_GET_EXC, "VARRAY_GET_EXC", 2, true) // path size, jump index for exception
 OPCODE(INVALID, "INVALID", 0, false)
 #endif // OPCODE

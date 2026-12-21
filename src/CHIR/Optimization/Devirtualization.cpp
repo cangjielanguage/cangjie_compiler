@@ -187,7 +187,7 @@ Devirtualization::Devirtualization(TypeAnalysisWrapper* typeAnalysisWrapper, Dev
 bool Devirtualization::IsSubtypeSetComplete(const CustomTypeDef& def) const
 {
     // True iff subtypeMap[def] lists every possible subtype for ResolveNonStaticCalleeAndThisType.
-    auto relation = Modules::GetPackageRelation(def.GetPackageName(), package.GetName());
+    auto relation = Modules::GetPackageRelation(package.GetName(), def.GetPackageName());
     if (def.TestAttr(Attribute::PUBLIC) || def.TestAttr(Attribute::PROTECTED)) {
         // Closed-world only for a true whole-program executable.
         // Do NOT use CompileExecutable(): --output-type=obj without --compile-target
@@ -209,7 +209,7 @@ bool Devirtualization::IsSubtypeSetComplete(const CustomTypeDef& def) const
         if (relation != Modules::PackageRelation::CHILD && relation != Modules::PackageRelation::SAME_PACKAGE) {
             return true;
         }
-        if (opts.noSubPkg) {
+        if (opts.noSubPkg && relation == Modules::PackageRelation::SAME_PACKAGE) {
             return true;
         }
         return false;

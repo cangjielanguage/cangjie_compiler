@@ -509,6 +509,31 @@ private:
 };
 
 /**
+ * @brief `VArrayBuilder` expression written in `try` block.
+ */
+class TryVArrayBuilder : public VArrayBuilderBase {
+    friend class CHIRContext;
+    friend class CHIRBuilder;
+public:
+    /**
+     * @brief Retrieves the success block.
+     */
+    Block* GetSuccessBlock() const;
+
+    /**
+     * @brief Retrieves the error block.
+     */
+    Block* GetErrorBlock() const;
+
+private:
+    explicit TryVArrayBuilder(Value* size, Value* item, Value* initFunc,
+        Block* normal, Block* exception, Block* parent);
+    ~TryVArrayBuilder() override = default;
+
+    TryVArrayBuilder* Clone(CHIRBuilder& builder, Block& parent) const override;
+};
+
+/**
  * @brief `Spawn` expression written in `try` block
  */
 class TrySpawn : public SpawnBase {

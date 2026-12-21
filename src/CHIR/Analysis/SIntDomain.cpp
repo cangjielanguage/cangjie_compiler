@@ -291,18 +291,20 @@ SIntDomain ComputeSub(const CHIRArithmeticBinopArgs& args)
     auto& lhs = args.ld;
     auto& rhs = args.rd;
     auto& ln = lhs.NumericBound();
-    auto& rn = rhs.NumericBound();
-    ConstantRange numeric = !IsSaturating(args.ov) ? ln.Sub(rn) : (args.uns ? ln.USubSat(rn) : ln.SSubSat(rn));
+    auto& rhsNumeric = rhs.NumericBound();
+    ConstantRange numeric = !IsSaturating(args.ov) ? ln.Sub(rhsNumeric)
+        : (args.uns ? ln.USubSat(rhsNumeric) : ln.SSubSat(rhsNumeric));
     if (numeric.IsEmptySet() || args.ov != OverflowStrategy::THROWING) {
         return {numeric, args.uns};
     }
-    if (!ln.IsSingleElement() && rn.IsNonTrivial()) {
+    if (!ln.IsSingleElement() && rhsNumeric.IsNonTrivial()) {
         // symbola - symbolb: if a is not a single element, add a symbolic bound:
         // symbola:[-b.upper,-b.lower]
         // Also, cannot negate signed min (implementation issue)
         // In that case, the symbolic bound is discarded
-        if (rn != SInt::SMinValue(rn.Width())) {
-            return {numeric, args.l, rn.Negate()};
+        if (auto signedRhs = NumericBoundToSignedSymbolicBound(rhsNumeric, args.uns);
+            signedRhs && !signedRhs->Contains(SInt::SMinValue(rhsNumeric.Width()))) {
+            return {numeric, args.l, signedRhs->Negate()};
         }
     }
     return {numeric, args.uns};
@@ -321,14 +323,20 @@ SIntDomain ComputeMul(const CHIRArithmeticBinopArgs& args)
 SIntDomain ComputeDiv(const CHIRArithmeticBinopArgs& args)
 {
     auto& ln = args.ld.NumericBound();
-    auto& rn = args.rd.NumericBound();
-    if (rn.Contains(SInt::Zero(rn.Width()))) {
+    auto& rhsNumeric = args.rd.NumericBound();
+    if (rhsNumeric.Contains(SInt::Zero(rhsNumeric.Width()))) {
         // SDiv will return set in which the result may lie when operation is valid. If divisor constains 0,
         // then sdiv will still compute the results for the parts where the divisor is not 0.
         // So it is necessary to check 0 in advance.
         return {ConstantRange::Full(ln.Width()), args.uns};
     }
-    ConstantRange r{args.uns ? ln.UDiv(rn) : (IsSaturating(args.ov) ? ln.SDivSat(rn) : ln.SDiv(rn))};
+    ConstantRange r{args.uns ? ln.UDiv(rhsNumeric)
+                            : (IsSaturating(args.ov) ? ln.SDivSat(rhsNumeric) : ln.SDiv(rhsNumeric))};
+    if (!args.uns && args.ov == OverflowStrategy::WRAPPING &&
+        ln.Contains(SInt::SMinValue(ln.Width())) && rhsNumeric.Contains(SInt::AllOnes(rhsNumeric.Width()))) {
+        // SDiv omits the overflowing pair; wrapping division defines its result.
+        r = r.UnionWith(ConstantRange{SInt::SMinValue(ln.Width())});
+    }
     return {r, args.uns};
 }
 

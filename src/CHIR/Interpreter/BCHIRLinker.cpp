@@ -264,7 +264,9 @@ std::vector<Bchir::ByteCodeContent> BCHIRLinker::UnlinkedTypes2LinkedTypes(const
     for (auto ty : types) {
         auto typeIdxIt = type2IndexMemoization.find(ty);
         if (typeIdxIt == type2IndexMemoization.end()) {
-            typeMap.emplace_back(static_cast<Bchir::ByteCodeContent>(topBchir.AddType(*ty)));
+            auto index = static_cast<Bchir::ByteCodeContent>(topBchir.AddType(*ty));
+            type2IndexMemoization.emplace_hint(typeIdxIt, ty, index);
+            typeMap.emplace_back(index);
         } else {
             typeMap.emplace_back(typeIdxIt->second);
         }
@@ -388,25 +390,30 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
             }
             case OpCode::ALLOCATE_CLASS: {
                 auto& mgl = currentDef.GetMangledNameAnnotation(curr);
-                auto thisClassId = GetClassId(mgl);
-                topDef.Push(thisClassId);
+                auto typeId = typeMap[currentDef.Get(curr + 1)];
+                topBchir.typeClassIds.emplace(typeId, GetClassId(mgl));
+                topDef.Push(typeId);
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_TWO));
                 break;
             }
             case OpCode::ALLOCATE_CLASS_EXC: {
                 auto& mgl = currentDef.GetMangledNameAnnotation(curr);
-                auto thisClassId = GetClassId(mgl);
-                topDef.Push(thisClassId);
+                auto typeId = typeMap[currentDef.Get(curr + 1)];
+                topBchir.typeClassIds.emplace(typeId, GetClassId(mgl));
+                topDef.Push(typeId);
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_TWO));
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_THREE) + offset);
                 break;
             }
-            case OpCode::ALLOCATE_STRUCT_EXC: {
-                topDef.Push(currentDef.Get(curr + 1));                        // number of fields
+            case OpCode::ALLOCATE_STRUCT_EXC:
+            case OpCode::VARRAY_GET_EXC:
+            case OpCode::INTRINSIC0_EXC: {
+                topDef.Push(currentDef.Get(curr + 1));                        // operation operand
                 topDef.Push(currentDef.Get(curr + Bchir::FLAG_TWO) + offset); // jump target for when exception
                 break;
             }
-            case OpCode::ALLOCATE_EXC: {
+            case OpCode::ALLOCATE_EXC:
+            case OpCode::ALLOCATE_RAW_ARRAY_EXC: {
                 topDef.Push(currentDef.Get(curr + 1) + offset); // jump target for when exception
                 break;
             }
@@ -421,7 +428,9 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                 if (bchir.GetSClass(mgl) == nullptr) {
                     LinkClass(bchir, mgl);
                 }
-                topDef.Push(thisClassId);
+                auto typeId = typeMap[currentDef.Get(curr + 1)];
+                topBchir.typeClassIds.emplace(typeId, thisClassId);
+                topDef.Push(typeId);
                 break;
             }
             case OpCode::INVOKE_EXC: {
@@ -449,7 +458,8 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                 topDef.Push(falseIdx);
                 break;
             }
-            case OpCode::INTRINSIC1: {
+            case OpCode::INTRINSIC1:
+            case OpCode::INTRINSIC1_EXC: {
                 topDef.Push(currentDef.Get(curr + 1));                  // intrinsic kind
                 auto oldTyIdx = currentDef.Get(curr + Bchir::FLAG_TWO); // type
                 Bchir::ByteCodeContent newTyIdx = Bchir::BYTECODE_CONTENT_MAX;
@@ -457,6 +467,9 @@ void BCHIRLinker::TraverseAndLink(const Bchir& bchir, const Bchir::Definition& c
                     newTyIdx = typeMap[oldTyIdx];
                 }
                 topDef.Push(newTyIdx);
+                if (op == OpCode::INTRINSIC1_EXC) {
+                    topDef.Push(currentDef.Get(curr + Bchir::FLAG_THREE) + offset);
+                }
                 break;
             }
             case OpCode::SYSCALL: {

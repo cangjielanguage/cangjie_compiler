@@ -356,14 +356,14 @@ void BCHIRPrinter::DefinitionPrinter::PrintOP()
             return;
         }
         case OpCode::ALLOCATE_CLASS: {
-            // class id
+            // type ID
             PrintAtIndex();
             // number of fields
             PrintAtIndex();
             return;
         }
         case OpCode::ALLOCATE_CLASS_EXC: {
-            // class id
+            // type ID
             PrintAtIndex();
             // number of fields
             PrintAtIndex();
@@ -464,6 +464,10 @@ void BCHIRPrinter::DefinitionPrinter::PrintOP()
             PrintAtIndex();
             return;
         }
+        case OpCode::VARRAY_GET_EXC:
+            PrintAtIndex(); // path size
+            PrintAtIndex(); // exception target
+            return;
         case OpCode::VARRAY_GET: {
             PrintAtIndex();
             return;
@@ -570,7 +574,7 @@ void BCHIRPrinter::DefinitionPrinter::PrintOP()
             return;
         }
         case OpCode::INSTANCEOF: {
-            // class id
+            // type ID
             PrintAtIndex();
             return;
         }
@@ -634,7 +638,7 @@ void BCHIRPrinter::DefinitionPrinter::PrintOP()
             return;
         }
         case OpCode::BOX: {
-            // class id
+            // type ID
             PrintAtIndex();
             return;
         }

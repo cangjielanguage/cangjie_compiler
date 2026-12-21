@@ -64,7 +64,7 @@ struct InterpreterStack {
                 } else if constexpr (std::is_same_v<T, IObjectPtr>) {
                     IObject res;
                     std::swap(res.content, *arg.contentPtr);
-                    res.classId = arg.classId;
+                    res.typeId = arg.typeId;
                     delete arg.contentPtr;
                     return res;
                 } else {
@@ -95,7 +95,7 @@ struct InterpreterStack {
                 } else if constexpr (std::is_same_v<T, IObject>) {
                     std::vector<IVal>* ptr = new std::vector<IVal>();
                     std::swap(*ptr, arg.content);
-                    IObjectPtr res{arg.classId, ptr};
+                    IObjectPtr res{arg.typeId, ptr};
                     return res;
                 } else {
                     return arg;
@@ -130,7 +130,7 @@ struct InterpreterStack {
         } else if constexpr (std::is_same_v<S, IObject>) {
             IObject res;
             std::swap(res.content, *std::get<IObjectPtr>(arg).contentPtr);
-            res.classId = std::get<IObjectPtr>(arg).classId;
+            res.typeId = std::get<IObjectPtr>(arg).typeId;
             delete std::get<IObjectPtr>(arg).contentPtr;
             return res;
         } else {
@@ -258,7 +258,7 @@ struct InterpreterStack {
                     IArray res{*arg.contentPtr};
                     return res;
                 } else if constexpr (std::is_same_v<T, IObjectPtr>) {
-                    IObject res{arg.classId, *arg.contentPtr};
+                    IObject res{arg.typeId, *arg.contentPtr};
                     return res;
                 } else {
                     return arg;
@@ -289,7 +289,7 @@ struct InterpreterStack {
             std::swap(*t.contentPtr, node.content);
             (void)argStack.emplace_back(t);
         } else if constexpr (std::is_same_v<S, IObject>) {
-            IObjectPtr t{node.classId, new std::vector<IVal>};
+            IObjectPtr t{node.typeId, new std::vector<IVal>};
             std::swap(*t.contentPtr, node.content);
             (void)argStack.emplace_back(t);
         } else {

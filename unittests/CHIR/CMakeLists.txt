@@ -19,7 +19,7 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     add_test(NAME CHIRSerialzierTest COMMAND CHIRSerialzierTest)
 
     add_executable(CHIROptTests ActiveStatePoolTest.cpp AnalysisFrameworkTest.cpp AnalysisToStringTest.cpp
-        ArithmeticTest.cpp CallGraphAnalysisTest.cpp
+        ArithmeticTest.cpp BCHIRLinkerTest.cpp CallGraphAnalysisTest.cpp
         ConstAnalysisArithmeticAddTest.cpp ConstAnalysisArithmeticMulTest.cpp ConstAnalysisArithmeticSubTest.cpp
         ConstAnalysisArithmeticDivModTest.cpp ConstAnalysisArithmeticNegExpTest.cpp
         ConstAnalysisBitwiseTest.cpp ConstAnalysisRelationalEqNeTest.cpp ConstAnalysisRelationalCmpTest.cpp

@@ -1074,7 +1074,12 @@ ConstantRange ConstantRange::SDivSat(const ConstantRange& rhs) const
     auto div = [](const SInt& a, const SInt& b) {
         return a.SDivSat(b);
     };
-    return SDivImpl(rhs, div);
+    auto result = SDivImpl(rhs, div);
+    if (Contains(SInt::SMinValue(Width())) && rhs.Contains(SInt::AllOnes(Width()))) {
+        // SDivImpl excludes signedMin / -1, but saturating division defines it as signedMax.
+        result = result.UnionWith(ConstantRange{SInt::SMaxValue(Width())}, PreferredRangeType::Signed);
+    }
+    return result;
 }
 
 ConstantRange ConstantRange::SDiv(const ConstantRange& rhs) const
