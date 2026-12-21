@@ -138,9 +138,9 @@ bool UsedDeclMarker::TryMarkSymbolOnlyFuncDependencies(FuncDecl& func, unsigned 
         func.outerDecl->GetTy() && func.outerDecl->GetTy()->IsPointer();
     const bool mockGeneratedMember = func.outerDecl && func.outerDecl->TestAttr(Attribute::GENERATED_TO_MOCK);
     // The core decision (const / frozen / source-imported static init) is shared with AST2CHIR through
-    // Modules::IsImportedDeclBodyCompiled. The remaining conditions are conservative extras: their bodies
+    // IsSrcImportedDecl. The remaining conditions are conservative extras: their bodies
     // are kept in the cjo for inlining/mock/C-ABI use and their dependencies must stay alive as well.
-    const bool bodyCompiledHere = Modules::IsImportedDeclBodyCompiled(func, options) ||
+    const bool bodyCompiledHere = IsSrcImportedDecl(func, options) ||
         func.TestAnyAttr(Attribute::DEFAULT, Attribute::CONTAINS_MOCK_CREATION_CALL, Attribute::GENERATED_TO_MOCK) ||
         cPointerExtendMember || mockGeneratedMember ||
         (func.TestAttr(Attribute::SRC_IMPORTED) && !IsMemberOfGenericDecl(func));

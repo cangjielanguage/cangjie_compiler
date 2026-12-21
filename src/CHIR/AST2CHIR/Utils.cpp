@@ -193,12 +193,12 @@ bool IsLocalVarDecl(const AST::Decl& decl)
 
 bool IsSrcCodeImportedGlobalDecl(const AST::Decl& decl, const GlobalOptions& opts)
 {
-    return Modules::IsImportedDeclBodyCompiled(decl, opts) && !IsLocalVarDecl(decl);
+    return AST::IsSrcImportedDecl(decl, opts) && !IsLocalVarDecl(decl);
 }
 
 bool IsSymbolImportedDecl(const AST::Decl& decl, const GlobalOptions& opts)
 {
-    return decl.TestAttr(AST::Attribute::IMPORTED) && !Modules::IsImportedDeclBodyCompiled(decl, opts);
+    return decl.TestAttr(AST::Attribute::IMPORTED) && !AST::IsSrcImportedDecl(decl, opts);
 }
 
 AST::Decl* GetOuterDecl(const AST::Decl& decl)

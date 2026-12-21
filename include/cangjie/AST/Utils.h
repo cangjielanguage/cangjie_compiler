@@ -19,6 +19,10 @@
 #include "cangjie/Utils/ConstantsUtils.h"
 #include "cangjie/Utils/CastingTemplate.h"
 
+namespace Cangjie {
+class GlobalOptions;
+} // namespace Cangjie
+
 namespace Cangjie::AST {
 /**
  * Add Attribute and curfile in macro expanded node.
@@ -264,6 +268,16 @@ void InsertMirrorVarProp(ClassDecl& decl, Attribute attrToBeSet);
 
 bool HasModifier(const std::set<Modifier>& modifiers, TokenKind kind);
 bool HasModifier(const Decl& decl, TokenKind kind);
+
+/**
+ * Whether the body of an imported declaration is compiled in the current compilation instead of being
+ * called through its symbol: imported const declarations, frozen functions under CHIR optimization, and
+ * static member variables pulled in together with their source-imported static initializer.
+ *
+ * Sema import marking and AST2CHIR must agree on this predicate: the marker may only skip the body
+ * dependencies of a declaration when CHIR will not translate that body in this package.
+ */
+bool IsSrcImportedDecl(const Decl& decl, const GlobalOptions& opts);
 } // namespace Cangjie::AST
 
 namespace Cangjie::Interop::Java {
