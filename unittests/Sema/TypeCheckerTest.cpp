@@ -1479,3 +1479,48 @@ main(): Unit {}
     EXPECT_EQ(immutableFunc, 1U);
 }
 #endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, CFuncInoutRejectsGenericAndCStringArguments)
+{
+    instance->code = R"(
+@C
+func f(p: CPointer<CString>): Unit {
+    unsafe { println(p.isNull()) }
+}
+func runInout<T>(cb: CFunc<(CPointer<T>) -> Unit>, v: T): T where T <: CType {
+    var x = v
+    unsafe { cb(inout x) }
+    return x
+}
+main() {
+    unsafe {
+        var cs = LibC.mallocCString("abc")
+        let fp: CFunc<(CPointer<CString>) -> Unit> = f
+        fp(inout cs)
+        LibC.free(cs)
+    }
+    let inc: CFunc<(CPointer<Int64>) -> Unit> = { p => unsafe { p.write(p.read() + 1) } }
+    println(runInout<Int64>(inc, 41))
+}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 3U);
+    size_t invalidCFunc = 0;
+    size_t nonCType = 0;
+    size_t cstr = 0;
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.kind == DiagKind::sema_invalid_cfunc_arg_type) {
+            ++invalidCFunc;
+        } else if (diagnostic.rKind == DiagKindRefactor::sema_inout_modify_non_ctype) {
+            ++nonCType;
+        } else if (diagnostic.rKind == DiagKindRefactor::sema_inout_modify_cstring_or_zerosized) {
+            ++cstr;
+        }
+    }
+    EXPECT_EQ(invalidCFunc, 1U);
+    EXPECT_EQ(nonCType, 1U);
+    EXPECT_EQ(cstr, 1U);
+}
+#endif

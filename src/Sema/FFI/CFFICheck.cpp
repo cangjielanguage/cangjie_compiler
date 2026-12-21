@@ -554,7 +554,7 @@ void TypeChecker::TypeCheckerImpl::UnsafeCheck(const FuncBody& fb)
             DiagExpectedDataType(*fb.retType);
             return;
         }
-        if (!fb.retType->GetTy()->IsMetCType()) {
+        if (!fb.retType->GetTy()->IsMetCType() || fb.retType->GetTy()->HasGeneric()) {
             auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_invalid_cfunc_return_type, *fb.retType,
                 GetFuncBodyRange(fb, *fb.retType));
             builder.AddNote("return type is " + fb.retType->GetTy().String());
@@ -584,7 +584,7 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncParam(const AST::FuncParam& fp)
     }
     if (fp.GetTy()->IsUnit()) {
         diag.Diagnose(fp.identifier.Begin(), fp.type->end, DiagKind::sema_cfunc_cannot_have_unit_args);
-    } else if (!fp.GetTy()->IsMetCType()) {
+    } else if (!fp.GetTy()->IsMetCType() || fp.GetTy()->HasGeneric()) {
         diag.Diagnose(fp.identifier.Begin(), fp.type->end, DiagKind::sema_invalid_cfunc_arg_type);
     }
 }
@@ -600,7 +600,7 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncParamType(const AST::Type& type, AS
     }
     if (ty->IsUnit()) {
         diag.Diagnose(type.begin, type.end, DiagKind::sema_cfunc_cannot_have_unit_args);
-    } else if (!ty->IsMetCType()) {
+    } else if (!ty->IsMetCType() || ty->HasGeneric()) {
         diag.Diagnose(type.begin, type.end, DiagKind::sema_invalid_cfunc_arg_type);
     }
 }

@@ -598,6 +598,16 @@ bool TypeChecker::TypeCheckerImpl::ChkFuncArgWithInout(ASTContext& ctx, ModalTy 
         fa.SetTy({TypeManager::GetInvalidTy()});
         return false;
     }
+    if (!exprTy.Ty()->IsMetCType()) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_non_ctype, fa);
+        fa.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
+    if (exprTy.Ty()->IsCString()) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "type 'CString'");
+        fa.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
     fa.SetTy({typeManager.GetPointerTy(Is<VArrayTy>(realTarget.Ty()) ? realTarget->TyArg(0) : realTarget.Ty()),
         realTarget.Mode()});
     return true;
