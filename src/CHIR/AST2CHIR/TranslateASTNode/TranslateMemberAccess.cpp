@@ -6,6 +6,7 @@
 
 #include "cangjie/CHIR/AST2CHIR/TranslateASTNode/Translator.h"
 
+#include "cangjie/AST/Utils.h"
 #include "cangjie/CHIR/AST2CHIR/Utils.h"
 #include "cangjie/CHIR/Utils/ConstantUtils.h"
 #include "cangjie/CHIR/IR/Package.h"
@@ -283,10 +284,8 @@ Translator::InstCalleeInfo Translator::GetInstCalleeInfoFromMemberAccess(const A
     // 2. calculate if is virtual func call
     auto thisDerefTy = thisType->StripAllRefs();
     bool isVirtualFuncCall = false;
-    bool isSuper = false;
-    if (auto base = DynamicCast<RefExpr*>(expr.baseExpr.get()); (base && base->isSuper)) {
-        isSuper = true;
-    }
+    auto receiver = AST::GetThisOrSuper(expr.baseExpr.get());
+    bool isSuper = receiver && receiver->isSuper;
     // only `obj.foo()` and `T.foo()` need to calculate if is virtual func call
     // `classA.foo()` is Apply call
     if (auto customType = DynamicCast<CustomType*>(thisDerefTy); customType &&

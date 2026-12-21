@@ -847,7 +847,7 @@ void TypeChecker::TypeCheckerImpl::CheckInstanceMemberAccessLegality(
     CheckLetInstanceAccessMutableFunc(ctx, ma, target);
 
     // Check for 'super.func()' calling abstract function.
-    auto refExpr = As<ASTKind::REF_EXPR>(ma.baseExpr.get());
+    auto refExpr = GetThisOrSuper(ma.baseExpr.get());
     bool isTargetAbstract = refExpr && refExpr->isSuper && target.TestAttr(Attribute::ABSTRACT);
     if (isTargetAbstract) {
         diag.Diagnose(ma, DiagKind::sema_abstract_method_cannot_be_accessed_directly, target.identifier.Val());

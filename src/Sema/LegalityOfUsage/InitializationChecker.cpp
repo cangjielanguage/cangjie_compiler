@@ -927,7 +927,7 @@ bool InitializationChecker::CheckInitInMemberAccess(MemberAccess& ma)
     }
     RecordInstanceVariableUsage(*ma.target);
     auto curStructOfMemberAccess = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, ma.scopeName);
-    if (auto re = DynamicCast<RefExpr*>(ma.baseExpr.get()); re && ma.target->outerDecl &&
+    if (auto re = GetThisOrSuper(ma.baseExpr.get()); re && ma.target->outerDecl &&
         !ma.target->TestAttr(Attribute::STATIC) && curStructOfMemberAccess &&
         curStructOfMemberAccess->node->IsStructOrClassDecl()) {
         // Check illegal `this.member` access
