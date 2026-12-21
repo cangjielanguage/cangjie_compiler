@@ -568,52 +568,82 @@ private:
         }
     }
 
-    void StoreGVChildrenState(Value* src, AbstractObject* dest)
+    // Global summaries are shared by all CFG paths and analysis iterations.
+    // Missing local information must invalidate a summary, never preserve a stale constant.
+    void JoinGVValueState(Value* src, AbstractObject* dest, bool collectSummary)
+    {
+        auto& gs = ValueAnalysis<ValueDomain, ValueStatePool>::globalState;
+        auto source = src ? programState.Find(src) : programState.End();
+        if (source == programState.End()) {
+            if (collectSummary) {
+                gs.SetToBound(dest, /* isTop = */ true);
+            }
+            SetToBound(dest, /* isTop = */ true);
+        } else {
+            auto value = source->second;
+            if (collectSummary) {
+                gs.programState.At(dest).Join(value);
+            }
+            // Keep the current path's value in the ordinary CFG state as well.
+            Update(dest, std::move(value));
+        }
+    }
+
+    void StoreGVChildrenState(Value* src, AbstractObject* dest, bool collectSummary)
     {
         auto& gs = ValueAnalysis<ValueDomain, ValueStatePool>::globalState;
         auto srcChildrenIt = childrenMap->find(src);
-        if (srcChildrenIt == childrenMap->end()) {
-            return;
-        }
-        auto& srcChildren = srcChildrenIt->second;
         auto destChildren = gs.GetChildren(dest);
-        CJC_ASSERT(srcChildren.size() == destChildren.size());
-        for (size_t i = 0; i < srcChildren.size(); ++i) {
-            auto srcStateIt = programState.Find(srcChildren[i]);
-            CJC_ASSERT(srcStateIt != programState.End());
-            auto& objState = srcStateIt->second;
-            if (objState.GetKind() == ValueDomain::ValueKind::VAL) {
-                gs.Update(destChildren[i], objState);
-            } else if (objState.GetKind() == ValueDomain::ValueKind::REF) {
-                if (auto srcObj = CheckAbstractObjectRefBy(srcChildren[i]); srcObj) {
-                    // The state of a local child may be a TopRef.
-                    auto targetObj = gs.GetReferencedObjAndSetToTop(destChildren[i]);
-                    PropagateWithoutChildren(srcObj, targetObj, &gs.programState);
-                }
+        CJC_ASSERT(srcChildrenIt == childrenMap->end() || srcChildrenIt->second.size() == destChildren.size());
+        for (size_t i = 0; i < destChildren.size(); ++i) {
+            auto srcChild = srcChildrenIt == childrenMap->end() ? nullptr : srcChildrenIt->second[i];
+            if (srcChild && CheckValueIsBottom(srcChild)) {
+                continue;
+            }
+            if (gs.CheckValueIsRef(destChildren[i])) {
+                // Keep a canonical global reference and join its pointee across stores.
+                auto sourceObj = srcChild && CheckValueIsRef(srcChild) ? CheckAbstractObjectRefBy(srcChild) : nullptr;
+                auto targetObj = gs.CheckAbstractObjectRefBy(destChildren[i]);
+                CJC_NULLPTR_CHECK(targetObj);
+                const auto& reference = gs.programState.At(destChildren[i]);
+                Update(destChildren[i], reference);
+                refMap.try_emplace(reference.GetRef(), gs.refMap.at(reference.GetRef()));
+                JoinGVValueState(sourceObj, targetObj, collectSummary);
+            } else {
+                JoinGVValueState(srcChild, destChildren[i], collectSummary);
             }
         }
     }
 
-    void LoadGVChildrenState(AbstractObject* src, LocalVar* dest)
+    void LoadGVChildrenState(AbstractObject* src, LocalVar* dest, ValueStatePool& sourceState)
     {
-        auto objChildrenIt = ValueAnalysis<ValueDomain, ValueStatePool>::globalState.childrenMap->find(src);
-        if (objChildrenIt == ValueAnalysis<ValueDomain, ValueStatePool>::globalState.childrenMap->end()) {
+        auto& gs = ValueAnalysis<ValueDomain, ValueStatePool>::globalState;
+        auto objChildrenIt = gs.childrenMap->find(src);
+        if (objChildrenIt == gs.childrenMap->end()) {
             return;
         }
         auto& objChildren = objChildrenIt->second;
-        const auto setChildState = [this, &objChildren](AbstractObject* child, size_t index) {
-            auto& srcState =
-                ValueAnalysis<ValueDomain, ValueStatePool>::globalState.programState.At(objChildren[index]);
+        const auto setChildState = [this, &objChildren, &sourceState](AbstractObject* child, size_t index) {
+            auto& global = ValueAnalysis<ValueDomain, ValueStatePool>::globalState;
+            auto source = sourceState.Find(objChildren[index]);
+            if (source == sourceState.End() || source->second.IsBottom()) {
+                SetToTopOrTopRef(child, global.CheckValueIsRef(objChildren[index]));
+                return;
+            }
+            auto srcState = source->second;
             programState.emplace(child, srcState);
             if (srcState.GetKind() != ValueDomain::ValueKind::REF) {
                 return;
             }
-            if (auto ref = srcState.GetRef(); !ref->IsTopRefInstance() && refMap.find(ref) == refMap.end()) {
-                auto& obj = ValueAnalysis<ValueDomain, ValueStatePool>::globalState.refMap.at(ref);
-                refMap.try_emplace(ref, obj);
+            if (auto ref = srcState.GetRef(); !ref->IsTopRefInstance()) {
+                auto& obj = global.refMap.at(ref);
                 CJC_ASSERT(std::holds_alternative<AbstractObject*>(obj));
-                auto it = ValueAnalysis<ValueDomain, ValueStatePool>::globalState.programState.Find(
-                    std::get<AbstractObject*>(obj));
+                auto it = sourceState.Find(std::get<AbstractObject*>(obj));
+                if (it == sourceState.End() || it->second.IsBottom()) {
+                    SetToTopOrTopRef(child, true);
+                    return;
+                }
+                refMap.try_emplace(ref, obj);
                 programState.Insert(it->first, it->second);
             }
         };
@@ -774,10 +804,20 @@ public:
                 globalState.refMap.emplace(ref, oRef);
                 auto obj = globalState.CreateNewObject(GetObjName(globalAllocatedObjMap.size()), nullptr);
                 globalState.refMap.emplace(oRef, obj);
-                globalState.programState.emplace(obj, true);
+                globalState.programState.emplace(obj, /* isTop = */ false);
             } else {
                 auto obj = globalState.GetReferencedObjAndSetToTop(gv, nullptr);
+                // Bottom means no initializer store has been observed yet.
+                globalState.SetToBound(obj, /* isTop = */ false);
                 SetObjChildrenStateToTop(globalState, obj, realTy, builder);
+                for (auto child : globalState.GetChildren(obj)) {
+                    if (globalState.CheckValueIsRef(child)) {
+                        auto childObj = globalState.GetReferencedObjAndSetToTop(child);
+                        globalState.SetToBound(childObj, /* isTop = */ false);
+                    } else {
+                        globalState.SetToBound(child, /* isTop = */ false);
+                    }
+                }
             }
         }
     }
@@ -1203,7 +1243,7 @@ private:
 
     void HandleStoreToGlobal(State<ValueDomain, ValueStatePool>& state, Value* location, Value* value)
     {
-        if (this->isStable || !location->IsGlobalVarWithInitializer()) {
+        if (!location->IsGlobalVarWithInitializer()) {
             return;
         }
         auto gv = StaticCast<GlobalVar*>(location);
@@ -1213,15 +1253,18 @@ private:
         auto targetObj = globalState.CheckAbstractObjectRefBy(gv);
         CJC_NULLPTR_CHECK(targetObj);
         if (GetRefDims(*gv->GetType()) == 1) {
-            state.PropagateWithoutChildren(value, targetObj, &globalState.programState);
-            state.StoreGVChildrenState(value, targetObj);
+            state.JoinGVValueState(value, targetObj, !this->isStable);
+            state.StoreGVChildrenState(value, targetObj, !this->isStable);
         } else {
             // The global var must be a class / raw array, and we don't record children of them.
             CJC_ASSERT(globalState.GetChildren(targetObj).empty());
             if (auto srcObj = state.CheckAbstractObjectRefBy(value); srcObj) {
-                state.PropagateWithoutChildren(srcObj, targetObj, &globalState.programState);
+                state.JoinGVValueState(srcObj, targetObj, !this->isStable);
             } else {
-                globalState.Update(targetObj, /* isTop = */ true);
+                if (!this->isStable) {
+                    globalState.SetToBound(targetObj, /* isTop = */ true);
+                }
+                state.SetToBound(targetObj, /* isTop = */ true);
             }
         }
     }
@@ -1324,23 +1367,32 @@ private:
             }
             auto gRefIt = globalState.refMap.find(gvIt->second.GetRef());
             CJC_ASSERT(gRefIt != globalState.refMap.end());
+            // Initializer loads must see the joined CFG state, not a partially built global summary.
+            auto& sourceState = globalVar->GetInitFunc() == this->func ? state.programState : globalState.programState;
             if (std::holds_alternative<Ref*>(gRefIt->second)) {
                 // The global var must be a class / raw array, and we don't record children of them.
                 // gv_a -> sRef1, sRef1 -> sRef2, sRef2 -> Obj0, Obj0 -> Class-CA
                 // %0 = Load(gv_a), %0 -> sRef2, sRef2 -> Obj0
                 auto oRef = std::get<Ref*>(gRefIt->second);
-                state.programState.emplace(dest, oRef);
                 auto oRefIt = globalState.refMap.find(oRef);
                 CJC_ASSERT(oRefIt != globalState.refMap.end());
                 auto obj = std::get<AbstractObject*>(oRefIt->second);
+                auto objIt = sourceState.Find(obj);
+                if (objIt == sourceState.End() || objIt->second.IsBottom()) {
+                    return state.InitToTopOrTopRef(dest, dest->GetType()->IsRef());
+                }
+                auto value = objIt->second;
+                state.programState.emplace(dest, oRef);
                 state.refMap.emplace(oRef, obj);
-                auto objIt = globalState.programState.Find(obj);
-                CJC_ASSERT(objIt != globalState.programState.End());
-                state.programState.emplace(obj, objIt->second);
+                state.programState.emplace(obj, std::move(value));
             } else {
                 auto obj = std::get<AbstractObject*>(gRefIt->second);
-                globalState.PropagateWithoutChildren(obj, dest, &state.programState);
-                state.LoadGVChildrenState(obj, dest);
+                auto source = sourceState.Find(obj);
+                if (source == sourceState.End() || source->second.IsBottom()) {
+                    return state.InitToTopOrTopRef(dest, dest->GetType()->IsRef());
+                }
+                state.programState.emplace(dest, source->second);
+                state.LoadGVChildrenState(obj, dest, sourceState);
             }
         }
     }
