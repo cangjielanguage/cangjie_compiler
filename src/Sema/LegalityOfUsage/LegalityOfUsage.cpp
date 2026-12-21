@@ -105,7 +105,7 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfUsage(ASTContext& ctx, AST::Pa
     // CFunc must be called in an unsafe block.
     {
         Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckLegalityOfUnsafeAndInout");
-        CheckLegalityOfUnsafeAndInout(pkg);
+        CheckLegalityOfUnsafeAndInout(ctx, pkg);
     }
     // Check structure declaration inheritance.
     {

@@ -127,6 +127,16 @@ void MarkParamWithInitialValue(AST::Node& root);
 
 bool HasIntersectionTy(const std::vector<Ptr<AST::Type>>& types);
 bool NeedFurtherInstantiation(const std::vector<Ptr<AST::Type>>& types);
+/**
+ * Whether @p ty is a class-like type (class/interface), or a generic type whose
+ * upper bounds allow it to be instantiated with a class-like type.
+ */
+bool MaybeClassLike(const AST::Ty& ty);
+/**
+ * Whether invoking @p decl requires an unsafe context: an 'unsafe' function, a native
+ * ('foreign' or @C) function, or a function with the C calling convention.
+ */
+bool NeedsUnsafeContext(const AST::Decl& decl);
 bool IsOverloadableOperator(TokenKind op);
 bool CanSkipDiag(const AST::Node& node);
 bool IsFieldOperator(const std::string& field);

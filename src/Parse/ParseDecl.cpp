@@ -1882,7 +1882,7 @@ void ParserImpl::SetUnsafe(Ptr<Node> node, const std::set<Modifier>& modifiers)
         if (node == nullptr) {
             return VisitAction::SKIP_CHILDREN;
         }
-        if (node->astKind == ASTKind::CALL_EXPR) {
+        if (node->astKind == ASTKind::CALL_EXPR || node->astKind == ASTKind::TRY_EXPR) {
             node->EnableAttr(Attribute::UNSAFE);
         }
         if (auto expr = DynamicCast<OverloadableExpr*>(node); expr) {

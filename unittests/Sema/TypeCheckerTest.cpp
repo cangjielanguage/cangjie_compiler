@@ -1257,3 +1257,34 @@ TEST_F(TypeCheckerTest, CjmpMarksImportedDeclsUsed)
     EXPECT_TRUE(readln->TestAttr(Attribute::IMPORTED));
     EXPECT_TRUE(readln->isUsedImports);
 }
+
+TEST_F(TypeCheckerTest, ConstructorCannotCaptureGenericBaseFieldOrInterfaceMethod)
+{
+    instance->code = R"(
+open class Base<T> {
+    var bx: Int64 = 1
+}
+open class Child <: Base<Int64> {
+    public init() {
+        let read = { => bx }
+        println(read())
+    }
+}
+interface CaptureDefault<T> {
+    func foo(): Unit {}
+}
+struct CaptureImpl <: CaptureDefault<Int64> {
+    public init() {
+        let call = { => foo() }
+        call()
+    }
+}
+main() {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 2U);
+    for (const auto& diagnostic : diagnostics) {
+        EXPECT_EQ(diagnostic.kind, DiagKind::sema_illegal_capture_this);
+    }
+}

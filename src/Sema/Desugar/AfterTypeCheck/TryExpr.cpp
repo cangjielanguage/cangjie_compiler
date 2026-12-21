@@ -97,6 +97,43 @@ OwnedPtr<CallExpr> CreateCallExpr(VarDecl& vd, Decl& func)
 
 } // namespace
 
+std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::FindResourceMemberFuncs(
+    ASTContext& ctx, VarDecl& x, const std::string& fieldName)
+{
+    // Members of a generic type parameter are inherited from its upper bounds, so it has no decl to
+    // look up the members from. Search the field in each upper bound instead, which is what member
+    // access resolution does for such a type.
+    LookupInfo info{x.GetTy(), x.curFile, true, true, false};
+    std::vector<Ptr<Decl>> decls;
+    if (auto genericTy = DynamicCast<GenericsTy*>(x.GetTy().get()); genericTy) {
+        for (auto& upperBound : genericTy->upperBounds) {
+            if (!Ty::IsTyCorrect(upperBound)) {
+                continue;
+            }
+            info.baseTy = upperBound;
+            auto upperBoundDecls = FieldLookup(ctx, Ty::GetDeclPtrOfTy(upperBound), fieldName, info);
+            decls.insert(decls.end(), upperBoundDecls.begin(), upperBoundDecls.end());
+        }
+    } else if (x.GetTy().IsCorrect()) {
+        decls = FieldLookup(ctx, Ty::GetDeclPtrOfTy(x.GetTy()), fieldName, info);
+    }
+    std::vector<Ptr<FuncDecl>> funcs;
+    for (auto& decl : decls) {
+        if (auto funcDecl = DynamicCast<FuncDecl*>(decl); funcDecl && funcDecl->funcBody &&
+            !funcDecl->funcBody->paramLists.empty() && funcDecl->funcBody->paramLists.front()->params.size() == 0) {
+            funcs.push_back(funcDecl);
+        }
+    }
+    return funcs;
+}
+
+Ptr<FuncDecl> TypeChecker::TypeCheckerImpl::FindResourceMemberFunc(
+    ASTContext& ctx, VarDecl& x, const std::string& fieldName)
+{
+    auto funcs = FindResourceMemberFuncs(ctx, x, fieldName);
+    return funcs.empty() ? nullptr : funcs.front();
+}
+
 /** Create the following try-catch expression.
  *      try {
  *          if (!x.isClosed()) {
@@ -117,36 +154,8 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryInFinally(
     // `if`
     std::vector<OwnedPtr<Node>> thenBlockNodes;
 
-    // Members of a generic type parameter are inherited from its upper bounds, so it has no decl to
-    // look up the members from. Search the field in each upper bound instead, which is what member
-    // access resolution does for such a type.
-    auto getFieldDecls = [this, &ctx, &x](const std::string& fieldName) -> std::vector<Ptr<Decl>> {
-        LookupInfo info{x.GetTy(), x.curFile, true, true, false};
-        auto genericTy = DynamicCast<GenericsTy*>(x.GetTy().get());
-        if (genericTy == nullptr) {
-            return FieldLookup(ctx, Ty::GetDeclPtrOfTy(x.GetTy()), fieldName, info);
-        }
-        std::vector<Ptr<Decl>> decls;
-        for (auto& upperBound : genericTy->upperBounds) {
-            if (!Ty::IsTyCorrect(upperBound)) {
-                continue;
-            }
-            info.baseTy = upperBound;
-            auto upperBoundDecls = FieldLookup(ctx, Ty::GetDeclPtrOfTy(upperBound), fieldName, info);
-            decls.insert(decls.end(), upperBoundDecls.begin(), upperBoundDecls.end());
-        }
-        return decls;
-    };
-
-    auto findFunc = [&getFieldDecls](const std::string& fieldName) -> Ptr<Decl> {
-        Ptr<Decl> func = nullptr;
-        for (auto& decl : getFieldDecls(fieldName)) {
-            if (auto funcDecl = DynamicCast<FuncDecl*>(decl); funcDecl && funcDecl->funcBody &&
-                !funcDecl->funcBody->paramLists.empty() && funcDecl->funcBody->paramLists.front()->params.size() == 0) {
-                func = decl;
-                break;
-            }
-        }
+    auto findFunc = [this, &ctx, &x](const std::string& fieldName) -> Ptr<FuncDecl> {
+        auto func = FindResourceMemberFunc(ctx, x, fieldName);
         // The type of `x` is a subtype of 'Resource' which is guaranteed before desugaring,
         // so `close` and `isClosed` must be found.
         CJC_NULLPTR_CHECK(func);

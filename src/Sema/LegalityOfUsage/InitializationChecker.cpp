@@ -1559,6 +1559,13 @@ bool InitializationChecker::CheckIllegalRefExprAccess(
             diag.Diagnose(re, DiagKind::sema_illegal_usage_of_super_member, re.ref.identifier.Val());
             return false;
         }
+        // For a non-inheritable class constructor, inherited fields captured by a nested function or
+        // lambda must follow the same pre-initialization restriction as fields declared in the class.
+        auto derived = DynamicCast<InheritableDecl*>(toplevelSymOfRe.node);
+        if (derived && derived->astKind == ASTKind::CLASS_DECL && !IsInheritableClass(*derived) &&
+            !CheckIllegalMemberAccess(re, *re.ref.target, *toplevelSymOfRe.node)) {
+            return false;
+        }
     } else if (re.ref.target && IsFuncOrProp(*re.ref.target) &&
         !CheckIllegalMemberAccess(re, *re.ref.target, *toplevelSymOfRe.node)) {
         return false;

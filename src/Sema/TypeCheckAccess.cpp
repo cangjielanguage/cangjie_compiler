@@ -51,6 +51,12 @@ bool MaybeStruct(const Ty& ty)
     });
 };
 
+// An interface bound alone does not rule out a struct receiver.
+bool IsReferenceReceiver(const Ty& ty)
+{
+    return ty.IsClassLike() || (ty.IsGeneric() && TypeCheckUtil::MaybeClassLike(ty) && !MaybeStruct(ty));
+}
+
 void CheckMutationInStructNonMut(DiagnosticEngine& diag, const StructDecl& sd, const Expr& expr)
 {
     CJC_NULLPTR_CHECK(sd.body);
@@ -74,7 +80,7 @@ void CheckMutationInStructNonMut(DiagnosticEngine& diag, const StructDecl& sd, c
             }
             break;
         } else if (auto ma = DynamicCast<const MemberAccess*>(baseExpr); ma) {
-            if (ma->baseExpr->GetTy()->IsClassLike()) {
+            if (IsReferenceReceiver(*ma->baseExpr->GetTy())) {
                 // don't check member access of field of class like type, unless it is a member access of this
                 // e.g. let T be a class type with field v
                 // this.a = T() // this is a mutation to this
@@ -315,7 +321,7 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
         while (baseExpr != nullptr && baseExpr->astKind == ASTKind::PAREN_EXPR) {
             baseExpr = StaticAs<ASTKind::PAREN_EXPR>(baseExpr)->expr.get();
         }
-        bool inoutHeapAddr = useInout && baseExpr->GetTy()->IsClassLike();
+        bool inoutHeapAddr = useInout && baseExpr->GetTy() && TypeCheckUtil::MaybeClassLike(*baseExpr->GetTy());
         if (inoutHeapAddr) {
             diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *baseExpr);
         }
@@ -331,12 +337,13 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
         if (baseExpr->astKind == ASTKind::MEMBER_ACCESS) {
             tempMa = StaticAs<ASTKind::MEMBER_ACCESS>(baseExpr);
         } else if (baseExpr->astKind == ASTKind::REF_EXPR) {
-            inoutHeapAddr = useInout && vd && vd->outerDecl && vd->outerDecl->GetTy()->IsClassLike();
+            inoutHeapAddr = useInout && vd && vd->outerDecl && vd->outerDecl->GetTy() &&
+                TypeCheckUtil::MaybeClassLike(*vd->outerDecl->GetTy());
             if (inoutHeapAddr) {
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *baseExpr);
             }
             break;
-        } else if (baseExpr->GetTy().IsCorrect() && !baseExpr->GetTy()->IsClassLike()) {
+        } else if (baseExpr->GetTy().IsCorrect() && !IsReferenceReceiver(*baseExpr->GetTy())) {
             DiagImmutableAccessMutableFunc(diag, ma, *tempMa);
             return;
         } else {
@@ -351,4 +358,44 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
     } else {
         CheckMutationInStruct(ctx, *ma.baseExpr);
     }
+}
+
+// An implicit member reference `a` inside a member function uses the current instance as receiver.
+// Like explicit `this.a`, a struct's mut function cannot be used as a function value (only called).
+void TypeChecker::TypeCheckerImpl::CheckImplicitRefAccessMutableFunc(
+    const ASTContext& ctx, const RefExpr& re, const Decl& target)
+{
+    if (target.astKind != ASTKind::FUNC_DECL || !target.TestAttr(Attribute::MUT) || re.callOrPattern ||
+        target.TestAnyAttr(Attribute::STATIC, Attribute::GLOBAL) || !target.IsMemberDecl()) {
+        return;
+    }
+    auto outerDecl = TypeCheckUtil::GetCurInheritableDecl(ctx, re.scopeName);
+    if (!outerDecl) {
+        return;
+    }
+    // In a static context, the non-static member access diagnostic takes precedence over the mut
+    // method reference check.
+    auto curFuncBody = TypeCheckUtil::GetCurFuncBody(ctx, re.scopeName);
+    if (curFuncBody && curFuncBody->TestAttr(Attribute::STATIC)) {
+        return;
+    }
+    // A non-mut instance function already reports that it cannot access a mut function; do not emit
+    // a second diagnostic for the same implicit reference there.
+    auto funcSrc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC, re.scopeName);
+    if (funcSrc && Is<FuncDecl>(funcSrc->node)) {
+        auto outerFd = RawStaticCast<FuncDecl*>(funcSrc->node);
+        if (!outerFd->TestAttr(Attribute::MUT) && !outerFd->TestAttr(Attribute::CONSTRUCTOR) &&
+            !outerFd->TestAttr(Attribute::PRIMARY_CONSTRUCTOR) && outerFd->outerDecl &&
+            !outerFd->TestAttr(Attribute::STATIC)) {
+            return;
+        }
+    }
+    auto receiverTy = GetReceiverTy(ctx, re);
+    if (!receiverTy.IsCorrect() || !MaybeStruct(*receiverTy)) {
+        return;
+    }
+    auto range = MakeRange(re.ref.identifier);
+    auto builder =
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_use_mutable_func_alone, re, range, re.ref.identifier.Val());
+    builder.AddNote(target, MakeRangeForDeclIdentifier(target), "'" + target.identifier + "' is a mutable funciton");
 }

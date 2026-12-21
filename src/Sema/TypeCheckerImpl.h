@@ -660,6 +660,10 @@ private:
     void ReArrangeForInStringExpr(ASTContext& ctx, AST::ForInExpr& forInExpr);
     OwnedPtr<AST::TryExpr> CreateTryInFinally(
         ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy, AST::VarDecl& x, AST::VarDecl& freshExc);
+    std::vector<Ptr<AST::FuncDecl>> FindResourceMemberFuncs(
+        ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
+    Ptr<AST::FuncDecl> FindResourceMemberFunc(
+        ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
     OwnedPtr<AST::TryExpr> CreateTryCatchFinally(ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy,
         AST::VarDecl& x, AST::VarDecl& freshExc, OwnedPtr<AST::Block> tryBlock);
     OwnedPtr<AST::Block> CreateOuterTryBlock(ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy,
@@ -1856,7 +1860,8 @@ private:
     AST::VisitAction CheckLegalityOfReferenceForExpr(unsigned id, ASTContext& ctx, Ptr<AST::Expr> node);
     void CheckLegalityOfReference(unsigned id, ASTContext& ctx, AST::Node& node);
     void CheckLegalityOfReference(ASTContext& ctx, AST::Node& node);
-    void CheckLegalityOfUnsafeAndInout(AST::Node& root);
+    void CheckLegalityOfUnsafeAndInout(ASTContext& ctx, AST::Node& root);
+    void CheckTryWithResourcesUnsafeInvoke(ASTContext& ctx, const AST::TryExpr& te);
 
     bool ShouldSkipDeprecationDiagnostic(const Ptr<AST::Decl> target, bool strict);
     void CheckUsageOfDeprecatedWithTarget(
@@ -1916,6 +1921,7 @@ private:
     void CheckForbiddenMemberAccess(const ASTContext& ctx, const AST::MemberAccess& ma, const AST::Decl& target) const;
     void CheckMutationInStruct(const ASTContext& ctx, const AST::Expr& expr) const;
     void CheckLetInstanceAccessMutableFunc(const ASTContext& ctx, const AST::MemberAccess& ma, const AST::Decl& target);
+    void CheckImplicitRefAccessMutableFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& target);
     bool CheckIfUseInout(const AST::FuncDecl& decl);
     void CheckConstEvaluation(AST::Package& pkg);
 

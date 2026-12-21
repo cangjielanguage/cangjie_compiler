@@ -648,7 +648,7 @@ bool TypeChecker::TypeCheckerImpl::ChkInoutMemberAccess(const MemberAccess& ma)
         meetContraints = false;
     }
     auto& be = ma.baseExpr;
-    if (be->GetTy().IsCorrect() && be->GetTy()->IsClassLike()) {
+    if (be->GetTy().IsCorrect() && MaybeClassLike(*be->GetTy())) {
         diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *be);
         return false;
     }
