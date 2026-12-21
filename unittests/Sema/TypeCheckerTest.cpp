@@ -1384,3 +1384,29 @@ main() {}
         EXPECT_EQ(diagnostic.kind, DiagKind::sema_illegal_capture_this);
     }
 }
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, InheritedExtensionPropertyRequiresSatisfiedConstraints)
+{
+    instance->code = R"(
+interface Marker {}
+interface HasValue { prop value: Int64 }
+open class Base<T> {}
+extend<T> Base<T> where T <: Marker {
+    public prop value: Int64 { get() { 1 } }
+}
+class Valid<T> <: Base<T> & HasValue where T <: Marker {}
+class Invalid<T> <: Base<T> & HasValue {}
+main() {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 1U);
+    auto& error = diagnostics.front();
+    EXPECT_EQ(error.rKind, DiagKindRefactor::sema_class_need_abstract_modifier_or_func_need_impl);
+    ASSERT_FALSE(error.subDiags.empty());
+    auto prop = DynamicCast<const PropDecl*>(error.subDiags.front().GetNodeSubDiagAt());
+    ASSERT_NE(prop, nullptr);
+    EXPECT_EQ(prop->identifier.Val(), "value");
+}
+#endif
