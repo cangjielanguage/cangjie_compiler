@@ -53,8 +53,12 @@ void ConstPropagation::VisitFunc(const Function& func, bool isCJLint, Results<TC
 {
     std::vector<RewriteInfo> toBeRewrited;
     std::unordered_map<Expression*, std::pair<LiteralValue*, Block*>> targetSuccMap;
-    const auto actionBeforeVisitExpr = [](const TConstDomain&, Expression*, size_t) {};
-    const auto actionAfterVisitExpr = [this, &toBeRewrited, &func, isCJLint](
+    const auto actionBeforeVisitExpr = [this, &func](const TConstDomain&, Expression* expr, size_t) {
+        // Aggregate global values can reach a folded scalar through local aliases or
+        // another global's initializer. Keep the dependency before rewriting any uses.
+        RecordEffectMap(expr, &func);
+    };
+    const auto actionAfterVisitExpr = [this, &toBeRewrited, isCJLint](
                                           const TConstDomain& state, Expression* expr, size_t index) -> void {
         auto exprType = expr->GetResult()->GetType();
         if (auto binary = DynamicCast<BinaryExpression*>(expr)) {
@@ -81,7 +85,6 @@ void ConstPropagation::VisitFunc(const Function& func, bool isCJLint, Results<TC
             auto absVal = state.CheckAbstractValue(expr->GetResult());
             if (absVal) {
                 toBeRewrited.emplace_back(expr, index, GenerateConstExpr(exprType, absVal, isCJLint));
-                RecordEffectMap(expr, &func);
             }
         }
     };
@@ -316,44 +319,18 @@ void ConstPropagation::RecordEffectMap(const Expression* expr, const Function* f
         !opts.IsOptimizationExisted(GlobalOptions::OptimizationFlag::CONST_PROPAGATION)) {
         return;
     }
-    GlobalVar* gv = nullptr;
+    Value* source = nullptr;
     if (expr->GetExprKind() == ExprKind::LOAD) {
-        auto loc = StaticCast<Load*>(expr)->GetLocation();
-        if (loc->IsGlobalVarWithInitializer()) {
-            // let a = 3
-            // Load(gv_a)
-            gv = StaticCast<GlobalVar*>(loc);
-        } else if (loc->IsLocalVar()) {
-            // let sa = SA(); sa.x
-            // %0 = GetElementRef(gv_sa); %1 = Load(%0)
-            auto locExpr = StaticCast<LocalVar*>(loc)->GetExpr();
-            if (locExpr->GetExprKind() == ExprKind::GET_ELEMENT_REF) {
-                auto base = StaticCast<GetElementRef*>(locExpr)->GetBase();
-                if (base->IsGlobalVarWithInitializer()) {
-                    gv = StaticCast<GlobalVar*>(base);
-                }
-            }
-        }
-    } else if (expr->GetExprKind() == ExprKind::FIELD) {
-        auto base = StaticCast<Field*>(expr)->GetBase();
-        if (base->IsLocalVar()) {
-            auto baseExpr = StaticCast<LocalVar*>(base)->GetExpr();
-            if (baseExpr->GetExprKind() == ExprKind::LOAD) {
-                auto loc = StaticCast<Load*>(baseExpr)->GetLocation();
-                if (loc->IsGlobalVarWithInitializer()) {
-                    // let a = (1, 2); a[0]
-                    // %0 = Load(gv_a); %1 = Field(%0, 0)
-                    gv = StaticCast<GlobalVar*>(loc);
-                }
-            }
-        }
+        source = StaticCast<Load*>(expr)->GetLocation();
+    } else if (expr->GetExprKind() == ExprKind::GET_ELEMENT_REF) {
+        source = StaticCast<GetElementRef*>(expr)->GetBase();
     }
-    if (gv) {
+    if (source && source->IsGlobalVarWithInitializer() && source->TestAttr(Attribute::READONLY)) {
         if (opts.GetJobs() > 1) {
             std::lock_guard<std::mutex> guard(g_mtx);
-            effectMap[gv].emplace(const_cast<Function*>(func));
+            effectMap[source].emplace(const_cast<Function*>(func));
         } else {
-            effectMap[gv].emplace(const_cast<Function*>(func));
+            effectMap[source].emplace(const_cast<Function*>(func));
         }
     }
 }
