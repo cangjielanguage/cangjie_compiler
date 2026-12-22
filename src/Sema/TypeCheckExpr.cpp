@@ -211,9 +211,11 @@ void TypeChecker::TypeCheckerImpl::CanTargetOfRefBeCapturedCaseMutFunc(
     auto funcSrc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC, nre.scopeName);
     if (funcSrc && Is<FuncDecl>(funcSrc->node)) {
         auto fd = RawStaticCast<FuncDecl*>(funcSrc->node);
-        // the fields of the instance cannot be captured by lambda or internal function in a mut function.
-        if (fd->TestAttr(AST::Attribute::MUT) && curFuncBody.funcDecl != fd &&
-            decl.TestAttr(AST::Attribute::IN_STRUCT) && decl.astKind == ASTKind::VAR_DECL) {
+        // An unqualified instance member uses this even when its implementation comes from an interface.
+        bool implicitReceiver = nre.astKind == ASTKind::REF_EXPR && decl.IsFuncOrProp() &&
+            IsInstanceMember(decl) && !IsClassOrEnumConstructor(decl);
+        bool structField = decl.astKind == ASTKind::VAR_DECL && decl.TestAttr(Attribute::IN_STRUCT);
+        if (fd->TestAttr(Attribute::MUT) && curFuncBody.funcDecl != fd && (structField || implicitReceiver)) {
             diag.Diagnose(nre, DiagKind::sema_capture_this_or_instance_field_in_func, decl.identifier.Val(),
                 "mutable function '" + fd->identifier + "'");
         }
