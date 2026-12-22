@@ -1481,10 +1481,10 @@ void TypeChecker::TypeCheckerImpl::CheckInheritanceCycleWithExtend(
         for (auto& it : extend->inheritedTypes) {
             it->SetTy(GetTyFromASTType(ctx, it.get()));
             auto target = Ty::GetDeclPtrOfTy(it->GetTy());
-            if (auto id = DynamicCast<InterfaceDecl*>(target); id && id->checkFlag != InheritanceVisitStatus::VISITED) {
-                CheckInheritanceCycleDFS(ctx, *id, path, extend);
-            } else {
+            if (!Is<InterfaceDecl>(target)) {
                 CheckInheritanceCycleHelper<Ptr<InterfaceDecl>>(ctx, decl, *it, path, extend);
+            } else if (target->checkFlag != InheritanceVisitStatus::VISITED) {
+                CheckInheritanceCycleDFS(ctx, *target, path, extend);
             }
         }
     }
@@ -1504,10 +1504,10 @@ void TypeChecker::TypeCheckerImpl::CheckInheritanceCycleDFS(
     if (auto cld = DynamicCast<ClassLikeDecl*>(&decl); cld) {
         for (auto& it : cld->inheritedTypes) {
             auto target = Ty::GetDeclPtrOfTy(it->GetTy());
-            if (target && target->IsNominalDecl() && target->checkFlag != InheritanceVisitStatus::VISITED) {
-                CheckInheritanceCycleDFS(ctx, *target, path, extendDecl);
-            } else {
+            if (!target || !target->IsNominalDecl()) {
                 CheckInheritanceCycleHelper<Ptr<ClassLikeDecl>>(ctx, decl, *it, path, extendDecl);
+            } else if (target->checkFlag != InheritanceVisitStatus::VISITED) {
+                CheckInheritanceCycleDFS(ctx, *target, path, extendDecl);
             }
         }
         CheckInheritanceCycleWithExtend(ctx, *cld, path);

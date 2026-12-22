@@ -532,8 +532,7 @@ void TypeChecker::TypeCheckerImpl::CheckExtendDecl(ASTContext& ctx, ExtendDecl& 
             it = ed.inheritedTypes.erase(it);
         } else {
             if (extendedDecl) {
-                CheckSealedInheritance(*extendedDecl, **it);
-                CheckThreadContextInheritance(*extendedDecl, **it);
+                CheckInheritanceRestrictions(*extendedDecl, **it);
             }
             CheckImmutableInheritance(**it, ed);
             ++it;

@@ -732,8 +732,10 @@ private:
      */
     void AnalyzeFunctionLinkage(AST::Package& pkg) const;
 
-    void CheckSealedInheritance(const AST::Decl& child, const AST::Type& parent);
-    void CheckThreadContextInheritance(const AST::Decl& decl, const AST::Type& parent);
+    void CheckInheritanceRestrictions(
+        const AST::Decl& child, const AST::Type& parent, Ptr<const AST::Decl> target = nullptr);
+    void CheckSealedInheritance(const AST::Decl& child, const AST::Type& parent, const AST::Decl& target);
+    void CheckThreadContextInheritance(const AST::Decl& decl, const AST::Decl& target);
     void CheckJavaInteropLibImport(AST::Decl& decl);
     void CheckObjCInteropLibImport(AST::Decl& decl);
     void CheckClassDecl(ASTContext& ctx, AST::ClassDecl& cd);
