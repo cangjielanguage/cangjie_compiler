@@ -38,7 +38,8 @@ ModalTy TypeChecker::TypeCheckerImpl::SynResumeExpr(ASTContext& ctx, ResumeExpr&
         }
     } else {
         ModalTy unitTy{typeManager.GetPrimitiveTy(TypeKind::TYPE_UNIT)};
-        if (!typeManager.IsSubtype(resumptionParamTy, unitTy)) {
+        // A bare resume supplies (). Nothing is a subtype of Unit but cannot accept that value.
+        if (!typeManager.IsSubtype(resumptionParamTy, unitTy) || resumptionParamTy->IsNothing()) {
             diag.DiagnoseRefactor(DiagKindRefactor::sema_resume_no_with, re, resumptionParamTy.String());
             re.SetTy({TypeManager::GetInvalidTy()});
         }
