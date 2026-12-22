@@ -591,13 +591,15 @@ void EnumMetadataInfo::GenerateEnumMetadata(const CHIR::EnumDef& ed)
     if (!reflectTIOrTT) {
         return;
     }
+    auto cgType = CGType::GetOrCreate(module, ed.GetType());
+    bool isUnknownSize = !cgType->GetSize().has_value();
 
     if (reflectionMode != GenReflectMode::FULL_REFLECT) {
         auto mdTuple = MetadataVector(llvmCtx)
                            .Concat(tiOrTTName)
                            .Concat(GenerateEnumConstructorMetadata(ed))
                            .Concat(GenerateAttrsMetadata(ed.GetAttributeInfo(), ExtraAttribute::ENUM,
-                               ed.GetAnnoInfo(), SRetMode::NO_SRET, GetEnumKindName(module, ed)))
+                               ed.GetAnnoInfo(), SRetMode::NO_SRET, GetEnumKindName(module, ed), isUnknownSize))
                            .CreateMDTuple();
         typesMD->addOperand(mdTuple);
         reflectTIOrTT->addMetadata("Reflection", *mdTuple);
@@ -613,7 +615,7 @@ void EnumMetadataInfo::GenerateEnumMetadata(const CHIR::EnumDef& ed)
         GenerateEnumConstructorMetadata(ed), llvm::MDTuple::get(llvmCtx, {}), llvm::MDTuple::get(llvmCtx, methodsVec),
         llvm::MDTuple::get(llvmCtx, staticMethodsVec),
         GenerateAttrsMetadata(ed.GetAttributeInfo(), ExtraAttribute::ENUM, ed.GetAnnoInfo(),
-            SRetMode::NO_SRET, GetEnumKindName(module, ed)),
+            SRetMode::NO_SRET, GetEnumKindName(module, ed), isUnknownSize),
         GenerateEnumCtorAnnoMetadata(ed));
     auto mdTuple = item.CreateMDTuple(llvmCtx, true);
     typesMD->addOperand(mdTuple);
