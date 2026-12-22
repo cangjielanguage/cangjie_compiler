@@ -287,12 +287,14 @@ void TypeChecker::TypeCheckerImpl::CheckResourceCleanupCalls(ASTContext& ctx, co
         }
         for (const auto& name : {"close", "isClosed"}) {
             auto funcs = FindResourceMemberFuncs(ctx, *resource, name);
-            if (funcs.empty() || Utils::In(funcs, [](auto func) { return !func || !func->GetTy().IsCorrect(); })) {
+            if (funcs.empty()) {
                 DiagnoseInaccessibleResourceMember(*resource, name);
                 break;
             }
             // Different upper bounds may provide same-name members with different safety.
-            if (checkSafety && Utils::In(funcs, [](auto func) { return NeedsUnsafeContext(*func); })) {
+            if (checkSafety && Utils::In(funcs, [](auto func) {
+                return func->GetTy().IsCorrect() && NeedsUnsafeContext(*func);
+            })) {
                 diag.Diagnose(te, DiagKind::sema_unsafe_function_invoke_failed);
                 return;
             }

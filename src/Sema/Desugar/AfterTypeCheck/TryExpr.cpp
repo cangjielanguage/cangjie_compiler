@@ -118,7 +118,10 @@ std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::FindResourceMemberFuncs
         decls = FieldLookup(ctx, Ty::GetDeclPtrOfTy(x.GetTy()), fieldName, info);
     }
     std::vector<Ptr<FuncDecl>> funcs;
-    for (auto& decl : decls) {
+    auto access = CreateMemberAccess(CreateRefExpr(x), fieldName);
+    access->curFile = x.curFile;
+    access->scopeName = x.scopeName;
+    for (auto& decl : GetAccessibleDecls(ctx, *access, decls)) {
         if (auto funcDecl = DynamicCast<FuncDecl*>(decl); funcDecl && funcDecl->funcBody &&
             !funcDecl->funcBody->paramLists.empty() && funcDecl->funcBody->paramLists.front()->params.size() == 0) {
             funcs.push_back(funcDecl);
