@@ -672,10 +672,14 @@ static OwnedPtr<TryExpr> WrapResourceTryInHandler(OwnedPtr<TryExpr> inner)
     outer->finallyPos = inner->finallyPos;
     outer->finallyBlock = std::move(inner->finallyBlock);
     inner->finallyPos = {};
-    inner->end = inner->catchBlocks.empty() ? inner->tryBlock->end : inner->catchBlocks.back()->end;
+    const auto& lastBlock = inner->catchBlocks.empty() ? inner->tryBlock : inner->catchBlocks.back();
+    inner->end = lastBlock->end;
 
     outer->tryBlock = CreateBlock({});
     CopyBasicInfo(inner, outer->tryBlock);
+    // Anchor the synthetic braces for std.ast token generation and diagnostics.
+    outer->tryBlock->leftCurlPos = inner->begin;
+    outer->tryBlock->rightCurlPos = lastBlock->rightCurlPos;
     outer->tryBlock->body.emplace_back(std::move(inner));
     return outer;
 }

@@ -733,7 +733,12 @@ void UnitifyBlock(Block& b)
 {
     if (b.body.empty() ||
         (b.body.back() && (!IsUnitExpr(*b.body.back())) && (!IsNothingExpr(*b.body.back())))) {
-        b.body.push_back(CreateUnitExpr());
+        auto unit = CreateUnitExpr();
+        if (!b.rightCurlPos.IsZero()) {
+            unit->begin = b.rightCurlPos;
+            unit->end = b.end;
+        }
+        b.body.push_back(std::move(unit));
     }
 }
 
