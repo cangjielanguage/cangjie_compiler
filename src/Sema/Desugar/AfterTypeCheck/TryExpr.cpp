@@ -134,6 +134,14 @@ Ptr<FuncDecl> TypeChecker::TypeCheckerImpl::FindResourceMemberFunc(
     return funcs.empty() ? nullptr : funcs.front();
 }
 
+void TypeChecker::TypeCheckerImpl::DiagnoseInaccessibleResourceMember(
+    const VarDecl& resource, const std::string& name)
+{
+    const auto signature = name == "close" ? "func close(): Unit" : "func isClosed(): Bool";
+    diag.DiagnoseRefactor(
+        DiagKindRefactor::sema_inaccessible_resource_member, resource, signature, resource.identifier.Val());
+}
+
 /** Create the following try-catch expression.
  *      try {
  *          if (!x.isClosed()) {
@@ -153,14 +161,13 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryInFinally(
     auto close = FindResourceMemberFunc(ctx, x, "close");
     auto isClosed = FindResourceMemberFunc(ctx, x, "isClosed");
     if (!close || !isClosed) {
-        diag.DiagnoseRefactor(DiagKindRefactor::sema_inaccessible_resource_member, x, x.identifier.Val(),
-            close ? "isClosed" : "close");
+        DiagnoseInaccessibleResourceMember(x, close ? "isClosed" : "close");
         return nullptr;
     }
     auto vp = CreateVarPattern(V_COMPILER, freshExc.GetTy()->typeArgs.front());
     // `if`
     std::vector<OwnedPtr<Node>> thenBlockNodes;
-    (void)thenBlockNodes.emplace_back(CreateCallExpr(x, *close));
+    thenBlockNodes.emplace_back(CreateCallExpr(x, *close));
     auto ifExpr = CreateIfExpr(CreateUnaryExpr(CreateCallExpr(x, *isClosed), TokenKind::NOT),
         CreateBlock(std::move(thenBlockNodes)));
     // `match`
@@ -222,8 +229,8 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryCatchFinally(
     std::vector<OwnedPtr<Node>> catchBlockNodes;
     (void)catchBlockNodes.emplace_back(std::move(assignExpr));
     std::vector<OwnedPtr<Node>> finallyBlockNodes;
-    (void)finallyBlockNodes.emplace_back(std::move(cleanup));
-    (void)finallyBlockNodes.emplace_back(CreateMatchExpr(someTy, freshExc, CreateUnitExpr()));
+    finallyBlockNodes.emplace_back(std::move(cleanup));
+    finallyBlockNodes.emplace_back(CreateMatchExpr(someTy, freshExc, CreateUnitExpr()));
     auto tryExpr = MakeOwnedNode<TryExpr>();
     (void)tryExpr->catchPatterns.emplace_back(std::move(exceptTypePattern));
     (void)tryExpr->catchBlocks.emplace_back(CreateBlock(std::move(catchBlockNodes)));
@@ -257,9 +264,9 @@ OwnedPtr<Block> TypeChecker::TypeCheckerImpl::CreateOuterTryBlock(ASTContext& ct
         CopyBasicInfo(tryBlock.get(), handler.tryExpr.get());
         handler.tryExpr->tryBlock = std::move(tryBlock);
         std::vector<OwnedPtr<Node>> tryBlockNodes;
-        (void)tryBlockNodes.emplace_back(std::move(handler.freshExc));
-        (void)tryBlockNodes.emplace_back(std::move(te.resourceSpec[i - 1]));
-        (void)tryBlockNodes.emplace_back(std::move(handler.tryExpr));
+        tryBlockNodes.emplace_back(std::move(handler.freshExc));
+        tryBlockNodes.emplace_back(std::move(te.resourceSpec[i - 1]));
+        tryBlockNodes.emplace_back(std::move(handler.tryExpr));
         tryBlock = CreateBlock(std::move(tryBlockNodes));
     }
     te.resourceSpec.clear();

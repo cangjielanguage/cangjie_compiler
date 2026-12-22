@@ -288,8 +288,7 @@ void TypeChecker::TypeCheckerImpl::CheckResourceCleanupCalls(ASTContext& ctx, co
         for (const auto& name : {"close", "isClosed"}) {
             auto funcs = FindResourceMemberFuncs(ctx, *resource, name);
             if (funcs.empty() || Utils::In(funcs, [](auto func) { return !func || !func->GetTy().IsCorrect(); })) {
-                diag.DiagnoseRefactor(DiagKindRefactor::sema_inaccessible_resource_member, *resource,
-                    resource->identifier.Val(), name);
+                DiagnoseInaccessibleResourceMember(*resource, name);
                 break;
             }
             // Different upper bounds may provide same-name members with different safety.
