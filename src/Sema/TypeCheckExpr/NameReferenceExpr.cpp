@@ -1435,6 +1435,10 @@ Ptr<FuncDecl> TypeChecker::TypeCheckerImpl::ResolveResourceMemberForUsage(
         }
     }
     auto targets = MergeFuncTargetsInUpperBounds(typeManager, *access);
+    if (targets.size() > 1) {
+        // Zero-argument overloads can still differ in their receiver mode.
+        FilterFuncRefByThisMode(ctx, *access, targets);
+    }
     return targets.size() == 1 ? StaticCast<FuncDecl>(targets.front()) : nullptr;
 }
 
