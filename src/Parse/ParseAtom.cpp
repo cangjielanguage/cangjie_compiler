@@ -661,6 +661,25 @@ void ParserImpl::ParseCatchBlock(TryExpr& tryExpr)
     tryExpr.catchBlocks.emplace_back(ParseBlock(ScopeKind::FUNC_BODY));
 }
 
+// Keep resource acquisition, the body and catches together inside the handler's try lambda.
+// The outer try owns the handlers and runs the user-provided finally block once.
+static OwnedPtr<TryExpr> WrapResourceTryInHandler(OwnedPtr<TryExpr> inner)
+{
+    auto outer = MakeOwned<TryExpr>();
+    CopyBasicInfo(inner, outer);
+    outer->tryPos = inner->tryPos;
+    outer->handlers.swap(inner->handlers);
+    outer->finallyPos = inner->finallyPos;
+    outer->finallyBlock = std::move(inner->finallyBlock);
+    inner->finallyPos = {};
+    inner->end = inner->catchBlocks.empty() ? inner->tryBlock->end : inner->catchBlocks.back()->end;
+
+    outer->tryBlock = CreateBlock({});
+    CopyBasicInfo(inner, outer->tryBlock);
+    outer->tryBlock->body.emplace_back(std::move(inner));
+    return outer;
+}
+
 OwnedPtr<TryExpr> ParserImpl::ParseTryExpr()
 {
     OwnedPtr<TryExpr> tryExpr = MakeOwned<TryExpr>();
@@ -694,6 +713,9 @@ OwnedPtr<TryExpr> ParserImpl::ParseTryExpr()
     }
     tryExpr->end = lastToken.End();
     if (!tryExpr->TestAttr(Attribute::HAS_BROKEN)) {
+        if (!tryExpr->resourceSpec.empty() && !tryExpr->handlers.empty()) {
+            tryExpr = WrapResourceTryInHandler(std::move(tryExpr));
+        }
         DesugarTry(tryExpr);
     }
     return tryExpr;
