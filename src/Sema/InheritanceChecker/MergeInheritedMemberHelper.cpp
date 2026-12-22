@@ -192,7 +192,8 @@ bool StructInheritanceChecker::RequiresExplicitImplementation(
         !child.extendDecl) {
         return false;
     }
-    auto current = DynamicCast<ExtendDecl>(checkingDecls.front());
+    // A derived class can trigger this check recursively. Compare the extension being checked.
+    auto current = DynamicCast<ExtendDecl>(checkingDecls.back());
     return current && !typeManager.IsExtendInheritRelation(*current, *child.extendDecl).first;
 }
 
