@@ -922,35 +922,8 @@ bool BCHIRInterpreter::HandleException(IPointer value)
 
 void BCHIRInterpreter::ReportConstEvalException(Bchir::ByteCodeIndex opIdx, std::string exceptionName)
 {
-    auto kind = exceptionName.substr(0, exceptionName.find(':'));
-    auto mangledName = "_CNat" + std::to_string(kind.size()) + kind + "E";
-    ClassType* exceptionType = nullptr;
-    for (auto type : bchir.GetTypes()) {
-        auto classType = DynamicCast<ClassType*>(type->StripAllRefs());
-        if (classType && classType->GetClassDef()->GetIdentifierWithoutPrefix() == mangledName) {
-            exceptionType = classType;
-            break;
-        }
-    }
-    if (!exceptionType && typeBuilder) {
-        for (auto classDef : typeBuilder->GetCurPackage()->GetAllClassDef()) {
-            if (classDef->GetIdentifierWithoutPrefix() == mangledName) {
-                exceptionType = classDef->GetType();
-                break;
-            }
-        }
-    }
-    for (const auto& [id, info] : bchir.GetClassTable()) {
-        if (exceptionType && info.mangledName == mangledName) {
-            // Builtin exceptions are opaque, but still need a concrete type ID
-            // for catch matching and rethrow. Class IDs index a different table.
-            auto typeId = bchir.RegisterClassType(*exceptionType, id);
-            if (HandleException(ToArena(IObject{typeId, {}}))) {
-                return;
-            }
-            break;
-        }
-    }
+    // Interpreter-generated exceptions abort constant evaluation; source catch
+    // handlers only handle exceptions raised explicitly by the evaluated code.
     interpreterError = true;
     Cangjie::Position errorPosition = DEFAULT_POSITION;
     auto applyPosition = bchir.GetLinkedByteCode().GetCodePositionAnnotation(opIdx);
