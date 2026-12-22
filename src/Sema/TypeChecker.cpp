@@ -1692,12 +1692,13 @@ bool TypeChecker::TypeCheckerImpl::CheckAndCache(ASTContext& ctx, ModalTy target
 }
 
 namespace {
-/**  Check if a class has a non-parameter constructor. */
+// Return true if a non-private instance constructor matches the required receiver mode and
+// takes no arguments or has defaults for every parameter.
 bool HasNonParamCtorForClass(const ClassDecl& classDecl, ModalInfo requiredModal)
 {
     for (auto& decl : classDecl.body->decls) {
         auto fd = DynamicCast<FuncDecl*>(decl.get());
-        if (!fd || !IsInstanceConstructor(*fd)) {
+        if (!fd || !IsInstanceConstructor(*fd) || fd->TestAttr(Attribute::PRIVATE)) {
             continue;
         }
         if (fd->funcBody->paramLists.empty()) {
@@ -1708,24 +1709,7 @@ bool HasNonParamCtorForClass(const ClassDecl& classDecl, ModalInfo requiredModal
         if (thisParamTy.Mode() != requiredModal) {
             continue;
         }
-        if (params.empty()) {
-            if (fd->TestAttr(Attribute::PRIVATE)) {
-                return false;
-            }
-            return true;
-        }
-        bool allHasDefaultValue{true};
-        for (auto& param : params) {
-            if (!(param->assignment)) {
-                allHasDefaultValue = false;
-                break;
-            }
-        }
-        if (allHasDefaultValue) {
-            if (fd->TestAttr(Attribute::PRIVATE)) {
-                // There may exist another constructor with different number of parameters which all have default value.
-                continue;
-            }
+        if (std::all_of(params.begin(), params.end(), [](const auto& param) { return param->assignment != nullptr; })) {
             return true;
         }
     }
