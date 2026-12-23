@@ -12,6 +12,7 @@
 #ifndef CANGJIE_MACROCALL_H
 #define CANGJIE_MACROCALL_H
 
+#include <unordered_set>
 #include <vector>
 #include <variant>
 
@@ -250,6 +251,19 @@ private:
         MacroCall* macroNode, const std::string& childName, std::vector<std::vector<void*>>& macroInfos);
     bool TraverseParentMacroNode(MacroCall* mcNode, const std::string& parentName);
 };
+
+void CompleteLegacyMacroLibPath(MacroCall& call, const std::unordered_set<std::string>& preloadedLibs);
+
+/**
+ * Find the trusted macro library file owned by `fullPackageName` among
+ * `trustedFiles`. Only the declaring package's own file name is accepted; no
+ * fallback to arbitrary trusted libraries is performed. Duplicate entries for
+ * the same normalized path are treated as one; if multiple distinct paths
+ * match, the ambiguity is rejected by returning an empty string.
+ * Exposed for unit tests.
+ */
+std::string FindTrustedMacroLibFile(const std::string& fullPackageName,
+    const std::vector<std::string>& trustedFiles, const std::vector<std::string>& importedStdMacroPackages);
 
 }
 

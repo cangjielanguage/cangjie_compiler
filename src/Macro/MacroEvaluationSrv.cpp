@@ -25,6 +25,11 @@ using namespace Cangjie;
 using namespace AST;
 
 namespace {
+// Preloaded macro libraries in the macro srv process. Kept as file-level state
+// instead of a MacroEvaluation data member so the class layout and ABI stay
+// unchanged; only the srv process reads or writes it.
+std::unordered_set<std::string> g_preloadedLibs;
+
 enum class TaskType : unsigned int {
     FIND_MACRO_DEFLIB,
     EVAL_MACRO_CALL,
@@ -183,12 +188,12 @@ bool MacroEvaluation::FindDef(const std::vector<uint8_t>& msg) const
     MacroEvalMsgSerializer::DeSerializeDeflibMsg(macroLibs, msg);
     for (auto& obj : std::as_const(macroLibs)) {
         auto dyfile = FileUtil::NormalizePath(obj);
-        auto handle = InvokeRuntime::OpenSymbolTable(dyfile);
+        auto handle = InvokeRuntime::OpenMacroLibSymbolTable(dyfile);
         if (!handle) {
             resMsg += dyfile;
             break;
         }
-        InvokeRuntime::SetOpenedLibHandles(handle);
+        g_preloadedLibs.insert(dyfile);
     }
     std::vector<uint8_t> res(resMsg.begin(), resMsg.end());
     if (!MacroProcMsger::GetInstance().SendMsgToClient(res)) {
@@ -286,6 +291,16 @@ std::unique_ptr<MacroExpandDecl> MacroEvaluation::CreateMacroExpand(const MacroM
     return med;
 }
 
+void Cangjie::CompleteLegacyMacroLibPath(MacroCall& call, const std::unordered_set<std::string>& preloadedLibs)
+{
+    if (!call.libPath.empty() || call.packageName.empty()) {
+        return;
+    }
+    // The server lacks the client's import graph. Only known std macro packages use runtime names.
+    std::vector<std::string> files(preloadedLibs.begin(), preloadedLibs.end());
+    call.libPath = FindTrustedMacroLibFile(call.packageName, files, ImportManager::GetStdMacroPackages());
+}
+
 void MacroEvaluation::DeSerializeMacroCall(const MacroMsgFormat::MacroCall& callFmt)
 {
     macDecls.emplace_back(CreateMacroExpand(callFmt));
@@ -295,6 +310,7 @@ void MacroEvaluation::DeSerializeMacroCall(const MacroMsgFormat::MacroCall& call
     macCall->methodName = callFmt.methodName()->str();
     macCall->packageName = callFmt.packageName()->str();
     macCall->libPath = callFmt.libPath()->str();
+    CompleteLegacyMacroLibPath(*macCall, g_preloadedLibs);
     macCall->ci = ci;
     macCalls.emplace_back(std::move(macCall));
 }
@@ -327,6 +343,7 @@ bool MacroEvaluation::EvalMacroCall(std::vector<uint8_t>& msg)
         return false;
     }
     SaveUsedMacroPkgs(macCall->packageName);
+    SaveUsedMacroPkgLibPath(macCall->packageName, macCall->libPath);
     InitGlobalVariable();
     EvalOneMacroCall(*macCall);
     return SerializeAndNotifyResult(*macCall);
@@ -334,7 +351,9 @@ bool MacroEvaluation::EvalMacroCall(std::vector<uint8_t>& msg)
 
 void MacroEvaluation::ResetForNextEval()
 {
+    g_preloadedLibs.clear();
     usedMacroPkgs.clear(); // for global var
+    ClearUsedMacroPkgLibPaths();
     macDecls.clear();
     macCalls.clear();
     ci->diag.Reset();
@@ -342,6 +361,8 @@ void MacroEvaluation::ResetForNextEval()
 
 void MacroEvaluation::ExecuteEvalSrvTask()
 {
+    g_preloadedLibs.clear();
+    ClearUsedMacroPkgLibPaths();
     std::vector<uint8_t> msgInf;
     for (;;) {
         if (!MacroProcMsger::GetInstance().ReadMsgFromClient(msgInf)) {

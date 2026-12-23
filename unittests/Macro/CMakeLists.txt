@@ -12,6 +12,7 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     add_executable(MacroForOuterInterfaceTest MacroForOuterInterfaceTest.cpp)
     add_executable(LSPDeserGuardTest LSPDeserGuardTest.cpp)
     add_executable(MacroProcIpcTest MacroProcIpcTest.cpp)
+    add_executable(MacroEmptyLibPathTest MacroEmptyLibPathTest.cpp)
 
     target_link_libraries(
         TokenSerializationTest
@@ -59,6 +60,13 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
         boundscheck-static
         GTest::gtest
         GTest::gtest_main)
+    target_link_libraries(
+        MacroEmptyLibPathTest
+        cangjie-lsp
+        ${LINK_LIBS}
+        boundscheck-static
+        GTest::gtest
+        GTest::gtest_main)
 
     add_dependencies(NodeSerializationTest CangjieFlatbuffersHeaders)
     target_include_directories(NodeSerializationTest PRIVATE ${FLATBUFFERS_INCLUDE_DIR})
@@ -77,5 +85,6 @@ if(CANGJIE_CODEGEN_CJNATIVE_BACKEND)
     add_test(NAME MacroForOuterInterfaceTest COMMAND MacroForOuterInterfaceTest)
     add_test(NAME LSPDeserGuardTest COMMAND LSPDeserGuardTest)
     add_test(NAME MacroProcIpcTest COMMAND MacroProcIpcTest)
+    add_test(NAME MacroEmptyLibPathTest COMMAND MacroEmptyLibPathTest)
 
 endif()

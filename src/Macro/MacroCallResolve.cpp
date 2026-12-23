@@ -13,6 +13,7 @@
 #include "cangjie/Utils/ConstantsUtils.h"
 #include "cangjie/Macro/TokenSerialization.h"
 #include "cangjie/Basic/DiagnosticEmitter.h"
+#include <algorithm>
 
 namespace {
 using namespace Cangjie;
@@ -38,6 +39,43 @@ bool InvokeMethod(MacroCall& macCall, CompilerInstance* ci)
         CollectParentMacroName(macCall);
     }
     return macCall.FindMacroDefMethod(ci);
+}
+
+// Libraries that may define macros in the explicit globalOptions.macroLib mode: the
+// runtime libraries of imported std macro packages plus the files the user
+// explicitly trusted via globalOptions.macroLib.
+std::vector<std::string> CollectTrustedMacroLibFiles(CompilerInstance* ci)
+{
+    std::vector<std::string> files;
+    auto importedStd = ci->importManager->GetImportedStdMacroPackages();
+    if (!importedStd.empty()) {
+        auto basePath =
+            FileUtil::JoinPath(FileUtil::GetDirPath(ci->invocation.globalOptions.executablePath), "../runtime/lib");
+        for (const auto& packageName : importedStd) {
+            auto libName = "lib" + FileUtil::ConvertPackageNameToLibCangjieBaseFormat(packageName) + LIB_SUFFIX;
+            files.push_back(FileUtil::JoinPath(
+                FileUtil::JoinPath(basePath, ci->invocation.globalOptions.GetCangjieLibHostPathName()), libName));
+        }
+    }
+    for (const auto& lib : ci->invocation.globalOptions.macroLib) {
+        files.push_back(FileUtil::NormalizePath(lib));
+    }
+    return files;
+}
+
+// Pin the declaring package's own library into macCall.libPath so that both
+// the compiler and the LSP macro sub-process (which receives libPath via the
+// serialized MacroCall) open a deterministic file. Never fall back to another
+// trusted library that merely exports a colliding symbol name: GetMacroFuncName
+// is not injective, so that would allow a colliding library to hijack the call.
+void ResolveMacroLibPath(MacroCall& macCall, CompilerInstance* ci)
+{
+    if (!macCall.libPath.empty()) {
+        return;
+    }
+    auto files = CollectTrustedMacroLibFiles(ci);
+    auto importedStd = ci->importManager->GetImportedStdMacroPackages();
+    macCall.libPath = FindTrustedMacroLibFile(macCall.packageName, files, importedStd);
 }
 
 void FindMacroDefPkg(MacroCall& macCall, CompilerInstance* ci)
@@ -66,6 +104,35 @@ void FindMacroDefPkg(MacroCall& macCall, CompilerInstance* ci)
 } // namespace
 
 namespace Cangjie {
+std::string FindTrustedMacroLibFile(const std::string& fullPackageName,
+    const std::vector<std::string>& trustedFiles, const std::vector<std::string>& importedStdMacroPackages)
+{
+    auto expectedBase = Utils::In(fullPackageName, importedStdMacroPackages)
+        ? "lib" + FileUtil::ConvertPackageNameToLibCangjieBaseFormat(fullPackageName) + LIB_SUFFIX
+        : "lib-macro_" + FileUtil::ToCjoFileName(fullPackageName) + LIB_SUFFIX;
+    std::string match;
+    std::string normalizedMatch;
+    for (const auto& file : trustedFiles) {
+        auto baseName = file.substr(file.find_last_of("/\\") + 1);
+        if (baseName != expectedBase) {
+            continue;
+        }
+        // Resolve aliases of the same physical file (symlinks, "..", etc.) so they
+        // are not mistaken for distinct libraries and rejected as ambiguous.
+        auto absPath = FileUtil::GetAbsPath(file);
+        auto normalized = FileUtil::NormalizePath(absPath.has_value() ? absPath.value() : file);
+        if (match.empty()) {
+            match = file;
+            normalizedMatch = std::move(normalized);
+        } else if (normalized != normalizedMatch) {
+            // Multiple distinct trusted paths provide the same package's
+            // library; the ambiguity cannot be resolved safely.
+            return "";
+        }
+    }
+    return match;
+}
+
 bool MacroCall::GetAllDeclsForMacroName(const std::string& macroName, std::vector<Ptr<Decl>>& decls)
 {
     auto file = node->curFile;
@@ -187,25 +254,23 @@ bool MacroCall::BindDefinition(const std::string& macroName)
 bool MacroCall::FindMacroDefMethod(CompilerInstance* instance)
 {
     if (libPath.empty()) {
-        // The following code will be deleted.
-        for (auto& handle : InvokeRuntime::GetOpenedLibHandles()) {
-            // Check whether this dynamic lib contains macro definition or not.
-            invokeFunc = InvokeRuntime::GetMethod(handle, methodName.c_str());
-            if (invokeFunc) {
-                return true;
-            }
-        }
+        // Macro library resolution happens in BindInvokeFunc: FindMacroDefPkg
+        // (standard mode) or ResolveMacroLibPath (globalOptions.macroLib mode). An empty
+        // libPath here means resolution failed; never fall back to scanning
+        // every opened library handle by the bare method name, since that name
+        // is not package-qualified (GetMacroFuncName is not injective) and a
+        // colliding symbol in any other loaded macro library would be silently
+        // executed.
         return false;
     }
     // Without macrolib option.
-    auto handle = InvokeRuntime::OpenSymbolTable(libPath);
+    auto handle = InvokeRuntime::OpenMacroLibSymbolTable(libPath);
     if (handle == nullptr) {
         status = MacroEvalStatus::FAIL;
         (void)instance->diag.Diagnose(DiagKind::can_not_open_macro_library, libPath);
         return false;
     }
     invokeFunc = InvokeRuntime::GetMethod(handle, methodName.c_str());
-    InvokeRuntime::SetOpenedLibHandles(handle);
     return invokeFunc != nullptr;
 }
 #endif
@@ -222,6 +287,11 @@ bool MacroCall::BindInvokeFunc()
         return InvokeMethod(*this, ci);
     }
 
+    // Explicit globalOptions.macroLib mode: pin the exporting library into libPath so
+    // that both the compiler and the LSP macro sub-process (which receives
+    // libPath via the serialized MacroCall) open a deterministic file instead
+    // of relying on a bare-symbol handle scan.
+    ResolveMacroLibPath(*this, ci);
     return InvokeMethod(*this, ci);
 }
 

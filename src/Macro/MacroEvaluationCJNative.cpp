@@ -89,6 +89,35 @@ HANDLE InvokeMacro(HANDLE mi)
     mInvoke->cv.notify_one();
     return nullptr;
 }
+bool InitMacroPkgGlobalVariable(const std::string& mpkgname, const std::string& libPath,
+    InvokeNewTaskFromC invokeMethodFuncFromC, ReleaseHandleFromC invokeReleaseHandleFromC)
+{
+    // method: <PackageName>_global_init$_reset / <ModuleName>_<PackageName>_global_init$_reset
+    auto method = MANGLE_CANGJIE_PREFIX + MANGLE_GLOBAL_PACKAGE_INIT_PREFIX + MangleUtils::GetOptPkgName(mpkgname) +
+        SPECIAL_NAME_FOR_INIT_RESET_FUNCTION + MANGLE_FUNC_PARAM_TYPE_PREFIX + MANGLE_VOID_TY_SUFFIX;
+    HANDLE handle = nullptr;
+    if (!libPath.empty()) {
+        handle = InvokeRuntime::OpenMacroLibSymbolTable(libPath);
+    }
+    InitGlobalFuncPtr initGlobalFunc = nullptr;
+    if (handle != nullptr) {
+        initGlobalFunc = reinterpret_cast<InitGlobalFuncPtr>(GetMethod(handle, method.c_str()));
+    }
+    if (!initGlobalFunc) {
+        Warningln("could not find global reset method in macro dylib: ", method);
+        return false;
+    }
+    MacroInvoke mi(nullptr);
+    // Get the mutex before invoke thread.
+    std::unique_lock<std::mutex> lck(mi.mtx);
+    auto resetNotify = std::make_unique<ResetNotify>(reinterpret_cast<void*>(ResetVariableFinishNotify), &mi);
+    auto coroutineHandle = invokeMethodFuncFromC(initGlobalFunc, resetNotify.get());
+    CJC_NULLPTR_CHECK(coroutineHandle);
+    // Unlock the mutex after invoke thread notify.
+    mi.cv.wait(lck, [&mi] { return mi.isDataReady; });
+    invokeReleaseHandleFromC(coroutineHandle);
+    return true;
+}
 } // namespace
 
 void MacroEvaluation::CollectMacroLibs()
@@ -98,12 +127,11 @@ void MacroEvaluation::CollectMacroLibs()
         // The following code will be deleted.
         auto dynFiles = GetMacroDefDynamicFiles();
         for (auto& dyfile : dynFiles) {
-            auto handle = InvokeRuntime::OpenSymbolTable(dyfile);
+            auto handle = InvokeRuntime::OpenMacroLibSymbolTable(dyfile);
             if (handle == nullptr) {
                 (void)ci->diag.Diagnose(DiagKind::can_not_open_macro_library, dyfile);
                 return;
             }
-            InvokeRuntime::SetOpenedLibHandles(handle);
         }
     }
 }
@@ -142,37 +170,16 @@ void MacroEvaluation::InitGlobalVariable()
 {
     // Find RunCJTask and ReleaseHandle from runtime dylib.
     auto invokeMethodFuncFromC = reinterpret_cast<InvokeNewTaskFromC>(RuntimeInit::GetInstance().runtimeMethodFunc);
-    auto invokeReleaseHandleFromC = reinterpret_cast<ReleaseHandleFromC>(RuntimeInit::GetInstance().runtimeReleaseFunc);
+    auto invokeReleaseHandleFromC =
+        reinterpret_cast<ReleaseHandleFromC>(RuntimeInit::GetInstance().runtimeReleaseFunc);
     for (auto& [mpkgname, hasInit] : usedMacroPkgs) {
         if (hasInit) {
             continue;
         }
-        // method: <PackageName>_global_init$_reset / <ModuleName>_<PackageName>_global_init$_reset
-        auto macrodef = mpkgname;
-        auto method = MANGLE_CANGJIE_PREFIX + MANGLE_GLOBAL_PACKAGE_INIT_PREFIX + MangleUtils::GetOptPkgName(macrodef) +
-            SPECIAL_NAME_FOR_INIT_RESET_FUNCTION + MANGLE_FUNC_PARAM_TYPE_PREFIX + MANGLE_VOID_TY_SUFFIX;
-        bool findGlobalFunc = false;
-        for (auto& handle : InvokeRuntime::GetOpenedLibHandles()) {
-            auto initGlobalFunc = reinterpret_cast<InitGlobalFuncPtr>(GetMethod(handle, method.c_str()));
-            if (!initGlobalFunc) {
-                continue;
-            }
-            MacroInvoke mi(nullptr);
-            // Get the mutex before invoke thread.
-            std::unique_lock<std::mutex> lck(mi.mtx);
-            auto resetNotify = std::make_unique<ResetNotify>(reinterpret_cast<void*>(ResetVariableFinishNotify), &mi);
-            auto coroutineHandle = invokeMethodFuncFromC(initGlobalFunc, resetNotify.get());
-            CJC_NULLPTR_CHECK(coroutineHandle);
-            // Unlock the mutex after invoke thread notify.
-            mi.cv.wait(lck, [&mi] { return mi.isDataReady; });
-            invokeReleaseHandleFromC(coroutineHandle);
-            findGlobalFunc = true;
+        bool initialized = InitMacroPkgGlobalVariable(
+            mpkgname, GetUsedMacroPkgLibPath(mpkgname), invokeMethodFuncFromC, invokeReleaseHandleFromC);
+        if (initialized) {
             usedMacroPkgs.at(mpkgname) = true;
-            break;
-        }
-        // Can not find global reset func.
-        if (!findGlobalFunc) {
-            Warningln("could not find global reset method in macro dylib: ", method);
         }
     }
 }
