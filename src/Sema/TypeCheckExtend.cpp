@@ -501,6 +501,13 @@ void TypeChecker::TypeCheckerImpl::CheckImmutableInheritance(const Type& inherit
     }
     auto id = StaticCast<InterfaceDecl>(target);
     for (auto& member : id->GetMemberDecls()) {
+        if (auto fd = DynamicCast<FuncDecl>(member.get());
+            fd && !ed.GetTy()->IsEnum() && IsIndexAssignmentOperator(*fd)) {
+            auto builder =
+                diag.DiagnoseRefactor(DiagKindRefactor::sema_interface_is_not_extendable, ed, id->identifier);
+            builder.AddNote("interface '" + id->identifier + "' contains index assignment operator '[]'");
+            return;
+        }
         if (member->astKind == ASTKind::PROP_DECL && member->TestAttr(Attribute::MUT)) {
             auto builder =
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_interface_is_not_extendable, ed, id->identifier);
