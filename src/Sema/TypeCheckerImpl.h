@@ -1319,7 +1319,12 @@ private:
     /// Filter func ref by this mode.
     void FilterFuncRefByThisMode(
         const ASTContext& ctx, const AST::NameReferenceExpr& expr, std::vector<Ptr<AST::Decl>>& targets);
-    bool IsLegalAccessFromStaticFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& decl);
+    /**
+     * Check whether a static function or lambda can refer to @p decl without an explicit receiver.
+     * @return false if @p re implicitly accesses a non-static member of the enclosing type, true otherwise.
+     * On failure, emit a diagnostic at @p re and leave its resolved target and type unchanged.
+     */
+    bool CheckLegalAccessFromStaticFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& decl);
     /** Filter targets of reference @p re . */
     void FilterCandidatesForRef(const ASTContext& ctx, const AST::RefExpr& re, std::vector<Ptr<AST::Decl>>& targets);
     /** Filter valid function targets of reference @p re when @p candidates are all functions. */

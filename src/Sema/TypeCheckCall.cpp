@@ -3937,7 +3937,7 @@ bool TypeChecker::TypeCheckerImpl::CheckStaticCallNonStatic(
     }
 
     if (auto re = DynamicCast<RefExpr*>(ce.baseFunc.get()); re) {
-        return IsLegalAccessFromStaticFunc(ctx, *re, result);
+        return CheckLegalAccessFromStaticFunc(ctx, *re, result);
     }
     return true;
 }

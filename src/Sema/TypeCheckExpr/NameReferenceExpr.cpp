@@ -542,6 +542,9 @@ bool TypeChecker::TypeCheckerImpl::ChkRefExpr(ASTContext& ctx, ModalTy target, N
             ReplaceTarget(&refNode, nullptr);
         }
     } else {
+        if (auto re = DynamicCast<RefExpr>(&refNode); re && re->ref.targets.size() > 1) {
+            CheckLegalAccessFromStaticFunc(ctx, *re, *matchedFd);
+        }
         if (auto ma = DynamicCast<MemberAccess>(&refNode); ma && TypeManager::HasThisParam(*matchedFd) &&
             typeManager.IsCopyType(ma->baseExpr->DataTy())) {
             ma->baseExpr->SetTy(ma->baseExpr->GetTy().With({}));

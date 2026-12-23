@@ -83,7 +83,7 @@ void TypeChecker::TypeCheckerImpl::UpdateCTypeTy()
     }
 }
 
-bool TypeChecker::TypeCheckerImpl::IsLegalAccessFromStaticFunc(
+bool TypeChecker::TypeCheckerImpl::CheckLegalAccessFromStaticFunc(
     const ASTContext& ctx, const RefExpr& re, const Decl& decl)
 {
     auto curFuncBody = GetCurFuncBody(ctx, re.scopeName);
