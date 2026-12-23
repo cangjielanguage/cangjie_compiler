@@ -1573,7 +1573,13 @@ private:
     bool HasIncompleteStaticFuncOrProp(
         const ASTContext& ctx, AST::InheritableDecl& cd, std::vector<Ptr<AST::Decl>>& staticMemberFuncsOrProps);
     bool CheckInstTypeCompleteness(const ASTContext& ctx, const AST::NameReferenceExpr& expr);
-    bool CheckInstTyWithUpperbound(const ASTContext& ctx, TypeSubst& typeMapping, const AST::NameReferenceExpr& expr);
+    bool CheckInstTypeCompleteness(const ASTContext& ctx, const AST::Decl& decl,
+        const std::vector<AST::DataTy>& instTys, const std::vector<Ptr<AST::Type>>& typeArgs, const AST::Node& node);
+    bool CheckNestedTypeCompleteness(const ASTContext& ctx, AST::DataTy ty, Ptr<AST::Type> syntax,
+        const AST::Node& root, std::unordered_set<AST::DataTy>& seen);
+    void CheckInheritedTypeArgs(const ASTContext& ctx, const AST::InheritableDecl& decl);
+    bool CheckInstTyWithUpperbound(const ASTContext& ctx, TypeSubst& typeMapping,
+        const std::vector<Ptr<AST::Ty>>& instTys, const std::vector<Ptr<AST::Type>>& typeArgs, const AST::Node& node);
     bool CheckCallGenericDeclInstantiation(
         Ptr<const AST::Decl> d, const std::vector<Ptr<AST::Type>>& typeArgs, const AST::Expr& checkNode);
     /**

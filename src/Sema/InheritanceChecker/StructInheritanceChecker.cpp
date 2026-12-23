@@ -1522,7 +1522,9 @@ bool StructInheritanceChecker::CheckFuncImplRelation(const MemberSignature& pare
     return sameSignature;
 }
 
-// Struct/extend types must maintain the same mut modifier when implementing functions of the interface
+// Struct/extend types must maintain the same mut modifier when implementing functions of the interface.
+// A sub-interface must maintain the same mut modifier when overriding functions of its super interface as well,
+// otherwise a struct implementing the sub-interface could bypass the check against the super interface.
 void StructInheritanceChecker::CheckMutModifierCompatible(const MemberSignature& parent, const Decl& child) const
 {
     auto parentDecl = parent.decl;
@@ -1533,12 +1535,13 @@ void StructInheritanceChecker::CheckMutModifierCompatible(const MemberSignature&
     if (parentDecl->outerDecl->astKind != ASTKind::INTERFACE_DECL) {
         return;
     }
-    // Only function in structure declaration or extend of struct needs to checking 'mut' attribute.
+    // Only function in structure declaration, extend of struct or interface needs to checking 'mut' attribute.
     if (auto ed = DynamicCast<ExtendDecl*>(child.outerDecl); ed) {
         if (!ed->GetTy()->IsStruct()) {
             return;
         }
-    } else if (child.outerDecl->astKind != ASTKind::STRUCT_DECL) {
+    } else if (child.outerDecl->astKind != ASTKind::STRUCT_DECL &&
+        child.outerDecl->astKind != ASTKind::INTERFACE_DECL) {
         return;
     }
 
