@@ -199,6 +199,31 @@ void CreateGenericConstraints(Generic& generic)
     }
 }
 
+// Type parameters and direct members share a scope level even though the collector uses separate scopes.
+void CheckGenericMemberNames(DiagnosticEngine& diag, const InheritableDecl& decl)
+{
+    auto generic = decl.GetGeneric();
+    if (!generic) {
+        return;
+    }
+    auto checkMember = [&](const OwnedPtr<Decl>& member) {
+        for (const auto& param : generic->typeParameters) {
+            if (member->identifier == param->identifier && param->identifier != WILDCARD_CHAR) {
+                DiagRedefinitionWithFoundNode(diag, *member, *param);
+                break;
+            }
+        }
+    };
+    for (const auto& member : decl.GetMemberDecls()) {
+        checkMember(member);
+    }
+    if (auto ed = DynamicCast<const EnumDecl*>(&decl)) {
+        for (const auto& ctor : ed->constructors) {
+            checkMember(ctor);
+        }
+    }
+}
+
 inline std::string GetNormalizedName(const Symbol& sym)
 {
     // Deserialized `static init()` identifier is "static.init".
@@ -212,7 +237,10 @@ void TypeChecker::TypeCheckerImpl::CheckRedefinition(ASTContext& ctx)
 {
     std::vector<Symbol*> syms;
     auto enableMacroInLSP = ci->invocation.globalOptions.enableMacroInLSP;
-    std::function<VisitAction(Ptr<Node>)> collector = [&syms, &collector, &enableMacroInLSP](auto node) {
+    std::function<VisitAction(Ptr<Node>)> collector = [this, &ctx, &syms, &collector, &enableMacroInLSP](auto node) {
+        if (auto type = DynamicCast<InheritableDecl>(node); type && !ctx.curPackage->TestAttr(Attribute::TOOL_ADD)) {
+            CheckGenericMemberNames(diag, *type);
+        }
         // Collect all decls with symbol, except decls that do not have name.
         static std::vector<ASTKind> ignoredKinds = {
             ASTKind::PRIMARY_CTOR_DECL, ASTKind::EXTEND_DECL, ASTKind::VAR_WITH_PATTERN_DECL};
