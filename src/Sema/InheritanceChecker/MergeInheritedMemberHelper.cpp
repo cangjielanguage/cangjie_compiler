@@ -111,6 +111,41 @@ std::pair<bool, DataTy> MatchInheritedFunction(
     return {tyMgr.IsFuncParameterTypesIdentical(parentFunc, childFunc), parentTy};
 }
 
+/// A derived interface redeclaring an inherited function is checked against its base directly.
+bool HasConflictingInterfaceMutModifier(
+    TypeManager& tyMgr, const MemberSignature& parent, const MemberSignature& child)
+{
+    if (!parent.decl->IsFunc() || !child.decl->IsFunc() ||
+        parent.decl->TestAttr(Attribute::MUT) == child.decl->TestAttr(Attribute::MUT)) {
+        return false;
+    }
+    auto parentInterface = DynamicCast<const InterfaceDecl*>(parent.decl->outerDecl);
+    auto childInterface = DynamicCast<const InterfaceDecl*>(child.decl->outerDecl);
+    if (!parentInterface || !childInterface) {
+        return false;
+    }
+    auto inheritsInterface = [&tyMgr](const InterfaceDecl& sub, const InterfaceDecl& sup) {
+        auto superTys = tyMgr.GetAllSuperInterfaceTysBFS(sub);
+        return std::any_of(superTys.begin(), superTys.end(),
+            [&sup](auto& ty) { return ty->declPtr.get() == &sup || ty->decl.get() == &sup; });
+    };
+    return parentInterface != childInterface && !inheritsInterface(*parentInterface, *childInterface) &&
+        !inheritsInterface(*childInterface, *parentInterface);
+}
+
+void MergeInterfaceMutRequirements(TypeManager& tyMgr, MemberSignature& result,
+    const MemberSignature& parent, const MemberSignature& child)
+{
+    if (!parent.decl->IsFunc()) {
+        return;
+    }
+    if (HasConflictingInterfaceMutModifier(tyMgr, parent, child)) {
+        result.conflictingMutFunc = result.decl == parent.decl ? child.decl : parent.decl;
+    } else if (!result.conflictingMutFunc) {
+        result.conflictingMutFunc = parent.conflictingMutFunc ? parent.conflictingMutFunc : child.conflictingMutFunc;
+    }
+}
+
 /// Check that candidate accepts all generic arguments and const calls allowed by required.
 bool SatisfiesFunctionConstraints(TypeManager& tyMgr, const MemberSignature& required, const MemberSignature& candidate)
 {
@@ -164,6 +199,9 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
         }
     }
     result.hasInheritedDefault = inheritedInterfaces && (CarriesDefault(parent) || CarriesDefault(child));
+    if (inheritedInterfaces) {
+        MergeInterfaceMutRequirements(tyMgr, result, parent, child);
+    }
     result.replaceOther = true;
     if (inheritedInterfaces && parent.decl->IsFunc() && mergeBounds) {
         MergeUpperBounds(tyMgr, result, result.decl == parent.decl ? child : parent);

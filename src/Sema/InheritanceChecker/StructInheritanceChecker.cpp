@@ -1575,6 +1575,9 @@ void StructInheritanceChecker::CheckMutModifierCompatible(const MemberSignature&
         return;
     }
 
+    if (parent.conflictingMutFunc && parentDecl->TestAttr(Attribute::MUT) == child.TestAttr(Attribute::MUT)) {
+        parentDecl = parent.conflictingMutFunc;
+    }
     if (parentDecl->TestAttr(Attribute::MUT) != child.TestAttr(Attribute::MUT)) {
         auto& decl = child.outerDecl == checkingDecls[0] ? child : *checkingDecls[0];
         diag.Diagnose(decl, DiagKind::sema_incompatible_mut_modifier_between_struct_and_interface,
