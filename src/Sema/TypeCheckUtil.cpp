@@ -1790,16 +1790,15 @@ Ptr<FuncDecl> GenerateIsSubtypeTypesIntrinsic(Package& pkg, TypeManager& typeMan
 bool SearchTargetDeclForProtectMember(const Node& curComposite, const Decl& outerDeclOfTarget, TypeManager& typeManager)
 {
     auto typeDecl = &curComposite;
-    // For protected members, need check the extended type.
-    if (curComposite.astKind == ASTKind::EXTEND_DECL) {
-        auto outerED = RawStaticCast<const ExtendDecl*>(&curComposite);
-        auto decl = Ty::GetDeclPtrOfTy(outerED->extendedType->GetTy());
-        if (decl == &outerDeclOfTarget) {
-            return true;
+    // Across modules, an extension can use the subclass's access to its ancestors, but it is
+    // not a subclass of the extended type itself.
+    if (auto ed = DynamicCast<ExtendDecl>(&curComposite)) {
+        auto cd = DynamicCast<ClassDecl>(Ty::GetDeclPtrOfTy(ed->extendedType->GetTy()));
+        auto superClass = cd ? cd->GetSuperClassDecl() : nullptr;
+        if (!superClass) {
+            return false;
         }
-        if (decl) {
-            typeDecl = decl; // Let the BFS search start from the extended declaration.
-        }
+        typeDecl = superClass;
     }
     // For protected members, need check superclass.
     if (typeDecl->IsClassLikeDecl()) {
