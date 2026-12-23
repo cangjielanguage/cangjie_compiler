@@ -630,16 +630,20 @@ bool IsModifiableClass(const CHIR::Type& chirTy)
 
 bool IsSizeTrustedInCompileUnit(CGModule& cgMod, const CHIR::Type& chirTy)
 {
-    if (!IsModifiableClass(chirTy)) {
+    const auto& ctx = cgMod.GetCGContext();
+    // Incremental builds can reuse allocation sites. Do not bake in a size unless a layout change
+    // is known to invalidate every site that uses it.
+    if (ctx.GetCompileOptions().enIncrementalCompilation || !IsModifiableClass(chirTy) ||
+        IsExternalDefinedType(chirTy)) {
         return false;
     }
-    auto cgType = CGType::GetOrCreate(cgMod, &chirTy);
-    if (!cgType->GetSize()) {
+    // A locally instantiated generic need not be marked IMPORTED. Check the defining package
+    // explicitly so a dependency can change its class layout without recompiling this package.
+    const auto* def = StaticCast<const CHIR::ClassType&>(chirTy).GetClassDef();
+    if (def->GetPackageName() != ctx.GetCHIRPackage().GetName()) {
         return false;
     }
-    auto typePackageName = StaticCast<const CHIR::ClassType&>(chirTy).GetClassDef()->GetPackageName();
-    auto compileUnitPkgName = cgMod.GetCGContext().GetCHIRPackage().GetName();
-    return Utils::IsSameRootPackage(typePackageName, compileUnitPkgName);
+    return CGType::GetOrCreate(cgMod, &chirTy)->GetSize().has_value();
 }
 
 void ReplaceDelimiterAfterOrgName(std::string& packageName) {
