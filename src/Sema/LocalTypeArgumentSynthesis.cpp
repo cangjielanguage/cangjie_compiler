@@ -77,6 +77,116 @@ bool AcceptsExternConversion(const Ty& externTy, const Ty& other)
     }
     return ContainsCoreExternType(externTy);
 }
+
+using InferenceEdges = std::map<Ptr<TyVar>, TyVars>;
+
+// Each connected component has its own candidate solutions. Index it by every variable it contains.
+std::vector<LocTyArgSynArgPack> CollectInferenceGroups(const InferenceEdges& edges,
+    std::map<Ptr<TyVar>, size_t>& indices, bool externConversion)
+{
+    std::vector<LocTyArgSynArgPack> groups;
+    for (const auto& [v, _] : edges) {
+        if (indices.count(v)) {
+            continue;
+        }
+        auto& group = groups.emplace_back();
+        group.externConversion = externConversion;
+        std::vector<Ptr<TyVar>> pending{v};
+        while (!pending.empty()) {
+            auto current = pending.back();
+            pending.pop_back();
+            if (indices.emplace(current, groups.size() - 1).second) {
+                group.tyVarsToSolve.insert(current);
+                pending.insert(pending.end(), edges.at(current).begin(), edges.at(current).end());
+            }
+        }
+    }
+    return groups;
+}
+
+Ptr<TyVar> ConnectVariables(InferenceEdges& edges, const TyVars& related)
+{
+    if (related.empty()) {
+        return nullptr;
+    }
+    auto owner = *related.begin();
+    for (auto v : related) {
+        edges[v].insert(owner);
+        edges[owner].insert(v);
+    }
+    return owner;
+}
+
+Ptr<TyVar> LinkComparison(InferenceEdges& edges, const TyVars& vars, ModalTy actual, ModalTy expected)
+{
+    TyVars related;
+    for (auto ty : {actual, expected}) {
+        if (ty.IsCorrect()) {
+            related.merge(ty->GetGenericTyArgs(vars));
+        }
+    }
+    return ConnectVariables(edges, related);
+}
+
+struct ResultComparison {
+    ModalTy actual;
+    ModalTy expected;
+    Ptr<TyVar> owner;
+};
+
+// UnifyTupleTy compares corresponding elements independently. Keep the whole comparison
+// when the tuple itself still needs a mode or arity check.
+void CollectResultComparisons(InferenceEdges& edges, const TyVars& vars, ModalTy actual, ModalTy expected,
+    std::vector<ResultComparison>& results)
+{
+    if (actual && expected && actual->IsTuple() && expected->IsTuple() &&
+        actual.Mode().IsSubModal(expected.Mode()) &&
+        actual->typeArgs.size() == expected->typeArgs.size()) {
+        for (size_t i = 0; i < actual->typeArgs.size(); ++i) {
+            CollectResultComparisons(edges, vars, actual->typeArgs[i], expected->typeArgs[i], results);
+        }
+        return;
+    }
+    results.push_back({actual, expected, LinkComparison(edges, vars, actual, expected)});
+}
+
+std::vector<LocTyArgSynArgPack> SplitInferenceGroups(const LocTyArgSynArgPack& pack)
+{
+    const auto& vars = pack.tyVarsToSolve;
+    InferenceEdges edges;
+    for (auto v : vars) {
+        TyVars related{v};
+        for (auto bound : v->upperBounds) {
+            related.merge(bound->GetGenericTyArgs(vars));
+        }
+        ConnectVariables(edges, related);
+    }
+    std::vector<Ptr<TyVar>> owners;
+    for (size_t i = 0; i < pack.argTys.size(); ++i) {
+        owners.push_back(LinkComparison(edges, vars, pack.argTys[i], pack.paramTys[i]));
+    }
+    std::vector<ResultComparison> results;
+    for (const auto& [actual, expected] : pack.resultConstraints) {
+        CollectResultComparisons(edges, vars, actual, expected, results);
+    }
+    std::map<Ptr<TyVar>, size_t> indices;
+    auto groups = CollectInferenceGroups(edges, indices, pack.externConversion);
+    if (groups.size() <= 1) {
+        return {};
+    }
+    for (size_t i = 0; i < owners.size(); ++i) {
+        auto& group = groups[owners[i] ? indices.at(owners[i]) : 0];
+        group.argTys.push_back(pack.argTys[i]);
+        group.paramTys.push_back(pack.paramTys[i]);
+        group.argBlames.push_back(pack.argBlames[i]);
+    }
+    for (const auto& result : results) {
+        auto& group = groups[result.owner ? indices.at(result.owner) : 0];
+        group.resultConstraints.emplace_back(result.actual, result.expected);
+        group.retBlame = pack.retBlame;
+    }
+    return groups;
+}
 } // namespace
 
 LocalTypeArgumentSynthesis::~LocalTypeArgumentSynthesis()
@@ -94,41 +204,66 @@ std::optional<TypeSubst> LocalTypeArgumentSynthesis::SynthesizeTypeArguments(boo
         CJC_ASSERT(tv->isPlaceholder);
     }
     CopyUpperbound();
+    return SynthesizeGroup(allowPartial, true);
+}
+
+std::optional<TypeSubst> LocalTypeArgumentSynthesis::SolveGroups(
+    const std::vector<LocTyArgSynArgPack>& groups, bool allowPartial)
+{
+    TypeSubst result;
+    for (const auto& group : groups) {
+        LocalTypeArgumentSynthesis solver{tyMgr, group, gcBlames, needDiagMsg};
+        if (needDiagMsg) {
+            for (auto v : group.tyVarsToSolve) {
+                solver.gcBlamesInst[{v}] = gcBlamesInst[{v}];
+            }
+        }
+        auto solution = solver.SynthesizeGroup(allowPartial, false);
+        if (!solution) {
+            errMsg = solver.errMsg;
+            return {};
+        }
+        result.merge(*solution);
+    }
+    return result;
+}
+
+bool LocalTypeArgumentSynthesis::UnifyResults()
+{
+    const auto& blame = argPack.retBlame;
+    for (const auto& [actual, expected] : argPack.resultConstraints) {
+        if (!actual || !expected || !UnifyAndTrim(cms, {actual, {blame}}, {expected, {blame}})) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<TypeSubst> LocalTypeArgumentSynthesis::SynthesizeGroup(bool allowPartial, bool trySplit)
+{
     cms = ConstraintWithMemos{{InitConstraints(argPack.tyVarsToSolve), {}, false, false}};
     std::vector<size_t> orderedIndexes = GetOrderedCheckingIndexes(argPack.argTys);
     for (auto i : orderedIndexes) {
         if (!Ty::IsTyCorrect(argPack.argTys[i]) || !Ty::IsTyCorrect(argPack.paramTys[i])) {
             return {};
         }
-        if (needDiagMsg && errMsg.style == SolvingErrStyle::DEFAULT) {
-            auto [tmpCms, tmpMsg] =
-                Unify(cms, {argPack.argTys[i], {argPack.argBlames[i]}}, {argPack.paramTys[i], {argPack.argBlames[i]}});
-            cms = tmpCms;
-            errMsg = tmpMsg;
-        } else {
-            cms = Unify(cms, {argPack.argTys[i], {argPack.argBlames[i]}}, {argPack.paramTys[i], {argPack.argBlames[i]}})
-                      .first;
-        }
-        if (cms.empty()) {
-            MaybeSetErrMsg(MakeMsgMismatchedArg(argPack.argBlames[i]));
+        const auto& blame = argPack.argBlames[i];
+        if (!UnifyAndTrim(cms, {argPack.argTys[i], {blame}}, {argPack.paramTys[i], {blame}})) {
+            MaybeSetErrMsg(MakeMsgMismatchedArg(blame));
             return {};
+        }
+        // Defer partitioning until the first branch. Most calls have only one candidate throughout inference.
+        if (trySplit && cms.size() > 1 && argPack.tyVarsToSolve.size() > 1) {
+            trySplit = false;
+            auto groups = SplitInferenceGroups(argPack);
+            if (groups.size() > 1) {
+                return SolveGroups(groups, allowPartial);
+            }
         }
     }
     argPack.externConversion = false;
 
-    if (Ty::IsTyCorrect(argPack.funcRetTy) && argPack.funcRetTy->HasGeneric() && Ty::IsTyCorrect(argPack.retTyUB)) {
-        // Only consider function's return type when the return type contains generic type.
-        // Add a constraint that the function's return type should be smaller than the type required by the context.
-        if (needDiagMsg && errMsg.style == SolvingErrStyle::DEFAULT) {
-            auto [tmpCms, tmpMsg] =
-                Unify(cms, {argPack.funcRetTy, {argPack.retBlame}}, {argPack.retTyUB, {argPack.retBlame}});
-            cms = tmpCms;
-            errMsg = tmpMsg;
-        } else {
-            cms = Unify(cms, {argPack.funcRetTy, {argPack.retBlame}}, {argPack.retTyUB, {argPack.retBlame}}).first;
-        }
-    }
-    if (cms.empty()) {
+    if (!UnifyResults()) {
         MaybeSetErrMsg(MakeMsgMismatchedRet(argPack.retBlame));
         return {};
     }
@@ -213,8 +348,9 @@ void LocalTypeArgumentSynthesis::InsertConstraint(Constraint& c, TyVar& tyVar, T
 std::pair<LocalTypeArgumentSynthesis::ConstraintWithMemos, SolvingErrInfo> LocalTypeArgumentSynthesis::Unify(
     const ConstraintWithMemos& newCMS, const Tracked<ModalTy>& argTTy, const Tracked<ModalTy>& paramTTy)
 {
-    LocTyArgSynArgPack dummyArgPack = {argPack.tyVarsToSolve, {}, {}, {}, {TypeManager::GetInvalidTy()},
-        {TypeManager::GetInvalidTy()}, Blame(), argPack.externConversion};
+    LocTyArgSynArgPack dummyArgPack;
+    dummyArgPack.tyVarsToSolve = argPack.tyVarsToSolve;
+    dummyArgPack.externConversion = argPack.externConversion;
     ConstraintWithMemos res;
     SolvingErrInfo msg;
     std::for_each(newCMS.cbegin(), newCMS.cend(), [this, &msg, &res, &argTTy, &paramTTy, &dummyArgPack](auto& cm) {
@@ -1301,9 +1437,7 @@ std::optional<TypeSubst> TypeChecker::TypeCheckerImpl::SolveConstraints(const Co
 bool LocalTypeArgumentSynthesis::Unify(TypeManager& tyMgr, Constraint& cst, ModalTy argTy, ModalTy paramTy,
     bool fromPlaceholderSubtype)
 {
-    LocTyArgSynArgPack dummyArgPack = {
-        {}, {}, {}, {}, ModalTy{TypeManager::GetInvalidTy()}, {TypeManager::GetInvalidTy()}, Blame()};
-    auto synIns = LocalTypeArgumentSynthesis(tyMgr, dummyArgPack, {}, false);
+    auto synIns = LocalTypeArgumentSynthesis(tyMgr, {}, {}, false);
     synIns.cms = {{cst}};
     synIns.deterministic = true;
     synIns.skipSumEqCheck = fromPlaceholderSubtype;
@@ -1317,8 +1451,8 @@ bool LocalTypeArgumentSynthesis::Unify(TypeManager& tyMgr, Constraint& cst, Moda
 
 std::optional<TypeSubst> LocalTypeArgumentSynthesis::SolveConstraints(TypeManager& tyMgr, const Constraint& cst)
 {
-    LocTyArgSynArgPack dummyArgPack = {tyMgr.GetUnsolvedTyVars(), {}, {}, {}, ModalTy{TypeManager::GetInvalidTy()},
-        {TypeManager::GetInvalidTy()}, Blame()};
+    LocTyArgSynArgPack dummyArgPack;
+    dummyArgPack.tyVarsToSolve = tyMgr.GetUnsolvedTyVars();
     auto synIns = LocalTypeArgumentSynthesis(tyMgr, dummyArgPack, {}, false);
     synIns.cms = {{cst}};
     synIns.deterministic = true;

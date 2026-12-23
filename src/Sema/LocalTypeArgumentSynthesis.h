@@ -24,8 +24,14 @@ struct LocTyArgSynArgPack {
     std::vector<AST::ModalTy> argTys;
     std::vector<AST::ModalTy> paramTys;
     std::vector<Blame> argBlames;
-    AST::ModalTy funcRetTy = {};   // Nullable
-    AST::ModalTy retTyUB = {}; // Nullable
+    // Each pair means (return type, expected type). Empty if the result does not constrain inference.
+    // Suppose f returns (A, B, A) and the caller writes 'let r: (Int64, Bool, Int64) = f(...)'.
+    // We start with one pair for the whole tuple. If argument matching yields multiple candidates
+    // and A and B can be inferred independently, comparing the whole tuple would tie them together.
+    // Instead, we compare matching tuple elements and give each group only the pairs it needs:
+    //   A: (A, Int64) from the first element and (A, Int64) from the third
+    //   B: (B, Bool) from the second element
+    std::vector<std::pair<AST::ModalTy, AST::ModalTy>> resultConstraints;
     Blame retBlame;
     // Whether Extern<T> accepts values of any other type, which are converted to it.
     bool externConversion = false;
@@ -90,6 +96,9 @@ private:
     // tyVarsToSolve and no synchronized sum-set: see the eq-in-sum check in UnifyTyVarCollectConstraints.
     bool skipSumEqCheck = false;
 
+    bool UnifyResults();
+    std::optional<TypeSubst> SynthesizeGroup(bool allowPartial, bool trySplit);
+    std::optional<TypeSubst> SolveGroups(const std::vector<LocTyArgSynArgPack>& groups, bool allowPartial);
     Constraint InitConstraints(const TyVars& tyVarsToSolve);
     void InsertConstraint(Constraint& c, TyVar& tyVar, TyVarBounds& tvb) const;
 

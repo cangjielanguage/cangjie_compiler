@@ -975,7 +975,7 @@ bool TypeChecker::TypeCheckerImpl::CompareFuncCandidates(
         ArgumentTypeUnit atu(i.tysInArgOrder, j.tysInArgOrder, {});
         ProcessParamToArg(typeManager, atu);
         auto argPack = LocTyArgSynArgPack{GetTyVarsToSolve(typeManager.GetInstMapping()), atu.argTys, atu.tysInArgOrder,
-            {}, {TypeManager::GetInvalidTy()}, {TypeManager::GetInvalidTy()}, {}};
+            {}, {}, {}};
         auto optSubst = LocalTypeArgumentSynthesis(typeManager, argPack, {}).SynthesizeTypeArguments();
         if (!optSubst.has_value()) {
             return false;
