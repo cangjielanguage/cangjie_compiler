@@ -1604,8 +1604,6 @@ private:
      * Check whether the @p pkg exists value type recursive.
      */
     void CheckValueTypeRecursive(const AST::Package& pkg);
-    void CheckValueTypeRecursiveDFS(Ptr<AST::Decl> root, std::deque<Ptr<AST::Decl>> path = {});
-    void CheckValueTypeRecursiveDFSSwitch(Ptr<AST::Decl> root, const std::deque<Ptr<AST::Decl>>& path);
     void CheckRecursiveConstructorCall(const std::vector<OwnedPtr<AST::Decl>>& decls);
 
     /** ======== Generic assumption related functions implemented in src/Sema/Assumption.cpp. ======== */

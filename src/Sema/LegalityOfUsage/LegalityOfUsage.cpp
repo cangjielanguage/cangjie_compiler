@@ -266,18 +266,98 @@ void TypeChecker::TypeCheckerImpl::CheckStaticMembersWithGeneric(const Package& 
     });
 }
 
-void TypeChecker::TypeCheckerImpl::CheckValueTypeRecursive(const Package& pkg)
-{
-    IterateToplevelDecls(pkg, [this](auto& decl) {
-        if (decl->astKind == ASTKind::ENUM_DECL || decl->astKind == ASTKind::STRUCT_DECL) {
-            CheckValueTypeRecursiveDFS(decl.get());
+namespace {
+class StructRecursionChecker {
+public:
+    explicit StructRecursionChecker(DiagnosticEngine& diag) : diag(diag) {}
+
+    void Check(StructDecl& decl)
+    {
+        auto [entry, inserted] = storedParams.try_emplace(&decl);
+        if (!inserted) {
+            if (!entry->second) {
+                DiagnoseCycle(decl);
+            }
+            return;
         }
-    });
-    for (auto& instantiatedDecl : pkg.genericInstantiatedDecls) {
-        if (instantiatedDecl->astKind == ASTKind::ENUM_DECL || instantiatedDecl->astKind == ASTKind::STRUCT_DECL) {
-            CheckValueTypeRecursiveDFS(instantiatedDecl.get());
+
+        // Cache the parameters stored by value, so each use only follows the corresponding arguments.
+        auto& result = entry->second;
+        path.push_back(&decl);
+        std::unordered_set<DataTy> params;
+        for (auto& member : decl.GetMemberDecls()) {
+            if (member->astKind == ASTKind::VAR_DECL && !member->TestAttr(Attribute::STATIC)) {
+                VisitType(member->DataTy(), params);
+            }
+        }
+        path.pop_back();
+        result.emplace();
+        if (decl.generic) {
+            const auto& formals = decl.generic->typeParameters;
+            for (size_t i = 0; i < formals.size(); ++i) {
+                if (params.count(formals[i]->DataTy())) {
+                    result->push_back(i);
+                }
+            }
         }
     }
+
+private:
+    void VisitType(DataTy ty, std::unordered_set<DataTy>& params)
+    {
+        if (!ty) {
+            return;
+        }
+        if (ty->IsGeneric()) {
+            params.insert(ty);
+        } else if (ty->IsTuple() || Is<VArrayTy>(ty)) {
+            for (auto element : ty->TyArgs()) {
+                VisitType(element, params);
+            }
+        } else if (auto st = DynamicCast<StructTy>(ty); st && st->declPtr && !st->IsStructArray()) {
+            auto decl = st->declPtr;
+            Check(*decl);
+            const auto& indices = storedParams.at(decl);
+            if (!indices || indices->empty()) {
+                return;
+            }
+            // The declaration is complete before following arguments: Box<Box<Int64>> is finite.
+            path.push_back(decl);
+            auto args = st->TyArgs();
+            for (auto index : *indices) {
+                if (index < args.size()) {
+                    VisitType(args[index], params);
+                }
+            }
+            path.pop_back();
+        }
+    }
+
+    void DiagnoseCycle(StructDecl& decl)
+    {
+        std::string cycle;
+        for (auto it = std::find(path.begin(), path.end(), &decl); it != path.end(); ++it) {
+            cycle += (*it)->identifier + "->";
+        }
+        cycle += decl.identifier;
+        diag.Diagnose(decl, DiagKind::sema_value_type_recursive, cycle.c_str());
+    }
+
+    DiagnosticEngine& diag;
+    std::vector<Ptr<StructDecl>> path;
+    // An empty optional denotes a declaration currently being checked.
+    std::unordered_map<Ptr<StructDecl>, std::optional<std::vector<size_t>>> storedParams;
+};
+} // namespace
+
+void TypeChecker::TypeCheckerImpl::CheckValueTypeRecursive(const Package& pkg)
+{
+    StructRecursionChecker checker{diag};
+    IterateToplevelDecls(pkg, [&checker](auto& decl) {
+        if (auto sd = DynamicCast<StructDecl>(decl.get())) {
+            checker.Check(*sd);
+        }
+    });
 }
 
 void TypeChecker::TypeCheckerImpl::CheckClosures(const ASTContext& ctx, Node& node) const

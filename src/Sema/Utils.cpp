@@ -29,21 +29,6 @@ using namespace Sema;
 using namespace TypeCheckUtil;
 
 namespace {
-std::vector<Ptr<Decl>> GetCycleOnPath(Ptr<Decl> const root, std::deque<Ptr<Decl>>& path)
-{
-    std::vector<Ptr<Decl>> cycle;
-    bool foundCycleStart = false;
-    for (auto& i : std::as_const(path)) {
-        if (i == root) {
-            foundCycleStart = true;
-        }
-        if (foundCycleStart) {
-            cycle.emplace_back(i);
-        }
-    }
-    return cycle;
-}
-
 bool IsInitRef(const Node& node)
 {
     const auto target = node.GetTarget();
@@ -281,18 +266,6 @@ void SetCtorFuncPosition(Decl& decl, FuncDecl& initFunc)
     initFunc.begin.fileID = decl.begin.fileID;
 }
 
-bool HasOnlyStructTypeInCycle(std::vector<Ptr<Decl>> const& cycle)
-{
-    bool res = true;
-    for (auto& i : cycle) {
-        if (i->astKind != ASTKind::STRUCT_DECL) {
-            res = false;
-            break;
-        }
-    }
-    return res;
-}
-
 bool HasRecompilingMemberVar(const std::vector<OwnedPtr<Decl>>& members, bool isStatic)
 {
     std::vector<Ptr<Decl>> variables;
@@ -519,84 +492,6 @@ void TypeChecker::TypeCheckerImpl::GetTypeArgsOfType(Ptr<Type> type, std::vector
         }
         default:
             break;
-    }
-}
-
-// Check value type recursive.
-void TypeChecker::TypeCheckerImpl::CheckValueTypeRecursiveDFS(Ptr<Decl> root, std::deque<Ptr<Decl>> path)
-{
-    if (!root || root->checkFlag == InheritanceVisitStatus::VISITED) {
-        return;
-    }
-    if (root->checkFlag == InheritanceVisitStatus::VISITING) {
-        // Found a cycle; mark every decl in this cycle.
-        auto cycle = GetCycleOnPath(root, path);
-        if (HasOnlyStructTypeInCycle(cycle)) {
-            std::string str;
-            for (auto node : cycle) {
-                str += node->identifier + "->";
-            }
-            str += root->identifier;
-            diag.Diagnose(*root, DiagKind::sema_value_type_recursive, str.c_str());
-        }
-        return;
-    }
-
-    root->checkFlag = InheritanceVisitStatus::VISITING;
-    path.push_back(root);
-
-    CheckValueTypeRecursiveDFSSwitch(root, path);
-
-    path.pop_back();
-    root->checkFlag = InheritanceVisitStatus::VISITED;
-}
-
-void TypeChecker::TypeCheckerImpl::CheckValueTypeRecursiveDFSSwitch(Ptr<Decl> root, const std::deque<Ptr<Decl>>& path)
-{
-    if (root == nullptr) {
-        return;
-    }
-    if (root->astKind != ASTKind::STRUCT_DECL && root->astKind != ASTKind::ENUM_DECL) {
-        return;
-    }
-    if (root->GetTy() != nullptr && root->GetTy()->IsEnum() && DynamicCast<RefEnumTy>(root->DataTy())) {
-        return;
-    }
-    auto checkField = [this, &path](const Decl& decl) {
-        if (decl.GetTy()->IsEnum() && DynamicCast<RefEnumTy*>(decl.DataTy())) {
-            return;
-        }
-        auto needCheckElemTy = Is<TupleTy*>(decl.DataTy()) || Is<VArrayTy*>(decl.DataTy());
-        if (!needCheckElemTy) {
-            return CheckValueTypeRecursiveDFS(Ty::GetDeclOfTy(decl.GetTy()), path);
-        }
-        for (auto elementTy : decl.GetTy()->typeArgs) {
-            CheckValueTypeRecursiveDFS(Ty::GetDeclOfTy(elementTy), path);
-        }
-    };
-    if (root->astKind == ASTKind::STRUCT_DECL) {
-        auto rd = StaticAs<ASTKind::STRUCT_DECL>(root);
-        for (auto& d : rd->body->decls) {
-            CJC_NULLPTR_CHECK(d);
-            if (d->astKind != ASTKind::VAR_DECL || d->TestAttr(Attribute::STATIC)) {
-                continue;
-            }
-            checkField(*d);
-        }
-    } else {
-        Ptr<EnumDecl> ed = StaticAs<ASTKind::ENUM_DECL>(root);
-        for (auto& ctor : ed->constructors) {
-            if (ctor->astKind != ASTKind::FUNC_DECL) {
-                continue;
-            }
-            auto fd = StaticAs<ASTKind::FUNC_DECL>(ctor.get());
-            if (fd->funcBody->paramLists.empty()) {
-                continue;
-            }
-            for (auto& val : fd->funcBody->paramLists[0]->params) {
-                checkField(*val);
-            }
-        }
     }
 }
 
