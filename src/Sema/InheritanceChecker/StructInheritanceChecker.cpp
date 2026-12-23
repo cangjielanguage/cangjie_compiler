@@ -597,10 +597,10 @@ void StructInheritanceChecker::CollectExtendByInterfaceInherit(const std::set<Pt
         }
         // In the following scenarios, need to check whether to skip extension based on the inheritance relationship.
         // 1.both extensions are from the same package
-        // 2.both extensions are from different packages, but both are visible in current package
+        // 2.both extensions are from different packages, but both are visible in the same source file
         // If the two expansions are from different packages and ed is accessible in curDecl's package, need to collect.
         bool areAllFromOtherPkg = ed->fullPackageName != pkg.fullPackageName &&
-            curDecl.fullPackageName != pkg.fullPackageName && IsExtendVisibleInCurpkg(*ed);
+            curDecl.fullPackageName != pkg.fullPackageName && IsExtendVisibleInCurpkg(*ed, &curDecl);
         if (ed->fullPackageName != curDecl.fullPackageName && !areAllFromOtherPkg) {
             if (importManager.IsExtendAccessible(*curDecl.curFile, *ed)) {
                 ordered.emplace(ed);

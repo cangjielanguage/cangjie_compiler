@@ -154,9 +154,16 @@ private:
         const std::vector<Ptr<Cangjie::AST::Type>>& typeArgs);
     void CheckCStructArgument(ModalTy ty, const Type& typeArg);
 
-    bool IsExtendVisibleInCurpkg(const ExtendDecl& ed)
+    bool IsExtendVisibleInCurpkg(const ExtendDecl& ed, Ptr<const ExtendDecl> other = nullptr)
     {
-        return !pkg.files.empty() && *pkg.files.begin() && importManager.IsExtendAccessible(**pkg.files.begin(), ed);
+        // Imported extensions can conflict only if a single source file sees both.
+        for (const auto& file : pkg.files) {
+            if (file && importManager.IsExtendAccessible(*file, ed) &&
+                (!other || importManager.IsExtendAccessible(*file, *other))) {
+                return true;
+            }
+        }
+        return false;
     }
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
     std::vector<Ptr<const ExtendDecl>> GetAllNeedCheckExtended();
