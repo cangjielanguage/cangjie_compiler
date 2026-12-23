@@ -66,6 +66,18 @@ const Expr& UnwrapParenExpr(const Expr& expr)
     return UnwrapParenExprImpl(expr);
 }
 
+const Type& UnwrapParenType(const Type& type)
+{
+    auto inner = &type;
+    while (auto paren = DynamicCast<ParenType>(inner)) {
+        if (!paren->type) {
+            break;
+        }
+        inner = paren->type.get();
+    }
+    return *inner;
+}
+
 bool FuncSigCmp::operator()(const FuncSig& lhs, const FuncSig& rhs) const
 {
     if (lhs.identifier != rhs.identifier) {
@@ -531,7 +543,7 @@ Ptr<Decl> GetRealTarget(Ptr<Decl> decl)
     auto target = decl;
     if (auto aliasDecl = DynamicCast<TypeAliasDecl*>(target);
         aliasDecl && !target->TestAttr(Attribute::IN_REFERENCE_CYCLE) && aliasDecl->type) {
-        auto realTarget = aliasDecl->type->GetTarget();
+        auto realTarget = UnwrapParenType(*aliasDecl->type).GetTarget();
         // It is possible that existing empty realTarget, eg: typealias of primitive type.
         // And it's also possible to existing typealias of another aliasdecl.
         target = realTarget ? GetRealTarget(realTarget) : target;
@@ -1248,7 +1260,7 @@ Ptr<AST::TypeAliasDecl> GetLastTypeAliasTargetVisit(
         visited.emplace(target);
     }
     if (auto aliasDecl = DynamicCast<AST::TypeAliasDecl*>(target); aliasDecl && aliasDecl->type) {
-        auto realTarget = aliasDecl->type->GetTarget();
+        auto realTarget = UnwrapParenType(*aliasDecl->type).GetTarget();
         if (auto innerAlias = DynamicCast<TypeAliasDecl*>(realTarget); innerAlias && innerAlias->type) {
             target = GetLastTypeAliasTargetVisit(*innerAlias, visited);
         }

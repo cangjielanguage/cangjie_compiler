@@ -740,10 +740,11 @@ void TypeChecker::TypeCheckerImpl::SubstituteTypeArguments(
     if (!typeArguments.empty() && typeArguments[0]->TestAttr(Attribute::COMPILER_ADD)) {
         return;
     }
-    if (auto rt = DynamicCast<AST::RefType*>(tad.type.get())) {
+    const auto& body = TypeCheckUtil::UnwrapParenType(*tad.type);
+    if (auto rt = DynamicCast<RefType>(&body)) {
         SubstituteTypeArguments(typeArguments, *rt, typeMapping);
     }
-    if (auto qt = DynamicCast<AST::QualifiedType*>(tad.type.get())) {
+    if (auto qt = DynamicCast<QualifiedType>(&body)) {
         SubstituteTypeArguments(typeArguments, *qt, typeMapping);
     }
 }

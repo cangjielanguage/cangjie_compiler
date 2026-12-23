@@ -355,13 +355,17 @@ TypeSubst TypeChecker::TypeCheckerImpl::GenerateTypeMappingForTypeAliasDeclVisit
     } else {
         visited.emplace(&tad);
     }
-    auto target = tad.type->GetTarget();
+    const auto& body = UnwrapParenType(*tad.type);
+    auto target = body.GetTarget();
     if (!target || !tad.type->GetTy().IsCorrect()) {
         return typeMapping;
     }
     if (target->astKind != ASTKind::TYPE_ALIAS_DECL) {
         // For target which is not typealias decl, generate typeMapping from used genericTy to itself.
-        for (auto ty : tad.type->GetTy()->TyArgs()) {
+        if (body.GetTy()->IsFunc()) {
+            return typeMapping;
+        }
+        for (auto ty : body.GetTy()->TyArgs()) {
             if (ty->IsGeneric()) {
                 typeMapping[StaticCast<GenericsTy*>(ty)] = ty;
             }
@@ -377,7 +381,7 @@ TypeSubst TypeChecker::TypeCheckerImpl::GenerateTypeMappingForTypeAliasDeclVisit
     //  or have 'type A2<T, K> = Type<Rune, T>' & 'type B2<X> = A2<Int64, X>'
     //     current tad is B2, target is A1. We need to collect 'Int64 & X' here.
     std::vector<AST::DataTy> typeArgs;
-    for (auto& it : tad.type->GetTypeArgs()) {
+    for (auto& it : body.GetTypeArgs()) {
         typeArgs.push_back(it->DataTy());
     }
     SubstituteTypeForTypeAliasTypeMapping(*targetTad, typeArgs, typeMapping);
@@ -395,7 +399,7 @@ void TypeChecker::TypeCheckerImpl::HandleAlias(Ptr<Expr> expr, std::vector<Ptr<D
             continue;
         }
         auto innerTypeAliasTarget = GetLastTypeAliasTarget(*aliasDecl);
-        if (auto realTarget = innerTypeAliasTarget->type->GetTarget(); realTarget) {
+        if (auto realTarget = UnwrapParenType(*innerTypeAliasTarget->type).GetTarget(); realTarget) {
             target = realTarget;
             if (auto ref = DynamicCast<NameReferenceExpr*>(expr)) {
                 auto wasEmpty = ref->typeArguments.empty();

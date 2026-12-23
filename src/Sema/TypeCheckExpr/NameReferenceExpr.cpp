@@ -833,26 +833,11 @@ void TypeChecker::TypeCheckerImpl::InferCFuncExpr(ASTContext& ctx, NameReference
         nre.SetTy({TypeManager::GetInvalidTy()});
         return;
     }
-    auto funcType = DynamicCast<FuncType>(&*nre.typeArguments[0]);
-    if (!funcType) {
-        diag.Diagnose(nre.typeArguments[0]->GetBegin(), nre.typeArguments[0]->GetEnd(), DiagKind::sema_cfunc_type);
-        nre.SetTy({TypeManager::GetInvalidTy()});
-        return;
+    auto& signature = *nre.typeArguments[0];
+    nre.SetTy(ResolveCFuncSignature(ctx, signature));
+    if (nre.GetTy().IsCorrect()) {
+        CheckCFuncSignature(signature);
     }
-
-    // synthesise type
-    std::vector<ModalTy> paramTys;
-    for (size_t i{0}; i < funcType->paramTypes.size(); ++i) {
-        auto& param = funcType->paramTypes[i];
-        param->SetTy(GetTyFromASTType(ctx, &*param));
-        paramTys.push_back(param->GetTy());
-    }
-    funcType->retType->SetTy(GetTyFromASTType(ctx, funcType->retType.get()));
-    CheckCFuncSignature(*funcType);
-    ModalTy retTy = funcType->retType->GetTy();
-    auto resTy = typeManager.GetFunctionTy(std::move(paramTys), retTy, {.isC = true});
-    funcType->SetTy({resTy});
-    nre.SetTy({resTy});
 }
 
 void TypeChecker::TypeCheckerImpl::TryInitializeBaseSum(ASTContext& ctx, MemberAccess& ma)
