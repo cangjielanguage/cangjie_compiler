@@ -693,25 +693,22 @@ bool TypeChecker::TypeCheckerImpl::ChkInoutMemberAccess(const MemberAccess& ma)
     if (!ma.target) {
         return false;
     }
-    bool meetContraints = true;
+    bool meetsConstraints = true;
     if (ma.target->astKind == ASTKind::VAR_DECL) {
         auto vd = StaticAs<ASTKind::VAR_DECL>(ma.target);
         if (!vd->isVar) {
             auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_must_be_var_variable, ma.field.Begin());
             builder.AddMainHintArguments(std::string(INOUT_IMMUTABLE));
-            meetContraints = false;
+            meetsConstraints = false;
         }
         if (vd->TestAttr(Attribute::STATIC)) {
-            return meetContraints;
+            return meetsConstraints;
         }
     } else {
         auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_must_be_var_variable, ma);
-        if (ma.target->astKind == ASTKind::FUNC_DECL) {
-            builder.AddMainHintArguments("function declaration");
-        } else {
-            builder.AddMainHintArguments(std::string(INOUT_TEMP_VALUE));
-        }
-        meetContraints = false;
+        builder.AddMainHintArguments(
+            ma.target->astKind == ASTKind::FUNC_DECL ? "function declaration" : std::string(INOUT_TEMP_VALUE));
+        meetsConstraints = false;
     }
     auto& be = ma.baseExpr;
     if (be->GetTy().IsCorrect() && MaybeClassLike(*be->GetTy())) {
@@ -719,14 +716,16 @@ bool TypeChecker::TypeCheckerImpl::ChkInoutMemberAccess(const MemberAccess& ma)
         return false;
     }
     if (be->astKind == ASTKind::REF_EXPR) {
-        return ChkInoutRefExpr(static_cast<RefExpr&>(*be), true) && meetContraints;
+        auto target = GetRealTarget(be.get(), be->GetTarget());
+        bool isPackage = target && target->astKind == ASTKind::PACKAGE_DECL;
+        return (isPackage || ChkInoutRefExpr(static_cast<RefExpr&>(*be), true)) && meetsConstraints;
     }
     if (be->astKind == ASTKind::MEMBER_ACCESS) {
         if (auto beTarget = GetRealTarget(be.get(), be->GetTarget());
             beTarget && beTarget->astKind != ASTKind::PACKAGE_DECL) {
-            return ChkInoutMemberAccess(static_cast<MemberAccess&>(*be)) && meetContraints;
+            return ChkInoutMemberAccess(static_cast<MemberAccess&>(*be)) && meetsConstraints;
         }
-        return false;
+        return meetsConstraints;
     }
     auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_must_be_var_variable, *be);
     builder.AddMainHintArguments(std::string(INOUT_TEMP_VALUE));
