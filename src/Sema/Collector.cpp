@@ -881,9 +881,7 @@ void Collector::BuildSymbolTable(ASTContext& ctx, Ptr<Node> node, bool buildTrie
         case ASTKind::MEMBER_ACCESS: {
             auto ma = StaticAs<ASTKind::MEMBER_ACCESS>(node);
             CJC_NULLPTR_CHECK(ma->baseExpr);
-            // Parentheses around this/super do not turn a member receiver into a standalone value.
-            auto& base = *ma->baseExpr;
-            TypeCheckUtil::SetIsNotAlone(IsThisOrSuper(base) ? TypeCheckUtil::UnwrapParenExpr(base) : base);
+            TypeCheckUtil::MarkReceiver(*ma->baseExpr);
             auto nodeInfo = NodeInfo(*ma, ma->field, ctx.currentScopeLevel, ctx.currentScopeName);
             AddSymbol(ctx, nodeInfo, buildTrie);
             BuildSymbolTable(ctx, ma->baseExpr.get(), buildTrie);
@@ -895,7 +893,7 @@ void Collector::BuildSymbolTable(ASTContext& ctx, Ptr<Node> node, bool buildTrie
         case ASTKind::SUBSCRIPT_EXPR: {
             auto se = StaticAs<ASTKind::SUBSCRIPT_EXPR>(node);
             CJC_NULLPTR_CHECK(se->baseExpr);
-            TypeCheckUtil::SetIsNotAlone(*se->baseExpr);
+            TypeCheckUtil::MarkReceiver(*se->baseExpr);
             auto nodeInfo = NodeInfo(*se, "", ctx.currentScopeLevel, ctx.currentScopeName);
             AddSymbol(ctx, nodeInfo, buildTrie);
             BuildSymbolTable(ctx, se->baseExpr.get(), buildTrie);

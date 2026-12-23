@@ -2097,7 +2097,7 @@ bool TypeChecker::TypeCheckerImpl::HasBaseOfPlaceholderTy(ASTContext& ctx, Ptr<N
     }
 
     if (auto ma = DynamicCast<MemberAccess*>(n)) {
-        SetIsNotAlone(*ma->baseExpr);
+        MarkReceiver(*ma->baseExpr);
         if (HasBaseOfPlaceholderTy(ctx, ma->baseExpr)) {
             return true;
         }

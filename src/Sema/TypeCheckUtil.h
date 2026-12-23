@@ -120,6 +120,7 @@ inline bool NeedSynOnUsed(const AST::Decl& target)
 
 void UpdateInstTysWithTypeArgs(AST::NameReferenceExpr& expr);
 void SetIsNotAlone(AST::Expr& baseExpr);
+void MarkReceiver(AST::Expr& baseExpr);
 void ModifyTargetOfRef(AST::RefExpr& re, Ptr<AST::Decl> decl, const std::vector<Ptr<AST::Decl>>& targets);
 void AddFuncTargetsForMemberAccess(AST::MemberAccess& ma, const std::vector<Ptr<AST::Decl>>& targets);
 void ReplaceTarget(Ptr<AST::Node> node, Ptr<AST::Decl> target, bool insertTarget = true);

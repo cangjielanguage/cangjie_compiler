@@ -885,7 +885,7 @@ void TypeChecker::TypeCheckerImpl::InferMemberAccess(ASTContext& ctx, MemberAcce
         ma.SetTy({TypeManager::GetInvalidTy()});
         return;
     }
-    SetIsNotAlone(*ma.baseExpr);
+    MarkReceiver(*ma.baseExpr);
     auto targetOfBase = GetBaseDeclInMemberAccess(ctx, ma);
     TryInitializeBaseSum(ctx, ma);
     // baseExpr is Synthesized by GetBaseDeclInMemberAccess. Refactor later.

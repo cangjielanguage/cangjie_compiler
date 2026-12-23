@@ -148,6 +148,12 @@ void SetIsNotAlone(Expr& baseExpr)
     }
 }
 
+void MarkReceiver(Expr& baseExpr)
+{
+    // Only member and subscript receivers can use parenthesized super.
+    SetIsNotAlone(IsThisOrSuper(baseExpr) ? UnwrapParenExpr(baseExpr) : baseExpr);
+}
+
 bool HasIntersectionTy(const std::vector<Ptr<Type>>& types)
 {
     return std::any_of(
