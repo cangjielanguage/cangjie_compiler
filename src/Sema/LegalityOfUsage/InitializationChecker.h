@@ -125,6 +125,8 @@ private:
     bool IsVarUsedBeforeDefinition(const AST::Node& checkNode, AST::Node& targetNode) const;
     bool CheckIllegalMemberAccess(const AST::Expr& expr, const AST::Decl& target, const AST::Node& targetStruct);
     bool HasEnclosingMemberFunction(const AST::Expr& expr) const;
+    bool CheckIllegalSuperMemberInInitializer(
+        const AST::MemberAccess& ma, const AST::RefExpr& re, const AST::Node& curStructNode);
     bool CheckIllegalRefExprAccess(
         const AST::RefExpr& re, const AST::Symbol& toplevelSymOfRe, const AST::Symbol& toplevelSymOfTarget);
 

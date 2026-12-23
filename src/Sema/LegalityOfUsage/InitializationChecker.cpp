@@ -926,6 +926,18 @@ bool InitializationChecker::HasEnclosingMemberFunction(const Expr& expr) const
         Is<InheritableDecl>(StaticAs<ASTKind::FUNC_DECL>(sym->node)->outerDecl);
 }
 
+bool InitializationChecker::CheckIllegalSuperMemberInInitializer(
+    const MemberAccess& ma, const RefExpr& re, const Node& curStructNode)
+{
+    // CheckThisOrSuperInInitializer already diagnoses explicit super receivers.
+    if (!re.isThis || ma.target->astKind != ASTKind::VAR_DECL ||
+        ma.target->outerDecl.get() == &curStructNode || HasEnclosingMemberFunction(ma)) {
+        return true;
+    }
+    diag.Diagnose(ma, DiagKind::sema_illegal_usage_of_super_member, ma.target->identifier.Val());
+    return false;
+}
+
 bool InitializationChecker::CheckInitInMemberAccess(MemberAccess& ma)
 {
     bool res = CheckInitInExpr(ma.baseExpr.get());
@@ -937,10 +949,7 @@ bool InitializationChecker::CheckInitInMemberAccess(MemberAccess& ma)
     if (auto re = GetThisOrSuper(ma.baseExpr.get()); re && ma.target->outerDecl &&
         !ma.target->TestAttr(Attribute::STATIC) && curStructOfMemberAccess &&
         curStructOfMemberAccess->node->IsStructOrClassDecl()) {
-        // CheckThisOrSuperInInitializer already diagnoses explicit super receivers.
-        if (re->isThis && ma.target->astKind == ASTKind::VAR_DECL &&
-            ma.target->outerDecl != curStructOfMemberAccess->node && !HasEnclosingMemberFunction(ma)) {
-            diag.Diagnose(ma, DiagKind::sema_illegal_usage_of_super_member, ma.target->identifier.Val());
+        if (!CheckIllegalSuperMemberInInitializer(ma, *re, *curStructOfMemberAccess->node)) {
             return false;
         }
         // Check illegal `this.member` access
