@@ -937,9 +937,9 @@ bool InitializationChecker::CheckInitInMemberAccess(MemberAccess& ma)
     if (auto re = GetThisOrSuper(ma.baseExpr.get()); re && ma.target->outerDecl &&
         !ma.target->TestAttr(Attribute::STATIC) && curStructOfMemberAccess &&
         curStructOfMemberAccess->node->IsStructOrClassDecl()) {
-        // Field initializers run before super(). Qualifying an inherited field does not make it available.
-        if (ma.target->astKind == ASTKind::VAR_DECL && ma.target->outerDecl != curStructOfMemberAccess->node &&
-            !HasEnclosingMemberFunction(ma)) {
+        // CheckThisOrSuperInInitializer already diagnoses explicit super receivers.
+        if (re->isThis && ma.target->astKind == ASTKind::VAR_DECL &&
+            ma.target->outerDecl != curStructOfMemberAccess->node && !HasEnclosingMemberFunction(ma)) {
             diag.Diagnose(ma, DiagKind::sema_illegal_usage_of_super_member, ma.target->identifier.Val());
             return false;
         }
