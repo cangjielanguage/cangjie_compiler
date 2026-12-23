@@ -2567,48 +2567,13 @@ void CollectGenericParam(const FuncDecl& funcDecl, Ptr<FuncDecl> desugared)
     if (!funcDecl.funcBody || !funcDecl.funcBody->generic || funcDecl.funcBody->generic->typeParameters.empty()) {
         return;
     }
-    OwnedPtr<Generic> generic = MakeOwnedNode<Generic>();
-    int typeParamIdx = 0;
-    // Rename the type param decl: <T, P> ===> <T$0, P$1>.
-    std::map<std::string, std::string> orig2New;
-    for (auto& param : std::as_const(funcDecl.funcBody->generic->typeParameters)) {
-        OwnedPtr<GenericParamDecl> tp = MakeOwnedNode<GenericParamDecl>();
-        tp->identifier = param->identifier + "$" + std::to_string(typeParamIdx++);
-        tp->outerDecl = desugared;
-        // If the generic parameter name same as outerDecl's, the outerDecl's will be shadowed.
-        orig2New.emplace(param->identifier, tp->identifier);
-        generic->typeParameters.emplace_back(std::move(tp));
-    }
-    for (auto& constraint : std::as_const(funcDecl.funcBody->generic->genericConstraints)) {
-        auto gc = MakeOwnedNode<GenericConstraint>();
-        CopyBasicInfo(constraint.get(), gc.get());
-        auto& constraintType = constraint->type;
-        auto rt = MakeOwnedNode<RefType>();
-        rt->ref.identifier = orig2New[constraintType->ref.identifier];
-        gc->type = std::move(rt);
-        for (auto& upperBound : std::as_const(constraint->upperBounds)) {
-            auto ub = ASTCloner::Clone(upperBound.get());
-            gc->upperBounds.emplace_back(std::move(ub));
-        }
-        generic->genericConstraints.emplace_back(std::move(gc));
+    // The default argument function has its own scope. Keep names intact so nested declarations
+    // can shadow type parameters during normal name resolution.
+    auto generic = CloneGeneric(*funcDecl.funcBody->generic);
+    for (auto& param : generic->typeParameters) {
+        param->outerDecl = desugared;
     }
     desugared->funcBody->generic = std::move(generic);
-    auto replacesTypeParams = [&orig2New](Ptr<Node> node) {
-        // Replaces the name of all generic declaration references, which can only be refer node.
-        if (auto rt = DynamicCast<RefType>(node)) {
-            auto found = orig2New.find(rt->ref.identifier);
-            if (found != orig2New.end()) {
-                rt->ref.identifier = found->second;
-            }
-        } else if (auto re = DynamicCast<RefExpr>(node)) {
-            auto found = orig2New.find(re->ref.identifier);
-            if (found != orig2New.end()) {
-                re->ref.identifier = found->second;
-            }
-        }
-        return VisitAction::WALK_CHILDREN;
-    };
-    Walker(desugared, replacesTypeParams).Walk();
     desugared->EnableAttr(Attribute::GENERIC);
 }
 #endif
@@ -2622,7 +2587,7 @@ void CollectGenericParam(const FuncDecl& funcDecl, Ptr<FuncDecl> desugared)
  * class A<T> {
  *     // chir will generic apply for 'b' when call 'foo', like 'foo<Int64>(a, b.0<Int64>(a))'
  *     func foo<R>(a: T, b: T) {}
- *     func b.1<R$0>(a: T) {
+ *     func b.1<R>(a: T) {
  *         return a
  *     }
  * }
