@@ -18,7 +18,6 @@
 #include <numeric>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "cangjie/Basic/Print.h"
@@ -26,51 +25,50 @@
 namespace {
 #define BACKEND(backend) Cangjie::Options::Backend::backend
 #define GROUP(group) Cangjie::Options::Group::group
-#define PREDEFVALUE(NAME, VALUE) std::vector<Cangjie::Options::OptionValue> NAME = VALUE
-#define VALUE(VALUE, HELPTEXT, BACKENDS, GROUPS)                                                                       \
-    Cangjie::Options::OptionValue{std::string(VALUE), std::string(HELPTEXT), BACKENDS, GROUPS}
+#define PREDEFVALUE(NAME, VALUES) constexpr Cangjie::Options::OptionValue NAME[] = VALUES
+#define VALUE(VALUE, HELPTEXT, BACKENDS, GROUPS) {VALUE, HELPTEXT, BACKENDS, GROUPS}
 #include "cangjie/Option/Options.inc"
 #undef VALUE
 #undef PREDEFVALUE
-const std::vector<Cangjie::OptionTable::OptionInfo> INFO_LIST = {
-#define OPTION(NAME, id, KIND, BACKENDS, GROUPS, ALIAS, FLAGS, OCCURRENCE, HELPTEXT)                                   \
-    {NAME, static_cast<uint16_t>(Cangjie::Options::ID::id), Cangjie::Options::Kind::KIND, BACKENDS, GROUPS, ALIAS,     \
-        FLAGS, Cangjie::Options::Occurrence::OCCURRENCE, HELPTEXT},
-#include "cangjie/Option/Options.inc"
-#undef OPTION
-};
-#undef GROUP
-#undef BACKEND
 } // namespace
 
-const std::vector<Cangjie::Options::OptionValue>& Cangjie::Options::GetPredefinedValues(Cangjie::Options::ID id)
-{
-    static const std::unordered_map<uint16_t, std::vector<Cangjie::Options::OptionValue>> predefinedValues = [] {
-        std::unordered_map<uint16_t, std::vector<Cangjie::Options::OptionValue>> values;
-        for (const auto& info : INFO_LIST) {
-            if (!info.values.empty()) {
-                values.emplace(info.id, info.values);
-            }
-        }
-        return values;
-    }();
-    static const std::vector<Cangjie::Options::OptionValue> empty;
-    auto it = predefinedValues.find(static_cast<uint16_t>(id));
-    return it != predefinedValues.end() ? it->second : empty;
-}
+constexpr Cangjie::OptionTable::InfoTable Cangjie::OptionTable::optionInfos = {{
+#define OPTION(NAME, id, KIND, BACKENDS, GROUPS, ALIAS, FLAGS, OCCURRENCE, HELPTEXT) \
+    {NAME, Options::ID::id, Options::Kind::KIND, BACKENDS, GROUPS, ALIAS, FLAGS, \
+        Options::Occurrence::OCCURRENCE, HELPTEXT},
+#include "cangjie/Option/Options.inc"
+#undef OPTION
+}};
+#undef GROUP
+#undef BACKEND
 
 using namespace Cangjie;
 using namespace Cangjie::Options;
 
-static bool CheckValueInFlags(const std::string& value, const OptionTable::OptionInfo& info)
-{
-    auto optionValues = info.GetOptionValues();
-    if (!optionValues.empty()) {
-        return std::any_of(optionValues.begin(), optionValues.end(), [value](auto item) {
-            return item.value == value;
-            });
+// ID and optionInfos are generated in the same order from Options.inc.
+static_assert([] {
+    size_t index = 0;
+    for (const auto& info : OptionTable::optionInfos) {
+        if (static_cast<size_t>(info.id) != index++) {
+            return false;
+        }
     }
     return true;
+}());
+
+OptionValues Cangjie::Options::GetPredefinedValues(ID id)
+{
+    const auto index = static_cast<size_t>(id);
+    if (index >= OptionTable::optionInfos.size()) {
+        return {};
+    }
+    return OptionTable::optionInfos[index].values;
+}
+
+static bool CheckValueInFlags(const std::string& value, const OptionTable::OptionInfo& info)
+{
+    return info.values.empty() || std::any_of(info.values.begin(), info.values.end(),
+        [&value](const auto& item) { return item.value == value; });
 }
 
 static void ReportInvalidOptionValue(const OptionTable::OptionInfo& info, const std::string& value)
@@ -104,19 +102,27 @@ std::pair<std::string, std::optional<std::string>> OptionTable::ParseArgumentNam
     return std::make_pair(argName, std::nullopt);
 }
 
+bool OptionTable::IsEnabled(const OptionInfo& info) const
+{
+#ifdef CANGJIE_VISIBLE_OPTIONS_ONLY
+    if (!info.BelongsGroup(Group::VISIBLE)) {
+        return false;
+    }
+#endif
+    if (!info.BelongsGroup(Group::GLOBAL) && !info.BelongsGroup(frontendMode ? Group::FRONTEND : Group::DRIVER)) {
+        return false;
+    }
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+    return info.BelongsToBackend(Backend::CJNATIVE);
+#else
+    return info.BelongsToBackend(Backend::ALL);
+#endif
+}
+
 bool OptionTable::ShouldArgumentBeRecognized(
     const std::string& argName, bool hasValue, const OptionTable::OptionInfo& i)
 {
-#ifdef CANGJIE_VISIBLE_OPTIONS_ONLY
-    if (std::count(i.groups.begin(), i.groups.end(), Options::Group::VISIBLE) == 0) {
-        return false;
-    };
-#endif
-    if (argName != i.name && argName != (i.alias ? i.alias : "")) {
-        return false;
-    }
-    if (!BelongsTo(enabledBackends, i.backends, Options::Backend::ALL) ||
-        !BelongsTo(enabledGroups, i.groups, Options::Group::GLOBAL)) {
+    if ((argName != i.name && argName != (i.alias ? i.alias : "")) || !IsEnabled(i)) {
         return false;
     }
     if (i.kind == Kind::FLAG_WITH_ARG && hasValue) {
@@ -135,32 +141,28 @@ std::optional<OptionArgInstance> OptionTable::ParseOptionArg(const std::string& 
     std::optional<std::string> maybeValue;
     std::tie(argName, maybeValue) = ParseArgumentName(argStr);
 
-    // We first iterate entire INFO_LIST and look for an option exactly matching the argument name.
-    auto result = std::find_if(INFO_LIST.begin(), INFO_LIST.end(), [&argName, hasValue = maybeValue.has_value(), this]
-        (const OptionTable::OptionInfo& i) { return ShouldArgumentBeRecognized(argName, hasValue, i); });
+    // Look for an exact match before checking prefixes.
+    auto result = std::find_if(optionInfos.begin(), optionInfos.end(), [&](const OptionInfo& info) {
+        return ShouldArgumentBeRecognized(argName, maybeValue.has_value(), info);
+    });
 
     auto value = maybeValue.value_or("");
 
     // According to GNU argument syntax conventions, an option and its argument may or may not appear as
     // separate tokens (This rule is only applied to single alphanumeric character options). For example,
     // '-oa.out' should be equivalent to '-o a.out'.
-    // Here we iterate INFO_LIST again if there is no exact match. If the prefix of the argument matches
+    // Here we iterate optionInfos again if there is no exact match. If the prefix of the argument matches
     // any option alias, we will take the argument as the option matched.
     bool isSeparatedOptionWithoutSpace = false;
-    if (result == std::end(INFO_LIST)) {
-        result = std::find_if(INFO_LIST.begin(), INFO_LIST.end(), [&argStr, this] (const OptionTable::OptionInfo& i) {
-#ifdef CANGJIE_VISIBLE_OPTIONS_ONLY
-            if (std::count(i.groups.begin(), i.groups.end(), Options::Group::VISIBLE) == 0) {
+    if (result == std::end(optionInfos)) {
+        result = std::find_if(optionInfos.begin(), optionInfos.end(), [&argStr, this](const OptionInfo& i) {
+            if (!IsEnabled(i)) {
                 return false;
-            };
-#endif
-            auto shouldArgumentBeRecognized = BelongsTo(enabledBackends, i.backends, Options::Backend::ALL) &&
-                BelongsTo(enabledGroups, i.groups, Options::Group::GLOBAL);
-            return shouldArgumentBeRecognized && ((i.kind == Kind::SEPARATED &&
-                i.alias && argStr.find(i.alias, 0) == 0) ||
-                (i.kind == Kind::CONTINOUS && argStr.find(i.name, 0) == 0));
+            }
+            return (i.kind == Kind::SEPARATED && i.alias && argStr.find(i.alias, 0) == 0) ||
+                (i.kind == Kind::CONTINOUS && argStr.find(i.name, 0) == 0);
         });
-        if (result != std::end(INFO_LIST)) {
+        if (result != std::end(optionInfos)) {
             isSeparatedOptionWithoutSpace = true;
             // In the case of SEPARATED option which takes this branch, alias must be defined.
             argName = result->kind == Kind::SEPARATED ? result->alias : result->name;
@@ -168,7 +170,7 @@ std::optional<OptionArgInstance> OptionTable::ParseOptionArg(const std::string& 
         }
     }
 
-    if (result == std::end(INFO_LIST)) {
+    if (result == std::end(optionInfos)) {
         Errorf("invalid option: '%s'.\n", argName.c_str());
         return std::nullopt;
     }
@@ -298,7 +300,7 @@ void OptionTable::PrintInfo(const OptionInfo& info, Options::Backend backend, bo
     }
     std::string desc(info.help);
 
-    if (std::count(info.groups.begin(), info.groups.end(), Options::Group::STABLE) == 0) {
+    if (!info.BelongsGroup(Options::Group::STABLE)) {
         desc += " (Experimental)";
     }
 
@@ -311,22 +313,22 @@ void OptionTable::PrintInfo(const OptionInfo& info, Options::Backend backend, bo
 
     for (const Options::OptionValue& optionValue : info.values) {
 #if defined(CANGJIE_VISIBLE_OPTIONS_ONLY)
-        if (std::count(optionValue.groups.begin(), optionValue.groups.end(), Options::Group::VISIBLE) == 0) {
+        if (!optionValue.groups.Contains(Options::Group::VISIBLE)) {
             continue;
         }
 #endif
-        if (std::count(optionValue.backends.begin(), optionValue.backends.end(), Options::Backend::ALL) == 0 &&
-            std::count(optionValue.backends.begin(), optionValue.backends.end(), backend) == 0) {
+        if (!optionValue.Supports(backend)) {
             continue;
         }
-        if (std::count(optionValue.groups.begin(), optionValue.groups.end(), Options::Group::STABLE) == 0 &&
-            !showExperimental) {
+        if (!showExperimental && !optionValue.groups.Contains(Options::Group::STABLE)) {
             continue;
         }
         // 2 space indent for values
-        std::string value = "  <value>=" + optionValue.value;
-        std::string help = "  " + optionValue.help;
-        if (std::count(optionValue.groups.begin(), optionValue.groups.end(), Options::Group::STABLE) == 0) {
+        std::string value{"  <value>="};
+        value += optionValue.value;
+        std::string help{"  "};
+        help += optionValue.help;
+        if (!optionValue.groups.Contains(Options::Group::STABLE)) {
             help += " (Experimental)";
         }
         PrintCommandDesc(value, help, OPTION_WIDTH);
@@ -335,10 +337,6 @@ void OptionTable::PrintInfo(const OptionInfo& info, Options::Backend backend, bo
 
 void OptionTable::Usage(Options::Backend backend, std::set<Options::Group> groups, bool showExperimental)
 {
-    if (optionInfos.empty()) {
-        return;
-    }
-
     const std::string usage = "Usage:";
     Println(usage);
     PrintIndentOnly(static_cast<unsigned int>(usage.size()), 1);
@@ -351,7 +349,7 @@ void OptionTable::Usage(Options::Backend backend, std::set<Options::Group> group
     Println("Options:");
     for (const auto& info : optionInfos) {
 #if defined(CANGJIE_VISIBLE_OPTIONS_ONLY)
-        bool doPrint = std::count(info.groups.begin(), info.groups.end(), Options::Group::VISIBLE) != 0;
+        bool doPrint = info.BelongsGroup(Options::Group::VISIBLE);
 #else
         bool doPrint = true;
 #endif
@@ -364,6 +362,6 @@ void OptionTable::Usage(Options::Backend backend, std::set<Options::Group> group
 namespace Cangjie {
 std::unique_ptr<OptionTable> CreateOptionTable(bool frontendMode)
 {
-    return std::make_unique<OptionTable>(INFO_LIST, frontendMode);
+    return std::make_unique<OptionTable>(frontendMode);
 }
 } // namespace Cangjie

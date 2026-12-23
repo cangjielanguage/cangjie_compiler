@@ -274,27 +274,11 @@ public:
     using FrontendOptions::ParseOption;
 };
 
-/**
- * Builds the metadata an OptionArgInstance needs.
- *
- * The frontend-only flags (--dump-tokens, --dump-symbols, --typecheck, -d,
- * --deserialize-chir-and-dump) are declared in the FRONTEND group without GROUP(VISIBLE), so the
- * default build (CANGJIE_VISIBLE_OPTIONS_ONLY=ON) drops them from the recognised option list
- * entirely and no command line can reach them. Driving ParseOption with a hand-built OptionInfo
- * keeps this test meaningful in both build configurations - only the ID is consulted by the
- * action table under test.
- */
-OptionTable::OptionInfo MakeOptionInfo(Options::ID id, const std::string& name)
-{
-    return OptionTable::OptionInfo{name, static_cast<uint16_t>(id), Options::Kind::FLAG,
-        {Options::Backend::ALL}, {Options::Group::FRONTEND}, nullptr, {},
-        Options::Occurrence::MULTIPLE_OCCURRENCE, "", Options::Visibility::VISIBLE};
-}
-
+// Exercise the action table directly so frontend-only options also work in visible-only builds.
 bool ParseAction(ExposedFrontendOptions& opts, Options::ID id, const std::string& name,
     const std::string& value = "")
 {
-    const OptionTable::OptionInfo info = MakeOptionInfo(id, name);
+    const auto& info = OptionTable::optionInfos.at(static_cast<size_t>(id));
     OptionArgInstance arg(info, name, value);
     auto res = opts.ParseOption(arg);
     return res.has_value() && res.value();

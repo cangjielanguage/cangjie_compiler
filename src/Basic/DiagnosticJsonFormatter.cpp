@@ -225,17 +225,7 @@ std::string DiagnosticJsonFormatter::FormatDiagnosticToJson(const Diagnostic& d,
     std::string diagsJsonStr = Whitespace(deep * INDENT_WIDTH) + "{\n";
     ++deep;
     diagsJsonStr += Whitespace(deep * INDENT_WIDTH) + "\"DiagKind\": \"";
-    if (d.isRefactor && !d.isConvertedToRefactor) {
-        if (static_cast<size_t>(d.rKind) < RE_DIAG_KIND_STR_SIZE) {
-            diagsJsonStr +=
-                StringConvertor::EscapeToJsonString(std::string(RE_DIAG_KIND_STR[static_cast<size_t>(d.rKind)]));
-        }
-    } else {
-        if ((static_cast<size_t>(d.kind) < DIAG_KIND_STR_SIZE)) {
-            diagsJsonStr +=
-                StringConvertor::EscapeToJsonString(std::string(DIAG_KIND_STR[static_cast<size_t>(d.kind)]));
-        }
-    }
+    diagsJsonStr += StringConvertor::EscapeToJsonString(std::string{d.GetDiagKindName()});
 
     diagsJsonStr += "\",\n" + Whitespace(deep * INDENT_WIDTH) + "\"Severity\": \"";
     CJC_ASSERT(d.diagSeverity == DiagSeverity::DS_ERROR || d.diagSeverity == DiagSeverity::DS_WARNING);
@@ -246,15 +236,7 @@ std::string DiagnosticJsonFormatter::FormatDiagnosticToJson(const Diagnostic& d,
     }
 
     diagsJsonStr += "\",\n" + Whitespace(deep * INDENT_WIDTH) + "\"WarnGroup\": \"";
-    if (d.warnGroup == WarnGroup::NONE) {
-        diagsJsonStr += "none";
-    } else if (d.warnGroup == WarnGroup::UNGROUPED) {
-        diagsJsonStr += "ungrouped";
-    } else {
-        CJC_ASSERT(static_cast<unsigned>(d.warnGroup) < WARN_GROUP_DESCRS_SIZE);
-        diagsJsonStr +=
-            StringConvertor::EscapeToJsonString(std::string(warnGroupDescrs[static_cast<unsigned>(d.warnGroup)]));
-    }
+    diagsJsonStr += StringConvertor::EscapeToJsonString(std::string{d.GetWarnGroupDescription()});
 
     diagsJsonStr += "\",\n" + Whitespace(deep * INDENT_WIDTH) + "\"DiagCategory\": \"";
     CJC_ASSERT(CATE_TO_STR.find(d.diagCategory) != CATE_TO_STR.end());
