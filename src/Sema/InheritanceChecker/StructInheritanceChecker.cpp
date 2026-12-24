@@ -982,8 +982,23 @@ void StructInheritanceChecker::CheckIncompleteOverrideOrImplOfExtend(
 }
 #endif
 
+void StructInheritanceChecker::DiagnoseSuperPropertyConflict(const MemberSignature& member)
+{
+    DiagnosePropertyMutabilityConflict(member, *checkingDecls.back());
+    auto decl = DynamicCast<const ClassDecl*>(checkingDecls.back());
+    if (!decl) {
+        return;
+    }
+    for (const auto& base : decl->inheritedTypes) {
+        if (base && base->GetTy().IsCorrect() && base->GetTy()->IsClass()) {
+            reportedSuperPropConflicts.emplace(base.get(), member.decl->identifier.Val());
+            return;
+        }
+    }
+}
+
 void StructInheritanceChecker::CheckInheritedInterfaces(
-    const MemberSignature& interface, const MemberMap& implDecls) const
+    const MemberSignature& interface, const MemberMap& implDecls)
 {
     auto identifier = interface.decl->identifier;
     auto foundMembers = implDecls.equal_range(identifier);
@@ -997,7 +1012,7 @@ void StructInheritanceChecker::CheckInheritedInterfaces(
             if (!CheckPropImplRelation(interface, child)) {
                 CheckInheritedPropOverload(interface, child);
             } else if (child.conflictingProp) {
-                DiagnosePropertyMutabilityConflict(child, *checkingDecls.back());
+                DiagnoseSuperPropertyConflict(child);
             } else {
                 CheckInheritanceForInterface(interface, child);
                 CheckPropertyInheritance(interface, child);

@@ -43,8 +43,10 @@ MemberFuncsWithInstTys OverrideFunctionResolver::GetInstMemberFuncWithInstTy(
     }
 
     MemberFuncsWithInstTys allExtendFuncs;
+    auto instBaseTypeArgs = typeManager->GetTypeArgs(*instBaseTy);
     for (auto& ed : extendDecls) {
-        if (!ed || ed->TestAttr(AST::Attribute::GENERIC_INSTANTIATED)) {
+        if (!ed || ed->TestAttr(AST::Attribute::GENERIC_INSTANTIATED) ||
+            !typeManager->CheckGenericDeclInstantiation(ed, instBaseTypeArgs)) {
             continue;
         }
         MemberFuncsWithInstTys extendFuncs;
