@@ -8494,10 +8494,10 @@ index 2e368accb..0bafdcb4b 100644
    lldb::StackFrameSP GetFrameSP() const;
 diff --git a/lldb/include/lldb/API/SBMixedArkTSDebugger.h b/lldb/include/lldb/API/SBMixedArkTSDebugger.h
 new file mode 100644
-index 000000000..c7e2e290f
+index 000000000..c937a4b67
 --- /dev/null
 +++ b/lldb/include/lldb/API/SBMixedArkTSDebugger.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,52 @@
 +//===-- SBMixedArkTSDebugger.h -------------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
@@ -8518,6 +8518,10 @@ index 000000000..c7e2e290f
 +class LLDB_API SBMixedArkTSDebugger {
 +public:
 +  SBMixedArkTSDebugger();
++
++  SBMixedArkTSDebugger(const SBMixedArkTSDebugger &rhs);
++
++  SBMixedArkTSDebugger &operator=(const SBMixedArkTSDebugger &rhs);
 +
 +  SBMixedArkTSDebugger(const lldb::SBTarget &rhs);
 +
@@ -8540,13 +8544,12 @@ index 000000000..c7e2e290f
 +  lldb::SBData OperateDebugMessage(const char *message, SBError &er);
 +
 +private:
-+  lldb_private::MixedArkTSDebugger* m_opaque_ptr;
++  lldb_private::MixedArkTSDebugger* m_opaque_ptr = nullptr;
 +};
 +
 +} // namespace lldb
 +
 +#endif // LLDB_API_SBMIXEDARKTSDEBUGGER_H
-\ No newline at end of file
 diff --git a/lldb/include/lldb/API/SBProcess.h b/lldb/include/lldb/API/SBProcess.h
 index 49b325686..a011982cf 100644
 --- a/lldb/include/lldb/API/SBProcess.h
@@ -10565,10 +10568,10 @@ index ea9c2bb74..f146b05ca 100644
          if (name == nullptr) {
 diff --git a/lldb/source/API/SBMixedArkTSDebugger.cpp b/lldb/source/API/SBMixedArkTSDebugger.cpp
 new file mode 100644
-index 000000000..ae763af7f
+index 000000000..059569dcd
 --- /dev/null
 +++ b/lldb/source/API/SBMixedArkTSDebugger.cpp
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,81 @@
 +//===-- SBMixedArkTSDebugger.cpp -----------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
@@ -10594,6 +10597,26 @@ index 000000000..ae763af7f
 +  LLDB_INSTRUMENT_VA(this);
 +}
 +
++SBMixedArkTSDebugger::SBMixedArkTSDebugger(const SBMixedArkTSDebugger &rhs)
++    : m_opaque_ptr(rhs.m_opaque_ptr
++                       ? new MixedArkTSDebugger(*rhs.m_opaque_ptr)
++                       : nullptr) {
++  LLDB_INSTRUMENT_VA(this, rhs);
++}
++
++SBMixedArkTSDebugger &
++SBMixedArkTSDebugger::operator=(const SBMixedArkTSDebugger &rhs) {
++  LLDB_INSTRUMENT_VA(this, rhs);
++  if (this != &rhs) {
++    auto *replacement = rhs.m_opaque_ptr
++                            ? new MixedArkTSDebugger(*rhs.m_opaque_ptr)
++                            : nullptr;
++    delete m_opaque_ptr;
++    m_opaque_ptr = replacement;
++  }
++  return *this;
++}
++
 +SBMixedArkTSDebugger::SBMixedArkTSDebugger(const lldb::SBTarget &rhs)
 +    : m_opaque_ptr(new MixedArkTSDebugger(rhs.GetSP())) {
 +  LLDB_INSTRUMENT_VA(this, rhs);
@@ -10614,15 +10637,22 @@ index 000000000..ae763af7f
 +lldb::SBData SBMixedArkTSDebugger::GetBackTrace(SBError &er) {
 +  LLDB_INSTRUMENT_VA(this, er);
 +
++  if (!m_opaque_ptr) {
++    er.SetErrorString("invalid mixed ArkTS debugger");
++    return SBData();
++  }
 +  return SBData(m_opaque_ptr->GetCurrentThreadBackTrace(er.ref()));
 +}
 +
 +lldb::SBData SBMixedArkTSDebugger::OperateDebugMessage(const char *message, SBError &er) {
 +  LLDB_INSTRUMENT_VA(this, er);
 +
++  if (!m_opaque_ptr) {
++    er.SetErrorString("invalid mixed ArkTS debugger");
++    return SBData();
++  }
 +  return SBData(m_opaque_ptr->GetCurrentThreadOperateDebugMessageResult(message, er.ref()));
 +}
-\ No newline at end of file
 diff --git a/lldb/source/API/SBProcess.cpp b/lldb/source/API/SBProcess.cpp
 index 27593559b..f848c59b3 100644
 --- a/lldb/source/API/SBProcess.cpp
@@ -33477,7 +33507,7 @@ index 19e00e111..324854824 100644
      if (llvm::Expected<APFloat::opStatus> op =
              f.convertFromString(value_str, APFloat::rmNearestTiesToEven)) {
 diff --git a/lldb/source/Version/Version.cpp b/lldb/source/Version/Version.cpp
-index b391fe1ea..5995a101e 100644
+index b391fe1ea..0fdd55f0e 100644
 --- a/lldb/source/Version/Version.cpp
 +++ b/lldb/source/Version/Version.cpp
 @@ -4,6 +4,12 @@
@@ -33533,7 +33563,7 @@ index b391fe1ea..5995a101e 100644
        g_version_str += "\n  llvm revision ";
        g_version_str += llvm_rev;
      }
-+    g_version_str += "\n  cangjie 1.3.0-alpha.14";
++    g_version_str += "\n  cangjie 1.3.0-alpha.15";
    }
  
    return g_version_str.c_str();
@@ -39298,10 +39328,10 @@ index 000000000..a4dad33f4
 +#endif // LLVM_TRANSFORMS_SCALAR_FILL_CJ_METADATA_H
 diff --git a/llvm/include/llvm/Transforms/Scalar/CJGCInstrReplace.h b/llvm/include/llvm/Transforms/Scalar/CJGCInstrReplace.h
 new file mode 100644
-index 000000000..b8c108ae8
+index 000000000..f2fa5caed
 --- /dev/null
 +++ b/llvm/include/llvm/Transforms/Scalar/CJGCInstrReplace.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,53 @@
 +//===- CJGCInstrReplace.h - -----------------------------------------*- C++
 +//-*-===//
 +//
@@ -39343,6 +39373,14 @@ index 000000000..b8c108ae8
 +  SmallVector<CallBase *, 4> GCWriteRefs;
 +  SmallDenseMap<Intrinsic::ID, SmallVector<CallBase *, 4> *> GCInstrDispatchMap;
 +};
++
++class StoreInst;
++
++/// Return true if \p SI is a Cangjie write barrier, i.e. cj-gcinstr-restore
++/// turns it back into a cj_gcwrite_ref call. Such a store has to stay a store:
++/// folding it into a memset or memcpy would drop the barrier, and with it the
++/// SATB record of the reference it overwrites.
++bool isCangjieWriteBarrierStore(const StoreInst *SI);
 +
 +} // end namespace llvm
 +
@@ -42562,7 +42600,7 @@ index 20a905e04..6c6e3b2c2 100644
        if (!F->isDeclaration())
          Callback(*F);
 diff --git a/llvm/lib/Analysis/Loads.cpp b/llvm/lib/Analysis/Loads.cpp
-index 938d950e6..a3b0ae5e7 100644
+index 938d950e6..b60ebc736 100644
 --- a/llvm/lib/Analysis/Loads.cpp
 +++ b/llvm/lib/Analysis/Loads.cpp
 @@ -20,12 +20,20 @@
@@ -42586,7 +42624,7 @@ index 938d950e6..a3b0ae5e7 100644
  static bool isAligned(const Value *Base, const APInt &Offset, Align Alignment,
                        const DataLayout &DL) {
    Align BA = Base->getPointerAlignment(DL);
-@@ -34,6 +42,151 @@ static bool isAligned(const Value *Base, const APInt &Offset, Align Alignment,
+@@ -34,6 +42,157 @@ static bool isAligned(const Value *Base, const APInt &Offset, Align Alignment,
    return BA >= Alignment && !(Offset & (APAlign - 1));
  }
  
@@ -42725,6 +42763,12 @@ index 938d950e6..a3b0ae5e7 100644
 +                                     const DominatorTree *DT) {
 +  if (!DT || !CtxI)
 +    return false;
++  // A dynamically indexed AS1 GEP may depend on a bounds check that does not
++  // dominate CtxI. Do not use the CJ non-null shortcut to speculate it.
++  const auto *GEP = dyn_cast<GEPOperator>(V->stripPointerCasts());
++  if (GEP && GEP->getPointerAddressSpace() == 1U &&
++      !GEP->hasAllConstantIndices())
++    return false;
 +  if (isa<Instruction>(V) && V->getType()->isPointerTy()) {
 +    auto *Base = getUnderlyingObject(V);
 +    // If Base is a normal instruction, check whether the type of Base is in
@@ -42738,7 +42782,7 @@ index 938d950e6..a3b0ae5e7 100644
  /// Test if V is always a pointer to allocated and suitably aligned memory for
  /// a simple load or store.
  static bool isDereferenceableAndAlignedPointer(
-@@ -43,6 +196,9 @@ static bool isDereferenceableAndAlignedPointer(
+@@ -43,6 +202,9 @@ static bool isDereferenceableAndAlignedPointer(
      unsigned MaxDepth) {
    assert(V->getType()->isPointerTy() && "Base must be pointer");
  
@@ -62029,10 +62073,10 @@ index 8c77b6937..4e65ed2e2 100644
        F->addParamAttr(ArgNo, Attribute::NoAlias);
 diff --git a/llvm/lib/Transforms/IPO/CJPartialEscapeAnalysis.cpp b/llvm/lib/Transforms/IPO/CJPartialEscapeAnalysis.cpp
 new file mode 100644
-index 000000000..142f1599c
+index 000000000..c72161677
 --- /dev/null
 +++ b/llvm/lib/Transforms/IPO/CJPartialEscapeAnalysis.cpp
-@@ -0,0 +1,4342 @@
+@@ -0,0 +1,4406 @@
 +//===- CJPartialEscapeAnalysis.cpp - escape analysis for Cangjie ----------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -62061,6 +62105,7 @@ index 000000000..142f1599c
 +#include "llvm/Analysis/CallGraphSCCPass.h"
 +#include "llvm/Analysis/DomTreeUpdater.h"
 +#include "llvm/Analysis/LazyCallGraph.h"
++#include "llvm/Analysis/Loads.h"
 +#include "llvm/Analysis/LoopInfo.h"
 +#include "llvm/Analysis/PostDominators.h"
 +#include "llvm/Analysis/TargetTransformInfo.h"
@@ -62077,6 +62122,7 @@ index 000000000..142f1599c
 +#include "llvm/Transforms/Utils/Local.h"
 +
 +#include <algorithm>
++#include <limits>
 +
 +#define DEBUG_TYPE "escape-analysis"
 +using namespace llvm;
@@ -63539,6 +63585,40 @@ index 000000000..142f1599c
 +  return nullptr;
 +}
 +
++// A loop header PHI may keep an object alive across the next allocation.
++// Trace pointer operands within the loop: this excludes the initial value
++// and loop-invariant objects without relying on the other incoming edges.
++static void visitLoopCarriedAllocs(PHINode &PN, LoopInfo &LI,
++                                   function_ref<void(Instruction *)> Visit) {
++  Loop *L = LI.getLoopFor(PN.getParent());
++  if (!L || L->getHeader() != PN.getParent() || !PN.getType()->isPointerTy())
++    return;
++
++  SmallVector<Value *> Worklist{&PN};
++  SmallDenseSet<Instruction *> Visited;
++  while (!Worklist.empty()) {
++    auto *I = dyn_cast<Instruction>(Worklist.pop_back_val());
++    if (!I || !L->contains(I) || !Visited.insert(I).second)
++      continue;
++    if (getObjectVal(*I)) {
++      Visit(I);
++      continue;
++    }
++    // Prefer a locally forwarded reference. Otherwise conservatively follow
++    // the address (for example, a reference field pointing back to its owner).
++    if (auto *Load = dyn_cast<LoadInst>(I)) {
++      auto From = Load->getIterator();
++      if (Value *V = FindAvailableLoadedValue(Load, Load->getParent(), From)) {
++        Worklist.push_back(V);
++        continue;
++      }
++    }
++    for (Value *Op : I->operands())
++      if (Op->getType()->isPointerTy())
++        Worklist.push_back(Op);
++  }
++}
++
 +#ifndef NDEBUG
 +void doPrintFuncObjects(SmallVectorImpl<ObjectLocation *> &AllLocations) {
 +  for (unsigned i = 0; i < AllLocations.size(); i++) {
@@ -64147,6 +64227,14 @@ index 000000000..142f1599c
 +    for (unsigned Idx = 0; Idx < PI.getNumIncomingValues(); Idx++) {
 +      updateLoc(Loc, PI.getIncomingValue(Idx));
 +    }
++    LoopInfo &LI = LookupLoopInfo(*PI.getFunction());
++    visitLoopCarriedAllocs(PI, LI, [this, &PI](Instruction *I) {
++      auto *Source = getOrCreateLocation(I);
++      Source->Escaped = true;
++      Source->EscapedInst = &PI;
++      Source->EscapeState |= EscapeLoop;
++      escapeHeap(*Source);
++    });
 +    enqueueUsers(&PI);
 +  }
 +
@@ -64452,29 +64540,31 @@ index 000000000..142f1599c
 +static void countArrayOffsets(ArrayType *AT, SmallVectorImpl<uint64_t> &Offsets,
 +                              uint64_t BaseOff, const DataLayout &DL,
 +                              unsigned Left, unsigned Right) {
-+  uint32_t Size = AT->getNumElements();
++  uint64_t Size = AT->getNumElements();
 +  Type *ElementType = AT->getElementType();
++  uint64_t ElementSize = DL.getTypeAllocSize(ElementType).getFixedSize();
 +  if (Size == 0) { // Array type
-+    uint32_t ElementSize = DL.getTypeAllocSize(ElementType);
++    if (ElementSize == 0) {
++      return;
++    }
 +    Size = (Right + ElementSize - 1) / ElementSize;
 +  }
 +  if (isa<PointerType>(ElementType)) {
-+    for (unsigned Idx = 0; Idx < Size; Idx++) {
++    for (uint64_t Idx = 0; Idx < Size; Idx++) {
 +      uint64_t Off = BaseOff + Idx * 8;
 +      if (Off >= Left && Off < Right) {
 +        Offsets.push_back(Off);
 +      }
 +    }
 +  } else if (StructType *ArrayStruct = dyn_cast<StructType>(ElementType)) {
-+    uint32_t DerivedOffset = DL.getStructLayout(ArrayStruct)->getSizeInBytes();
-+    for (unsigned Idx = 0; Idx < Size; Idx++) {
++    uint64_t DerivedOffset = DL.getStructLayout(ArrayStruct)->getSizeInBytes();
++    for (uint64_t Idx = 0; Idx < Size; Idx++) {
 +      countRefOffsets(ArrayStruct, Offsets, BaseOff + Idx * DerivedOffset, DL,
 +                      Left, Right);
 +    }
 +  } else if (ArrayType *AET = dyn_cast<ArrayType>(ElementType)) {
-+    uint32_t DerivedOffset = DL.getTypeSizeInBits(ElementType);
-+    for (unsigned Idx = 0; Idx < Size; Idx++) {
-+      countArrayOffsets(AET, Offsets, BaseOff + Idx * DerivedOffset, DL, Left,
++    for (uint64_t Idx = 0; Idx < Size; Idx++) {
++      countArrayOffsets(AET, Offsets, BaseOff + Idx * ElementSize, DL, Left,
 +                        Right);
 +    }
 +  }
@@ -65090,9 +65180,23 @@ index 000000000..142f1599c
 +  return SpreadVisited.insert(BaseKey).second;
 +}
 +
++// Accumulate a GEP constant offset only when it still fits in int. Callers
++// treat larger offsets as unknown and take the conservative escape path.
++static bool addOffsetWithinIntRange(uint64_t AddOffset,
++                                    uint64_t &TotalOffset)
++{
++  if (AddOffset > static_cast<uint64_t>(std::numeric_limits<int>::max()) -
++                      TotalOffset) {
++    return false;
++  }
++  TotalOffset += AddOffset;
++  return true;
++}
++
 +Value *CJEscapeAnalysis::getBaseValue(Value *CV, int &Offset) {
 +  Offset = 0;
 +  bool InfoEscapeInfo = false;
++  uint64_t TotalOffset = 0;
 +  Value *V = CV;
 +  while (true) {
 +    if (auto *CI = dyn_cast<CastInst>(V)) {
@@ -65109,10 +65213,9 @@ index 000000000..142f1599c
 +    } else if (auto *GEPI = dyn_cast<GetElementPtrInst>(V)) {
 +      APInt GEPOffset(GEPI->getModule()->getDataLayout().getIndexSizeInBits(0),
 +                      0);
-+      if (GEPI->accumulateConstantOffset(GEPI->getModule()->getDataLayout(),
-+                                         GEPOffset)) {
-+        Offset += GEPOffset.getZExtValue();
-+      } else {
++      if (!GEPI->accumulateConstantOffset(GEPI->getModule()->getDataLayout(),
++                                          GEPOffset) ||
++          !addOffsetWithinIntRange(GEPOffset.getZExtValue(), TotalOffset)) {
 +        InfoEscapeInfo = true;
 +      }
 +      V = GEPI->getPointerOperand();
@@ -65124,6 +65227,8 @@ index 000000000..142f1599c
 +  }
 +  if (InfoEscapeInfo) {
 +    Offset = -1;
++  } else {
++    Offset = static_cast<int>(TotalOffset);
 +  }
 +  return V;
 +}
@@ -65962,6 +66067,9 @@ index 000000000..142f1599c
 +    if (!PN.getType()->isPointerTy()) {
 +      return;
 +    }
++    visitLoopCarriedAllocs(PN, *LI, [this, &PN](Instruction *I) {
++      setEscaped(GCPtr::create(I, *this, LI), PN.getParent());
++    });
 +    GCPtr *P = GCPtr::create(&PN, *this, LI);
 +    unsigned LD = P->LoopDepth;
 +    bool NeedEscapeInnerLoop = false;
@@ -74180,10 +74288,10 @@ index 000000000..f55d9b667
 +                "Cangjie Barriers Split", false, false)
 diff --git a/llvm/lib/Transforms/Scalar/CJDevirtualOpt.cpp b/llvm/lib/Transforms/Scalar/CJDevirtualOpt.cpp
 new file mode 100644
-index 000000000..7345f9a51
+index 000000000..fbfe83969
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJDevirtualOpt.cpp
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,540 @@
 +//===- CJDevirtualOpt.cpp - -------------------------------------*- C++ -*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -74528,6 +74636,20 @@ index 000000000..7345f9a51
 +      ExtensionDefData ED(EDGV);
 +      if (ED.WhereCondFn != nullptr) {
 +        continue;
++      }
++      if (K1.hasTypeTempate()) {
++        unsigned ArgNum = K1.getTypeArgNum();
++        if (!K0.hasTypeTempate() || ArgNum == 0 ||
++            K0.getTypeArgNum() != ArgNum)
++          continue;
++        if (K0.get(CIT_TYPE_ARG)->isNullValue() ||
++            K1.get(CIT_TYPE_ARG)->isNullValue())
++          continue;
++        bool SameArgs = true;
++        for (unsigned i = 0; i < ArgNum; ++i)
++          SameArgs &= K0.getTypeArg(i) == K1.getTypeArg(i);
++        if (!SameArgs)
++          continue;
 +      }
 +    } else if (K1.isFunction()) {
 +      Result = isFunctionSubType(K0, K1);
@@ -77079,10 +77201,10 @@ index 000000000..4ae782271
 +                false)
 diff --git a/llvm/lib/Transforms/Scalar/CJGCInstrReplace.cpp b/llvm/lib/Transforms/Scalar/CJGCInstrReplace.cpp
 new file mode 100644
-index 000000000..8983672b8
+index 000000000..9d5404b04
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJGCInstrReplace.cpp
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,173 @@
 +//===- CJGCInstrReplace.cpp - -----------------------------------------*- C++
 +//-*-===//
 +//
@@ -77119,6 +77241,25 @@ index 000000000..8983672b8
 +SmallDenseMap<Intrinsic::ID, StringRef> CJGCInstrReplace::GCIntrinsicIDToLabel =
 +    {{Intrinsic::cj_gcread_ref, CJGCInstrReplace::GC_READ_REF_IID},
 +     {Intrinsic::cj_gcwrite_ref, CJGCInstrReplace::GC_WRITE_REF_IID}};
++
++bool llvm::isCangjieWriteBarrierStore(const StoreInst *SI) {
++  if (SI->getMetadata(CJGCInstrReplace::GC_WRITE_REF_IID))
++    return true;
++
++  // cj-gcinstr-restore rebuilds the barrier from the operand types and never
++  // reads the metadata, so a barrier store that lost its metadata on the way
++  // is still restored. Match that contract: an addrspace(1) pointer stored
++  // into addrspace(1) memory of a gc "cangjie" function. A store into an
++  // alloca is not restored, and allocas are not in addrspace(1).
++  if (!SI->getFunction()->hasCangjieGC())
++    return false;
++  auto IsHeapPointer = [](Type *Ty) {
++    const auto *PtrTy = dyn_cast<PointerType>(Ty);
++    return PtrTy && PtrTy->getAddressSpace() == 1;
++  };
++  return IsHeapPointer(SI->getValueOperand()->getType()) &&
++         IsHeapPointer(SI->getPointerOperand()->getType());
++}
 +
 +PreservedAnalyses CJGCInstrReplace::run(Function &F,
 +                                        FunctionAnalysisManager &FAM) {
@@ -89113,10 +89254,10 @@ index 000000000..937421208
 +                "CJ Runtime Lowering", false, false)
 diff --git a/llvm/lib/Transforms/Scalar/CJSimpleOpt.cpp b/llvm/lib/Transforms/Scalar/CJSimpleOpt.cpp
 new file mode 100644
-index 000000000..1af9e1f5b
+index 000000000..19f6299af
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJSimpleOpt.cpp
-@@ -0,0 +1,955 @@
+@@ -0,0 +1,1079 @@
 +//===- CJSimpleOpt.cpp - Simple opt of cangjie -------------------*- C++-*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -89134,11 +89275,15 @@ index 000000000..1af9e1f5b
 +#include "llvm/Transforms/Scalar/CJSimpleOpt.h"
 +
 +#include "llvm/ADT/SetVector.h"
++#include "llvm/ADT/SmallPtrSet.h"
 +#include "llvm/ADT/Triple.h"
 +#include "llvm/Analysis/AliasAnalysis.h"
 +#include "llvm/Analysis/CFG.h"
++#include "llvm/Analysis/CaptureTracking.h"
 +#include "llvm/Analysis/PostDominators.h"
 +#include "llvm/Analysis/ValueTracking.h"
++#include "llvm/IR/CFG.h"
++#include "llvm/IR/DataLayout.h"
 +#include "llvm/IR/Dominators.h"
 +#include "llvm/IR/Function.h"
 +#include "llvm/IR/IRBuilder.h"
@@ -89146,6 +89291,7 @@ index 000000000..1af9e1f5b
 +#include "llvm/IR/Instruction.h"
 +#include "llvm/IR/InstrTypes.h"
 +#include "llvm/IR/Instructions.h"
++#include "llvm/IR/IntrinsicInst.h"
 +#include "llvm/IR/PatternMatch.h"
 +#include "llvm/IR/SafepointIRVerifier.h"
 +#include "llvm/Pass.h"
@@ -89161,8 +89307,10 @@ index 000000000..1af9e1f5b
 +// Call ret opt
 +struct CallRetState {
 +  Function *F;
++  DominatorTree &DT;
 +  PostDominatorTree &PDT;
-+  CallRetState(Function *F, PostDominatorTree &PDT) : F(F), PDT(PDT) {}
++  CallRetState(Function *F, DominatorTree &DT, PostDominatorTree &PDT)
++      : F(F), DT(DT), PDT(PDT) {}
 +
 +  class CallRetUnit {
 +  public:
@@ -89263,6 +89411,13 @@ index 000000000..1af9e1f5b
 +          !isPotentiallyReachable(CRU.CB, CRU.Memcpy)) {
 +        continue;
 +      }
++      // DST must live in this frame. Memory owned by the caller stays
++      // observable after this function returns, so the sret temp cannot be
++      // replaced by it.
++      Value *Base = getUnderlyingObject(CRU.DST);
++      if (!isa<AllocaInst>(Base)) {
++        continue;
++      }
 +      if (!isa<AllocaInst>(CRU.DST) && !isa<Argument>(CRU.DST) &&
 +          !isa<GetElementPtrInst>(CRU.DST)) {
 +        continue;
@@ -89281,6 +89436,19 @@ index 000000000..1af9e1f5b
 +
 +      if (!scanDstUses(CRU, DstUses) ||
 +          CRU.DST->getType() != CRU.CallRet->getType()) {
++        continue;
++      }
++      // Even a nounwind callee can access DST through an escaped pointer
++      // while writing the return slot.
++      if (PointerMayBeCapturedBefore(Base, /*ReturnCaptures=*/true,
++                                     /*StoreCaptures=*/true, CB, &DT,
++                                     /*IncludeI=*/true))
++        continue;
++
++      // The callee writes the sret slot before it may throw. After the
++      // replacement those writes land on DST, so DST must be dead on the
++      // exception path.
++      if (!isDSTDeadOnExceptionPath(CRU, Base, DstUses)) {
 +        continue;
 +      }
 +      Changed |= replaceCJCallRet(CRU, GEP, Memsets);
@@ -89311,6 +89479,114 @@ index 000000000..1af9e1f5b
 +          continue;
 +        }
 +        return false;
++      }
++    }
++    return true;
++  }
++
++  enum Kind { KIgnore, KUse, KKill };
++
++  class DstUseClassifier {
++    const DataLayout &DL;
++    Value *Base;
++    uint64_t ObjSize;
++    int64_t DstOffset = 0;
++    Value *DstBase;
++
++    bool fullyOverwritesDST(Value *Ptr, uint64_t WriteSize) const {
++      int64_t Offset = 0;
++      if (GetPointerBaseWithConstantOffset(Ptr, Offset, DL) != DstBase ||
++          Offset > DstOffset || WriteSize < ObjSize)
++        return false;
++      return uint64_t(DstOffset) - uint64_t(Offset) <= WriteSize - ObjSize;
++    }
++
++    bool isDisjoint(Value *Ptr, uint64_t Size) const {
++      int64_t Offset = 0;
++      Value *SrcBase = GetPointerBaseWithConstantOffset(Ptr, Offset, DL);
++      if (SrcBase != DstBase)
++        return SrcBase != Base && isa<AllocaInst, GlobalVariable>(SrcBase);
++      if (Offset < DstOffset)
++        return uint64_t(DstOffset) - uint64_t(Offset) >= Size;
++      return uint64_t(Offset) - uint64_t(DstOffset) >= ObjSize;
++    }
++
++  public:
++    DstUseClassifier(const CallRetUnit &CRU, Value *Base, const DataLayout &DL)
++        : DL(DL), Base(Base),
++          ObjSize(DL.getTypeAllocSize(CRU.CallRet->getAllocatedType())),
++          DstBase(GetPointerBaseWithConstantOffset(CRU.DST, DstOffset, DL)) {}
++
++    Kind classify(Instruction *I) const {
++      if (isa<BitCastInst, AddrSpaceCastInst, GetElementPtrInst,
++              DbgInfoIntrinsic>(I) || I->isLifetimeStartOrEnd())
++        return KIgnore;
++      if (auto *SI = dyn_cast<StoreInst>(I)) {
++        Type *Ty = SI->getValueOperand()->getType();
++        if (fullyOverwritesDST(SI->getPointerOperand(), DL.getTypeStoreSize(Ty)))
++          return KKill;
++      } else if (auto *MI = dyn_cast<MemIntrinsic>(I)) {
++        auto *Len = dyn_cast<ConstantInt>(MI->getLength());
++        if (!Len || Len->getValue().getActiveBits() > 64 ||
++            !fullyOverwritesDST(MI->getRawDest(), Len->getZExtValue()))
++          return KUse;
++        // A transfer may read the old value before overwriting it.
++        auto *MT = dyn_cast<MemTransferInst>(MI);
++        if (!MT || isDisjoint(MT->getRawSource(), Len->getZExtValue()))
++          return KKill;
++      }
++      return KUse;
++    }
++  };
++
++  // Check whether DST is dead at the unwind edge of the sret call. The callee
++  // writes the sret slot before it may throw, so the replacement is safe only
++  // when no read of DST is reachable from that edge. The caller guarantees
++  // that DST lives in this frame, so only reads inside this function matter.
++  bool isDSTDeadOnExceptionPath(CallRetUnit &CRU, Value *Base,
++                                const SetVector<Value *> &DstUses) {
++    if (CRU.CB->doesNotThrow())
++      return true;
++
++    auto *II = dyn_cast<InvokeInst>(CRU.CB);
++    if (!II)
++      return true;
++
++    DstUseClassifier Classifier(CRU, Base, F->getParent()->getDataLayout());
++
++    // Only paths carrying the old value reach the worklist. Stop each path
++    // at its first full overwrite and bound the work per invoke.
++    constexpr unsigned MaxBlocks = 64;
++    unsigned RemainingInsts = 256;
++    SmallPtrSet<BasicBlock *, 16> Visited;
++    SmallVector<BasicBlock *, 16> Worklist;
++    Visited.insert(II->getUnwindDest());
++    Worklist.push_back(II->getUnwindDest());
++    while (!Worklist.empty()) {
++      BasicBlock *BB = Worklist.pop_back_val();
++      bool Killed = false;
++      for (Instruction &I : *BB) {
++        if (!RemainingInsts)
++          return false;
++        --RemainingInsts;
++        if (!DstUses.contains(&I))
++          continue;
++        Kind K = Classifier.classify(&I);
++        if (K == KUse)
++          return false;
++        if (K == KKill) {
++          Killed = true;
++          break;
++        }
++      }
++      if (Killed)
++        continue;
++      for (BasicBlock *Succ : successors(BB)) {
++        if (Visited.insert(Succ).second) {
++          if (Visited.size() > MaxBlocks)
++            return false;
++          Worklist.push_back(Succ);
++        }
 +      }
 +    }
 +    return true;
@@ -89668,27 +89944,6 @@ index 000000000..1af9e1f5b
 +    return BI;
 +  }
 +
-+  bool isLoadFromArray(Value *Ptr, unsigned Times = 3) {
-+    auto IsArrayType = [](Type *Ty) {
-+      auto *ST = dyn_cast<StructType>(Ty);
-+      return ST && ST->hasName() &&
-+             (ST->getName().isCangjieArrayLayout() ||
-+              ST->getName().isCangjieArrayRecord());
-+    };
-+    if (Times == 0)
-+      return false;
-+    if (auto *GEP = dyn_cast<GEPOperator>(Ptr))
-+      return IsArrayType(GEP->getSourceElementType()) ||
-+             isLoadFromArray(GEP->getPointerOperand(), --Times);
-+    else if (auto *BC = dyn_cast<BitCastInst>(Ptr)) {
-+      Value *OP = BC->getOperand(0);
-+      return (isa<PointerType>(OP->getType()) &&
-+              IsArrayType(OP->getType()->getNonOpaquePointerElementType())) ||
-+             isLoadFromArray(OP, --Times);
-+    }
-+    return false;
-+  }
-+
 +  bool isPositiveOrZeroValue(Value *V, SmallSet<Value *, 8> &Set) {
 +    if (auto *CI = dyn_cast<ConstantInt>(V))
 +      return CI->getValue().isNonNegative();
@@ -89701,18 +89956,11 @@ index 000000000..1af9e1f5b
 +    switch (I->getOpcode()) {
 +    default:
 +      return false;
-+    case Instruction::Call: {
-+      auto *CB = cast<CallBase>(I);
-+      auto IID = CB->getIntrinsicID();
-+      if (IID != Intrinsic::smul_with_overflow &&
-+          IID != Intrinsic::umul_with_overflow &&
-+          IID != Intrinsic::sadd_with_overflow &&
-+          IID != Intrinsic::uadd_with_overflow)
-+        return false;
-+    }
-+      [[fallthrough]];
 +    case Instruction::Add:
 +    case Instruction::Mul:
++      if (!I->hasNoSignedWrap())
++        return false;
++      [[fallthrough]];
 +    case Instruction::Xor:
 +    case Instruction::And:
 +      return isPositiveOrZeroValue(I->getOperand(0), Set) &&
@@ -89730,11 +89978,21 @@ index 000000000..1af9e1f5b
 +      return isPositiveOrZeroValue(SI->getTrueValue(), Set) &&
 +             isPositiveOrZeroValue(SI->getFalseValue(), Set);
 +    } break;
-+    case Instruction::ExtractValue:
-+      return isPositiveOrZeroValue(I->getOperand(0), Set);
-+    case Instruction::Load:
-+      auto *LI = cast<LoadInst>(I);
-+      return isLoadFromArray(LI->getPointerOperand());
++    case Instruction::ExtractValue: {
++      auto *EV = cast<ExtractValueInst>(I);
++      auto *WO = dyn_cast<WithOverflowInst>(EV->getAggregateOperand());
++      if (!WO || EV->getNumIndices() != 1 || EV->getIndices()[0] != 0)
++        return false;
++      auto ID = WO->getIntrinsicID();
++      if (ID != Intrinsic::sadd_with_overflow &&
++          ID != Intrinsic::smul_with_overflow)
++        return false;
++      // PHI operands are used on the incoming edge, which may be guarded
++      // even when the first iteration bypasses the overflow check.
++      return isOverflowIntrinsicNoWrap(WO, DT) &&
++             isPositiveOrZeroValue(WO->getLHS(), Set) &&
++             isPositiveOrZeroValue(WO->getRHS(), Set);
++    }
 +    }
 +  }
 +
@@ -89765,51 +90023,46 @@ index 000000000..1af9e1f5b
 +    return false;
 +  }
 +
++  bool edgeDominates(BranchInst *CurrentBI, BasicBlock *OriginBB,
++                     unsigned Successor) {
++    if (CurrentBI->getSuccessor(0) == CurrentBI->getSuccessor(1))
++      return false;
++    BasicBlockEdge Edge(CurrentBI->getParent(),
++                        CurrentBI->getSuccessor(Successor));
++    return DT.dominates(Edge, OriginBB);
++  }
++
++  static bool boundsAreOrdered(Value *Lower, Value *Upper, bool AllowEqual) {
++    using namespace PatternMatch;
++    const APInt *Offset;
++    if (match(Upper, m_NUWAdd(m_Specific(Lower), m_APInt(Offset))) ||
++        match(Upper, m_NUWAdd(m_APInt(Offset), m_Specific(Lower))) ||
++        match(Lower, m_NUWSub(m_Specific(Upper), m_APInt(Offset))))
++      return AllowEqual || !Offset->isZero();
++    return AllowEqual &&
++           match(Upper, m_c_Or(m_Specific(Lower), m_APInt(Offset)));
++  }
++
++  // The selected signed edge can prove either "OP < Lower" or
++  // "OP <= Lower". A nonnegative OP and a strictly smaller Upper then prove
++  // the target unsigned "OP < Upper".
++  static bool signedBoundsAreOrdered(Value *Lower, Value *Upper) {
++    using namespace PatternMatch;
++    const APInt *Offset;
++    if (match(Lower, m_NSWAdd(m_Specific(Upper), m_APInt(Offset))) ||
++        match(Lower, m_NSWAdd(m_APInt(Offset), m_Specific(Upper))))
++      return Offset->isNegative();
++    return match(Lower, m_NUWSub(m_Specific(Upper), m_APInt(Offset))) &&
++           Offset->isStrictlyPositive();
++  }
++
 +  bool icmpInstMatch(BranchInst *OriginBI, BranchInst *CurrentBI) {
 +    using namespace PatternMatch;
 +    auto *ICI0 = cast<ICmpInst>(OriginBI->getCondition());
 +    auto *ICI1 = cast<ICmpInst>(CurrentBI->getCondition());
 +
-+    // If we know that OP1 and OP2 are related by a simple relation like OP2 =
-+    // OP1
-+    // + x (x > 0), then we can determine that OP1 < OP2.
-+    auto IsLessThanEQ = [](Value *OP1, Value *OP2, bool EQ) {
-+      Value *V1 = nullptr;
-+      Value *V2 = nullptr;
-+      if (match(OP2, m_Add(m_Value(V1), m_Value(V2))) ||
-+          match(OP2, m_Or(m_Value(V1), m_Value(V2)))) {
-+        // OP2 = OP1 + x, x >= 0
-+        auto *CI1 = V1 == OP1 ? dyn_cast<ConstantInt>(V2) : nullptr;
-+        auto *CI2 = V2 == OP1 ? dyn_cast<ConstantInt>(V1) : nullptr;
-+        return (CI1 && (EQ ? CI1->getValue().isNonNegative()
-+                           : CI1->getValue().isStrictlyPositive())) ||
-+               (CI2 && (EQ ? CI2->getValue().isNonNegative()
-+                           : CI2->getValue().isStrictlyPositive()));
-+      } else if (match(OP2, m_Sub(m_Value(V1), m_Value(V2)))) {
-+        // OP2 = OP1 - x, x <= 0
-+        auto *CI = V1 == OP1 ? dyn_cast<ConstantInt>(V2) : nullptr;
-+        return CI && (EQ ? CI->getValue().isNonPositive()
-+                         : CI->getValue().isNegative());
-+      }
-+
-+      if (match(OP1, m_Sub(m_Value(V1), m_Value(V2)))) {
-+        // OP1 = OP2 - x, x >= 0
-+        auto *CI = V1 == OP2 ? dyn_cast<ConstantInt>(V2) : nullptr;
-+        return CI && (EQ ? CI->getValue().isNonNegative()
-+                         : CI->getValue().isStrictlyPositive());
-+      } else if (match(OP1, m_Add(m_Value(V1), m_Value(V2))) ||
-+                 match(OP1, m_Add(m_Value(V1), m_Value(V2)))) {
-+        // OP1 = OP2 + x, x <= 0
-+        auto *CI1 = V1 == OP2 ? dyn_cast<ConstantInt>(V2) : nullptr;
-+        auto *CI2 = V2 == OP2 ? dyn_cast<ConstantInt>(V1) : nullptr;
-+        return (CI1 && (EQ ? CI1->getValue().isNonPositive()
-+                           : CI1->getValue().isNegative())) ||
-+               (CI2 && (EQ ? CI2->getValue().isNonPositive()
-+                           : CI2->getValue().isNegative()));
-+      }
-+      return false;
-+    };
-+
++    // The origin block is known to be reached through the selected successor
++    // edge, not merely through the successor block.
 +    switch (ICI0->getPredicate()) {
 +    default:
 +      break;
@@ -89817,39 +90070,51 @@ index 000000000..1af9e1f5b
 +      Value *OP = ICI0->getOperand(0);
 +      auto Pred = ICI1->getPredicate();
 +      if (ICI1->getOperand(0) == OP) {
++        Value *Lower = ICI1->getOperand(1);
++        Value *Upper = ICI0->getOperand(1);
 +        bool Tag1 =
 +            (Pred == CmpInst::ICMP_ULT || Pred == CmpInst::ICMP_SLT) &&
-+            DT.dominates(CurrentBI->getSuccessor(0), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 0);
 +        bool Tag2 =
 +            (Pred == CmpInst::ICMP_UGE || Pred == ICmpInst::ICMP_SGE) &&
-+            DT.dominates(CurrentBI->getSuccessor(1), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 1);
 +        if (Tag1 || Tag2)
-+          return IsLessThanEQ(ICI1->getOperand(1), ICI0->getOperand(1), true);
++          return boundsAreOrdered(Lower, Upper, true) ||
++                 (CmpInst::isSigned(Pred) &&
++                  signedBoundsAreOrdered(Lower, Upper));
 +        bool Tag3 =
 +            (Pred == CmpInst::ICMP_ULE || Pred == CmpInst::ICMP_SLE) &&
-+            DT.dominates(CurrentBI->getSuccessor(0), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 0);
 +        bool Tag4 =
 +            (Pred == CmpInst::ICMP_UGT || Pred == CmpInst::ICMP_SGT) &&
-+            DT.dominates(CurrentBI->getSuccessor(1), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 1);
 +        if (Tag3 || Tag4)
-+          return IsLessThanEQ(ICI1->getOperand(1), ICI0->getOperand(1), false);
++          return boundsAreOrdered(Lower, Upper, false) ||
++                 (CmpInst::isSigned(Pred) &&
++                  signedBoundsAreOrdered(Lower, Upper));
 +      } else if (ICI1->getOperand(1) == OP) {
++        Value *Lower = ICI1->getOperand(0);
++        Value *Upper = ICI0->getOperand(1);
 +        bool Tag1 =
 +            (Pred == CmpInst::ICMP_UGT || Pred == CmpInst::ICMP_SGT) &&
-+            DT.dominates(CurrentBI->getSuccessor(0), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 0);
 +        bool Tag2 =
 +            (Pred == CmpInst::ICMP_SLE || Pred == CmpInst::ICMP_ULE) &&
-+            DT.dominates(CurrentBI->getSuccessor(1), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 1);
 +        if (Tag1 || Tag2)
-+          return IsLessThanEQ(ICI1->getOperand(0), ICI0->getOperand(1), true);
++          return boundsAreOrdered(Lower, Upper, true) ||
++                 (CmpInst::isSigned(Pred) &&
++                  signedBoundsAreOrdered(Lower, Upper));
 +        bool Tag3 =
 +            (Pred == CmpInst::ICMP_UGE || Pred == CmpInst::ICMP_SGE) &&
-+            DT.dominates(CurrentBI->getSuccessor(0), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 0);
 +        bool Tag4 =
 +            (Pred == CmpInst::ICMP_SLT || Pred == CmpInst::ICMP_ULT) &&
-+            DT.dominates(CurrentBI->getSuccessor(1), OriginBI->getParent());
++            edgeDominates(CurrentBI, OriginBI->getParent(), 1);
 +        if (Tag3 || Tag4)
-+          return IsLessThanEQ(ICI1->getOperand(0), ICI0->getOperand(1), false);
++          return boundsAreOrdered(Lower, Upper, false) ||
++                 (CmpInst::isSigned(Pred) &&
++                  signedBoundsAreOrdered(Lower, Upper));
 +      }
 +    }
 +    return false;
@@ -89994,8 +90259,8 @@ index 000000000..1af9e1f5b
 +
 +  Changed |= FPToSIState(F).optFPToSIThreeCmp();
 +  AnalysisResults AR = GetAnalysis();
-+  if (AR.PDT)
-+    Changed |= CallRetState(&F, *AR.PDT).optCJCallRet();
++  if (AR.DT && AR.PDT)
++    Changed |= CallRetState(&F, *AR.DT, *AR.PDT).optCJCallRet();
 +  if (AR.DT)
 +    Changed |= ICmpOptimization(F, *AR.DT).eliminateICmp();
 +  Changed |= ArraySizeConstantFold(F).optArraySizeConst();
@@ -90074,10 +90339,10 @@ index 000000000..1af9e1f5b
 +}
 diff --git a/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp b/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
 new file mode 100644
-index 000000000..3dc109f35
+index 000000000..6d62a00c7
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
-@@ -0,0 +1,703 @@
+@@ -0,0 +1,711 @@
 +//===- CJSimpleRangeAnalysis.cpp --------------------------------*- C++ -*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -90447,6 +90712,14 @@ index 000000000..3dc109f35
 +  }
 +  if (Prev.Pred >= CmpInst::ICMP_EQ && Prev.Pred <= CmpInst::ICMP_SLE &&
 +      Curr.Pred >= CmpInst::ICMP_EQ && Curr.Pred <= CmpInst::ICMP_SLE) {
++    auto IsOffsetUnsignedGreater = [](const ConditionState &CS) {
++      return (CS.Pred == CmpInst::ICMP_UGT || CS.Pred == CmpInst::ICMP_UGE) &&
++             !CS.Diff.isZero();
++    };
++    // Rotating an offset UGT/UGE range requires wrapped-range handling.
++    // Refuse to prove either comparison rather than losing wrapped inputs.
++    if (IsOffsetUnsignedGreater(Prev) || IsOffsetUnsignedGreater(Curr))
++      return {ConstantRange::getFull(64), ConstantRange::getFull(64)};
 +    ConstantRange CurrCR = ConstantRange::makeExactICmpRegion(
 +        Curr.Pred, APInt(BIT_WIDTH_64, CurrValue));
 +    UnsignedLessCheck(Curr, CurrCR);
@@ -92346,7 +92619,7 @@ index 9698ed973..8396f6e5b 100644
      BasicBlock *PreHeader = L->getLoopPreheader();
  
 diff --git a/llvm/lib/Transforms/Scalar/InductiveRangeCheckElimination.cpp b/llvm/lib/Transforms/Scalar/InductiveRangeCheckElimination.cpp
-index 328615011..2d47f208a 100644
+index 328615011..6f8f21264 100644
 --- a/llvm/lib/Transforms/Scalar/InductiveRangeCheckElimination.cpp
 +++ b/llvm/lib/Transforms/Scalar/InductiveRangeCheckElimination.cpp
 @@ -99,6 +99,12 @@
@@ -92372,11 +92645,17 @@ index 328615011..2d47f208a 100644
    Value *ExitPreLoopAt = nullptr;
    Value *ExitMainLoopAt = nullptr;
    const SCEVConstant *MinusOneS =
-@@ -1882,8 +1891,59 @@ InductiveRangeCheckElimination::isProfitableToTransform(const Loop &L,
+@@ -1882,8 +1891,65 @@ InductiveRangeCheckElimination::isProfitableToTransform(const Loop &L,
    return true;
  }
  
-+// a + b ult c, a >= 0, a + b nuw => a ult select(b <= c, c - b, 0)
++// a + b ult c, a >= 0, a + b nuw => a ult select(b ule c, c - b, 0)
++// The comparison guarding "c - b" has to be unsigned.  For a b that is greater
++// than c in the unsigned sense (a negative b, say) "a + b" only gets below c by
++// wrapping, which the nuw flag rules out, so the check always fails there.  A
++// signed comparison would select "c - b" and turn the failing check into a
++// passing one.  The zero operand of the select takes the width of the compared
++// values.
 +static bool optimizeNUWCompare(Loop *L, ScalarEvolution &SE) {
 +  bool Changed = false;
 +  for (auto *BB : L->getBlocks()) {
@@ -92403,10 +92682,10 @@ index 328615011..2d47f208a 100644
 +      continue;
 +
 +    IRBuilder<> IRB(L->getLoopPreheader()->getTerminator());
-+    auto *ICI0 = IRB.CreateICmp(CmpInst::Predicate::ICMP_SLE, OP1, RHS);
++    auto *ICI0 = IRB.CreateICmp(CmpInst::Predicate::ICMP_ULE, OP1, RHS);
 +    auto *SubI = IRB.CreateSub(RHS, OP1);
 +    auto *SI =
-+        IRB.CreateSelect(ICI0, SubI, ConstantInt::get(IRB.getInt64Ty(), 0));
++        IRB.CreateSelect(ICI0, SubI, ConstantInt::get(RHS->getType(), 0));
 +    IRB.SetInsertPoint(BB->getTerminator());
 +    auto *ICI1 = IRB.CreateCmp(CmpInst::Predicate::ICMP_ULT, OP0, SI);
 +    auto *Cond = cast<Instruction>(BI->getCondition());
@@ -92432,16 +92711,28 @@ index 328615011..2d47f208a 100644
    if (L->getBlocks().size() >= LoopSizeCutoff) {
      LLVM_DEBUG(dbgs() << "irce: giving up constraining loop, too large\n");
      return false;
-@@ -1964,7 +2024,8 @@ bool InductiveRangeCheckElimination::run(
+@@ -1964,9 +2030,10 @@ bool InductiveRangeCheckElimination::run(
      return false;
  
    LoopConstrainer LC(*L, LI, LPMAddNewLoop, LS, SE, DT, SafeIterRange.value());
 -  bool Changed = LC.run();
-+  bool Changed = CJPipeline ? optimizeNUWCompare(L, SE) : false;
-+  Changed |= LC.run();
++  bool NUWChanged = CJPipeline ? optimizeNUWCompare(L, SE) : false;
++  bool Constrained = LC.run();
  
-   if (Changed) {
+-  if (Changed) {
++  if (Constrained) {
      auto PrintConstrainedLoopInfo = [L]() {
+       dbgs() << "irce: in function ";
+       dbgs() << L->getHeader()->getParent()->getName() << ": ";
+@@ -1989,7 +2056,7 @@ bool InductiveRangeCheckElimination::run(
+     }
+   }
+ 
+-  return Changed;
++  return NUWChanged || Constrained;
+ }
+ 
+ Pass *llvm::createInductiveRangeCheckEliminationPass() {
 diff --git a/llvm/lib/Transforms/Scalar/InsertCJTBAA.cpp b/llvm/lib/Transforms/Scalar/InsertCJTBAA.cpp
 new file mode 100644
 index 000000000..dc257a707
@@ -93968,6 +94259,31 @@ index f54264b1d..0b525b16b 100644
    }
  
    return Result;
+diff --git a/llvm/lib/Transforms/Scalar/LoopIdiomRecognize.cpp b/llvm/lib/Transforms/Scalar/LoopIdiomRecognize.cpp
+index 3ed022f65..13dd62e8a 100644
+--- a/llvm/lib/Transforms/Scalar/LoopIdiomRecognize.cpp
++++ b/llvm/lib/Transforms/Scalar/LoopIdiomRecognize.cpp
+@@ -37,6 +37,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "llvm/Transforms/Scalar/LoopIdiomRecognize.h"
++#include "llvm/Transforms/Scalar/CJGCInstrReplace.h"
+ #include "llvm/ADT/APInt.h"
+ #include "llvm/ADT/ArrayRef.h"
+ #include "llvm/ADT/DenseMap.h"
+@@ -484,6 +485,12 @@ LoopIdiomRecognize::isLegalStore(StoreInst *SI) {
+   if (SI->getMetadata(LLVMContext::MD_nontemporal))
+     return LegalStoreKind::None;
+ 
++  // A Cangjie write barrier has to stay a store: cj-gcinstr-restore rebuilds
++  // it afterwards, and neither a memset nor a memcpy formed here would keep
++  // the SATB record of the references the barrier overwrites.
++  if (isCangjieWriteBarrierStore(SI))
++    return LegalStoreKind::None;
++
+   Value *StoredVal = SI->getValueOperand();
+   Value *StorePtr = SI->getPointerOperand();
+ 
 diff --git a/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp b/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp
 index de5833f60..e5cf5f9d1 100644
 --- a/llvm/lib/Transforms/Scalar/LoopUnrollPass.cpp
@@ -93993,10 +94309,43 @@ index de5833f60..e5cf5f9d1 100644
      UP.Partial = UnrollAllowPartial;
    if (UnrollAllowRemainder.getNumOccurrences() > 0)
 diff --git a/llvm/lib/Transforms/Scalar/MemCpyOptimizer.cpp b/llvm/lib/Transforms/Scalar/MemCpyOptimizer.cpp
-index 1f5bc69ac..731913aba 100644
+index 1f5bc69ac..38cb35b1b 100644
 --- a/llvm/lib/Transforms/Scalar/MemCpyOptimizer.cpp
 +++ b/llvm/lib/Transforms/Scalar/MemCpyOptimizer.cpp
-@@ -1094,12 +1094,17 @@ bool MemCpyOptPass::performCallSlotOptzn(Instruction *cpyLoad,
+@@ -12,6 +12,7 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "llvm/Transforms/Scalar/MemCpyOptimizer.h"
++#include "llvm/Transforms/Scalar/CJGCInstrReplace.h"
+ #include "llvm/ADT/DenseSet.h"
+ #include "llvm/ADT/None.h"
+ #include "llvm/ADT/STLExtras.h"
+@@ -432,6 +433,11 @@ Instruction *MemCpyOptPass::tryMergingIntoMemset(Instruction *StartInst,
+       // If this is a store, see if we can merge it in.
+       if (!NextStore->isSimple()) break;
+ 
++      // The scan is shared by the store-start and the memset-start path, so
++      // a plain store or a memset must not swallow a following write barrier
++      // store either.
++      if (isCangjieWriteBarrierStore(NextStore)) break;
++
+       Value *StoredVal = NextStore->getValueOperand();
+ 
+       // Don't convert stores of non-integral pointer types to memsets (which
+@@ -669,6 +675,12 @@ bool MemCpyOptPass::processStore(StoreInst *SI, BasicBlock::iterator &BBI) {
+   if (SI->getMetadata(LLVMContext::MD_nontemporal))
+     return false;
+ 
++  // Same for the Cangjie write barrier: it is rebuilt from this store by
++  // cj-gcinstr-restore, and none of the transforms below can carry it over to
++  // a memset or a memcpy.
++  if (isCangjieWriteBarrierStore(SI))
++    return false;
++
+   const DataLayout &DL = SI->getModule()->getDataLayout();
+ 
+   Value *StoredVal = SI->getValueOperand();
+@@ -1094,12 +1106,17 @@ bool MemCpyOptPass::performCallSlotOptzn(Instruction *cpyLoad,
    // FIXME: MD_tbaa_struct and MD_mem_parallel_loop_access should also be
    // handled here, but combineMetadata doesn't support them yet
    unsigned KnownIDs[] = {LLVMContext::MD_tbaa, LLVMContext::MD_alias_scope,
@@ -113438,6 +113787,86 @@ index 000000000..533416373
 +}
 +
 +declare i1 @CJ_MCC_IsSubType(i8*, i8*)
+diff --git a/llvm/test/Transforms/CJDevirtualOpt/subtype_generic_args.ll b/llvm/test/Transforms/CJDevirtualOpt/subtype_generic_args.ll
+new file mode 100644
+index 000000000..561ebd486
+--- /dev/null
++++ b/llvm/test/Transforms/CJDevirtualOpt/subtype_generic_args.ll
+@@ -0,0 +1,74 @@
++; RUN: opt '-passes=cj-devirtual-opt' --cangjie-pipeline -S < %s | FileCheck %s
++
++%TypeTemplate = type { i8*, i8, i8, i16, i16, i8*, i8*, i8*, i8*, %ExtensionDef**, i16 }
++%TypeInfo = type { i8*, i8, i8, i16, i32, i8*, i32, i8, i8, i16, i32*, i8*, i8*, i8*, %TypeInfo*, %ExtensionDef**, i8*, i8* }
++%ExtensionDef = type { i32, i8, i8, i16, i8*, i8*, i8*, i8* }
++
++@Int64.ti = external global %TypeInfo
++@String.ti = external global %TypeInfo
++
++@"default:Box.tt" = internal global %TypeTemplate { i8* null, i8 -128, i8 0, i16 0, i16 1, i8* null, i8* null, i8* null, i8* null, %ExtensionDef** null, i16 0 }
++@"default:Pair.tt" = internal global %TypeTemplate { i8* null, i8 -128, i8 0, i16 0, i16 1, i8* null, i8* null, i8* null, i8* null, %ExtensionDef** null, i16 0 }
++@"default:I.tt" = internal global %TypeTemplate { i8* null, i8 -127, i8 0, i16 0, i16 1, i8* null, i8* null, i8* null, i8* null, %ExtensionDef** null, i16 0 }
++
++@"default:Box<Int64>.ti" = internal global %TypeInfo { i8* null, i8 -128, i8 0, i16 1, i32 16, i8* null, i32 0, i8 8, i8 1, i16 0, i32* null, i8* bitcast (%TypeTemplate* @"default:Box.tt" to i8*), i8* bitcast ([1 x %TypeInfo*]* @"default:Box<Int64>.ti.typeArgs" to i8*), i8* null, %TypeInfo* null, %ExtensionDef** null, i8* null, i8* null } #0
++@"default:Box<Int64>.ti.typeArgs" = private unnamed_addr constant [1 x %TypeInfo*] [%TypeInfo* @Int64.ti]
++
++@"default:Pair<Int64>.ti" = internal global %TypeInfo { i8* null, i8 -128, i8 0, i16 1, i32 16, i8* null, i32 0, i8 8, i8 1, i16 0, i32* null, i8* bitcast (%TypeTemplate* @"default:Pair.tt" to i8*), i8* bitcast ([1 x %TypeInfo*]* @"default:Pair<Int64>.ti.typeArgs" to i8*), i8* null, %TypeInfo* null, %ExtensionDef** null, i8* null, i8* null } #0
++@"default:Pair<Int64>.ti.typeArgs" = private unnamed_addr constant [1 x %TypeInfo*] [%TypeInfo* @Int64.ti]
++
++@"default:I<Int64>.ti" = internal global %TypeInfo { i8* null, i8 -127, i8 0, i16 0, i32 8, i8* null, i32 0, i8 8, i8 1, i16 0, i32* null, i8* bitcast (%TypeTemplate* @"default:I.tt" to i8*), i8* bitcast ([1 x %TypeInfo*]* @"default:I<Int64>.ti.typeArgs" to i8*), i8* null, %TypeInfo* null, %ExtensionDef** null, i8* null, i8* null } #0
++@"default:I<Int64>.ti.typeArgs" = private unnamed_addr constant [1 x %TypeInfo*] [%TypeInfo* @Int64.ti]
++
++@"default:I<String>.ti" = internal global %TypeInfo { i8* null, i8 -127, i8 0, i16 0, i32 8, i8* null, i32 0, i8 8, i8 1, i16 0, i32* null, i8* bitcast (%TypeTemplate* @"default:I.tt" to i8*), i8* bitcast ([1 x %TypeInfo*]* @"default:I<String>.ti.typeArgs" to i8*), i8* null, %TypeInfo* null, %ExtensionDef** null, i8* null, i8* null } #0
++@"default:I<String>.ti.typeArgs" = private unnamed_addr constant [1 x %TypeInfo*] [%TypeInfo* @String.ti]
++
++@"default:Box<T>_ed_default:I<T>" = internal global %ExtensionDef { i32 1, i8 1, i8 0, i16 1, i8* bitcast (%TypeTemplate* @"default:Box.tt" to i8*), i8* bitcast (%TypeTemplate* @"default:I.tt" to i8*), i8* null, i8* bitcast ([1 x i8*]* @"default:Box<T>_ed_default:I<T>.ft" to i8*) }
++@"default:Box<T>_ed_default:I<T>.ft" = internal global [1 x i8*] [i8* bitcast (i64 (i8 addrspace(1)*, %TypeInfo*)* @impl to i8*)]
++
++@"default:Pair<T>_ed_default:J" = internal global %ExtensionDef { i32 1, i8 1, i8 0, i16 1, i8* bitcast (%TypeTemplate* @"default:Pair.tt" to i8*), i8* bitcast (%TypeInfo* @"default:J.ti" to i8*), i8* null, i8* bitcast ([1 x i8*]* @"default:Pair<T>_ed_default:J.ft" to i8*) }
++@"default:Pair<T>_ed_default:J.ft" = internal global [1 x i8*] [i8* bitcast (i64 (i8 addrspace(1)*, %TypeInfo*)* @impl to i8*)]
++
++@"default:C.ti" = internal global %TypeInfo { i8* null, i8 -128, i8 0, i16 0, i32 8, i8* null, i32 0, i8 8, i8 0, i16 0, i32* null, i8* null, i8* null, i8* null, %TypeInfo* null, %ExtensionDef** null, i8* null, i8* null } #0
++@"default:J.ti" = internal global %TypeInfo { i8* null, i8 -127, i8 0, i16 0, i32 8, i8* null, i32 0, i8 8, i8 0, i16 0, i32* null, i8* null, i8* null, i8* null, %TypeInfo* null, %ExtensionDef** null, i8* null, i8* null } #0
++@"default:C_ed_default:J" = internal global %ExtensionDef { i32 0, i8 1, i8 0, i16 1, i8* bitcast (%TypeInfo* @"default:C.ti" to i8*), i8* bitcast (%TypeInfo* @"default:J.ti" to i8*), i8* null, i8* bitcast ([1 x i8*]* @"default:C_ed_default:J.ft" to i8*) }
++@"default:C_ed_default:J.ft" = internal global [1 x i8*] [i8* bitcast (i64 (i8 addrspace(1)*, %TypeInfo*)* @impl to i8*)]
++
++define internal i64 @impl(i8 addrspace(1)* %this, %TypeInfo* %outerTI) {
++  ret i64 0
++}
++
++; CHECK-LABEL: define i1 @test_generic_mismatch(
++; CHECK: call i1 @CJ_MCC_IsSubType
++define i1 @test_generic_mismatch() {
++  %r = call i1 @CJ_MCC_IsSubType(i8* bitcast (%TypeInfo* @"default:Box<Int64>.ti" to i8*), i8* bitcast (%TypeInfo* @"default:I<String>.ti" to i8*))
++  ret i1 %r
++}
++
++; CHECK-LABEL: define i1 @test_generic_match(
++; CHECK-NOT: CJ_MCC_IsSubType
++; CHECK: ret i1 true
++define i1 @test_generic_match() {
++  %r = call i1 @CJ_MCC_IsSubType(i8* bitcast (%TypeInfo* @"default:Box<Int64>.ti" to i8*), i8* bitcast (%TypeInfo* @"default:I<Int64>.ti" to i8*))
++  ret i1 %r
++}
++
++; CHECK-LABEL: define i1 @test_generic_source_plain_itf(
++; CHECK-NOT: CJ_MCC_IsSubType
++; CHECK: ret i1 true
++define i1 @test_generic_source_plain_itf() {
++  %r = call i1 @CJ_MCC_IsSubType(i8* bitcast (%TypeInfo* @"default:Pair<Int64>.ti" to i8*), i8* bitcast (%TypeInfo* @"default:J.ti" to i8*))
++  ret i1 %r
++}
++
++; CHECK-LABEL: define i1 @test_non_generic(
++; CHECK-NOT: CJ_MCC_IsSubType
++; CHECK: ret i1 true
++define i1 @test_non_generic() {
++  %r = call i1 @CJ_MCC_IsSubType(i8* bitcast (%TypeInfo* @"default:C.ti" to i8*), i8* bitcast (%TypeInfo* @"default:J.ti" to i8*))
++  ret i1 %r
++}
++
++declare i1 @CJ_MCC_IsSubType(i8*, i8*)
++
++attributes #0 = { "CFileKlass" }
 diff --git a/llvm/test/Transforms/CJDevirtualOpt/subtype_nested_interface.ll b/llvm/test/Transforms/CJDevirtualOpt/subtype_nested_interface.ll
 new file mode 100644
 index 000000000..2134557d1
@@ -118559,6 +118988,140 @@ index 000000000..8af8b2bd8
 +!0 = !{!"ArrayLayout.refArray"}
 +!1 = !{!"ArrayLayout.UInt8"}
 +!2 = !{!"ObjLayout._ZN7default3ObjE"}
+diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-large-constant-offset.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-large-constant-offset.ll
+new file mode 100644
+index 000000000..ab6c0a241
+--- /dev/null
++++ b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-large-constant-offset.ll
+@@ -0,0 +1,47 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt '-passes=cj-pea' -S < %s | FileCheck %s
++
++; Regression test for issue #251: a write at byte offset 2^32 + 16 must not
++; be confused with the GC-reference field at offset 16. The value stored in
++; that field is loaded and passed to an escaping call, so it must stay on the
++; heap.
++
++%TypeInfo = type { i8*, i8, i8, i16, i32, i8*, i32, i8, i8, i32*, i8*, i8*, i8*, %TypeInfo*, i8*, i8* }
++%ObjLayout.Base = type { i64, i8 addrspace(1)* }
++%ObjLayout.Keep = type { i64 }
++%ObjLayout.Other = type { i64 }
++
++@Base.ti = internal global %TypeInfo zeroinitializer, !RelatedType !0
++@Keep.ti = internal global %TypeInfo zeroinitializer, !RelatedType !1
++@Other.ti = internal global %TypeInfo zeroinitializer, !RelatedType !2
++
++declare i8 addrspace(1)* @CJ_MCC_NewObject(i8*, i32)
++declare void @escape(i8 addrspace(1)*)
++
++define void @foo() gc "cangjie" {
++; CHECK-LABEL: @foo(
++; CHECK-NOT: alloca { %TypeInfo*, %ObjLayout.Keep }
++; CHECK: call {{.*}}@CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Keep.ti to i8*), i32 16)
++entry:
++  %obj = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Base.ti to i8*), i32 24)
++  %keep = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Keep.ti to i8*), i32 16)
++  %other = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Other.ti to i8*), i32 16)
++  %p16 = getelementptr inbounds i8, i8 addrspace(1)* %obj, i64 16
++  %p16.r = bitcast i8 addrspace(1)* %p16 to i8 addrspace(1)* addrspace(1)*
++  store i8 addrspace(1)* %keep, i8 addrspace(1)* addrspace(1)* %p16.r, align 8
++  %phuge = getelementptr inbounds i8, i8 addrspace(1)* %obj, i64 4294967312
++  %phuge.r = bitcast i8 addrspace(1)* %phuge to i8 addrspace(1)* addrspace(1)*
++  store i8 addrspace(1)* %other, i8 addrspace(1)* addrspace(1)* %phuge.r, align 8
++  %v = load i8 addrspace(1)*, i8 addrspace(1)* addrspace(1)* %p16.r, align 8
++  call void @escape(i8 addrspace(1)* %v)
++  ret void
++}
++
++!0 = !{!"ObjLayout.Base"}
++!1 = !{!"ObjLayout.Keep"}
++!2 = !{!"ObjLayout.Other"}
+diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-loop-carried-object.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-loop-carried-object.ll
+new file mode 100644
+index 000000000..fc65cf64c
+--- /dev/null
++++ b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-loop-carried-object.ll
+@@ -0,0 +1,75 @@
++; RUN: opt -passes=cj-pea -cj-disable-partial-ea -S < %s | FileCheck %s
++; RUN: opt -passes=cj-pea -S < %s | FileCheck %s
++
++%BitMap = type { i32, [0 x i8] }
++%TypeInfo = type { i8*, i8, i8, i16, i32, %BitMap*, i32, i8, i8, i32*, i8*, i8*, i8*, %TypeInfo*, i8*, i8* }
++%ObjLayout.d.Node = type { i64 }
++@"std.core$Object.ti" = external global %TypeInfo
++@Node.ti = internal global %TypeInfo { i8* null, i8 -128, i8 0, i16 2, i32 16, %BitMap* null, i32 0, i8 8, i8 0, i32* null, i8* null, i8* null, i8* null, %TypeInfo* @"std.core$Object.ti", i8* null, i8* null }, !RelatedType !0
++
++declare i8 addrspace(1)* @CJ_MCC_NewObject(i8*, i32)
++
++; An inlined initial value may already be on the stack. The store to cur
++; must not overwrite the previous iteration's field before the load.
++; CHECK-LABEL: @stack_init(
++; CHECK: %cur = call {{.*}}@CJ_MCC_NewObject
++; CHECK: ret i64
++define i64 @stack_init(i64 %n) gc "cangjie" {
++entry:
++  %init = alloca i64, align 8
++  store i64 -1, i64* %init
++  %first = addrspacecast i64* %init to i64 addrspace(1)*
++  br label %loop
++
++loop:
++  %prev = phi i64 addrspace(1)* [ %first, %entry ], [ %field, %loop ]
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %cur = call i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Node.ti to i8*), i32 16)
++  %addr = getelementptr i8, i8 addrspace(1)* %cur, i64 8
++  %field = bitcast i8 addrspace(1)* %addr to i64 addrspace(1)*
++  store i64 %i, i64 addrspace(1)* %field
++  %value = load i64, i64 addrspace(1)* %prev
++  %next = add i64 %i, 1
++  %done = icmp uge i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  ret i64 %value
++}
++
++; A null initial value must not hide either source of the backedge, even
++; through a stack slot. The unrelated loop-local object can still be promoted.
++; CHECK-LABEL: @null_init(
++; CHECK: alloca { %TypeInfo*, %ObjLayout.d.Node }{{.*}}!ea_val
++; CHECK: %a = call {{.*}}@CJ_MCC_NewObject
++; CHECK: %b = call {{.*}}@CJ_MCC_NewObject
++; CHECK-NOT: @CJ_MCC_NewObject
++; CHECK: ret i1
++define i1 @null_init(i1 %choose, i64 %n) gc "cangjie" {
++entry:
++  br label %loop
++
++loop:
++  %prev = phi i8 addrspace(1)* [ null, %entry ], [ %cur, %loop ]
++  %i = phi i64 [ 0, %entry ], [ %next, %loop ]
++  %a = call i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Node.ti to i8*), i32 16)
++  %b = call i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Node.ti to i8*), i32 16)
++  %slot = alloca i8 addrspace(1)*
++  store i8 addrspace(1)* %b, i8 addrspace(1)** %slot
++  %loaded = load i8 addrspace(1)*, i8 addrspace(1)** %slot
++  %cur = select i1 %choose, i8 addrspace(1)* %a, i8 addrspace(1)* %loaded
++  %same = icmp eq i8 addrspace(1)* %prev, %cur
++  %local = call i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Node.ti to i8*), i32 16)
++  %addr = getelementptr i8, i8 addrspace(1)* %local, i64 8
++  %field = bitcast i8 addrspace(1)* %addr to i64 addrspace(1)*
++  store i64 %i, i64 addrspace(1)* %field
++  %value = load i64, i64 addrspace(1)* %field
++  %next = add i64 %value, 1
++  %done = icmp uge i64 %next, %n
++  br i1 %done, label %exit, label %loop
++
++exit:
++  ret i1 %same
++}
++
++!0 = !{!"ObjLayout.d.Node"}
 diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-loop-loop.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-loop-loop.ll
 new file mode 100644
 index 000000000..536b03636
@@ -118788,6 +119351,56 @@ index 000000000..1a2e9710b
 +
 +attributes #0 = { argmemonly nounwind }
 +attributes #1 = { argmemonly nocallback nofree nounwind willreturn writeonly }
+diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-nested-array-ref.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-nested-array-ref.ll
+new file mode 100644
+index 000000000..a5e71ae3c
+--- /dev/null
++++ b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-nested-array-ref.ll
+@@ -0,0 +1,44 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt '-passes=cj-pea' -S < %s | FileCheck %s
++
++; Regression test for issue #251: countArrayOffsets must use the byte size of
++; the nested array element as the stride. The reference in the second inner
++; array must be copied to the escaping destination object, so %ref cannot be
++; stack-allocated.
++
++%TypeInfo = type { i8*, i8, i8, i16, i32, i8*, i32, i8, i8, i32*, i8*, i8*, i8*, %TypeInfo*, i8*, i8* }
++%ObjLayout.Ref = type { i64 }
++%Nested = type { [2 x [2 x i8 addrspace(1)*]] }
++%ObjLayout.Dst = type { %Nested }
++
++@Ref.ti = internal global %TypeInfo zeroinitializer, !RelatedType !0
++@Dst.ti = internal global %TypeInfo zeroinitializer, !RelatedType !1
++@g = global i8 addrspace(1)* null
++
++declare i8 addrspace(1)* @CJ_MCC_NewObject(i8*, i32)
++declare void @llvm.cj.gcwrite.struct.p0i8(i8 addrspace(1)*, i8 addrspace(1)*, i8*, i64)
++
++define void @foo() gc "cangjie" {
++; CHECK-LABEL: @foo(
++; CHECK-NOT: alloca { %TypeInfo*, %ObjLayout.Ref }
++; CHECK: call {{.*}}@CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Ref.ti to i8*), i32 16)
++entry:
++  %ref = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Ref.ti to i8*), i32 16)
++  %src = alloca %Nested, align 8
++  %slot = getelementptr inbounds %Nested, %Nested* %src, i32 0, i32 0, i64 1, i64 1
++  store i8 addrspace(1)* %ref, i8 addrspace(1)** %slot, align 8
++  %dst = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Dst.ti to i8*), i32 40)
++  %dstp = getelementptr inbounds i8, i8 addrspace(1)* %dst, i64 8
++  %srcp = bitcast %Nested* %src to i8*
++  call void @llvm.cj.gcwrite.struct.p0i8(i8 addrspace(1)* %dst, i8 addrspace(1)* %dstp, i8* %srcp, i64 32)
++  store i8 addrspace(1)* %dst, i8 addrspace(1)** @g, align 8
++  ret void
++}
++
++!0 = !{!"ObjLayout.Ref"}
++!1 = !{!"ObjLayout.Dst"}
 diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-ret-as1.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-ret-as1.ll
 new file mode 100644
 index 000000000..455e21da3
@@ -119716,6 +120329,46 @@ index 000000000..e90478822
 +!3 = !{!"ObjLayout.Point"}
 +!4 = !{!"ObjLayout.Except"}
 +!5 = !{!"ObjLayout.Human"}
+diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-zero-size-array.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-zero-size-array.ll
+new file mode 100644
+index 000000000..27b808b5e
+--- /dev/null
++++ b/llvm/test/Transforms/CJPartialEscapeAnalysis/pea-zero-size-array.ll
+@@ -0,0 +1,34 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt '-passes=cj-pea' -S < %s | FileCheck %s
++
++; Regression test for issue #251: copying a struct that contains a
++; zero-size flexible array member must not divide by zero when inferring
++; the number of elements from the copy size.
++
++%TypeInfo = type { i8*, i8, i8, i16, i32, i8*, i32, i8, i8, i32*, i8*, i8*, i8*, %TypeInfo*, i8*, i8* }
++%Zero = type { i8 addrspace(1)*, [0 x {}] }
++%ObjLayout.Dst = type { %Zero }
++
++@Dst.ti = internal global %TypeInfo zeroinitializer, !RelatedType !0
++
++declare i8 addrspace(1)* @CJ_MCC_NewObject(i8*, i32)
++declare void @llvm.cj.gcwrite.struct.p0i8(i8 addrspace(1)*, i8 addrspace(1)*, i8*, i64)
++
++define void @foo() gc "cangjie" {
++; CHECK-LABEL: @foo(
++; CHECK: ret void
++entry:
++  %src = alloca %Zero, align 8
++  %dst = call noalias i8 addrspace(1)* @CJ_MCC_NewObject(i8* bitcast (%TypeInfo* @Dst.ti to i8*), i32 16)
++  %dstp = getelementptr inbounds i8, i8 addrspace(1)* %dst, i64 8
++  %srcp = bitcast %Zero* %src to i8*
++  call void @llvm.cj.gcwrite.struct.p0i8(i8 addrspace(1)* %dst, i8 addrspace(1)* %dstp, i8* %srcp, i64 8)
++  ret void
++}
++
++!0 = !{!"ObjLayout.Dst"}
 diff --git a/llvm/test/Transforms/CJPartialEscapeAnalysis/remove-invanriant-load.ll b/llvm/test/Transforms/CJPartialEscapeAnalysis/remove-invanriant-load.ll
 new file mode 100644
 index 000000000..d9660ed77
@@ -131056,6 +131709,1167 @@ index 000000000..28eb618f9
 +bb2:
 +  ret void
 +}
+diff --git a/llvm/test/Transforms/CJSimpleOpt/array-element-index.ll b/llvm/test/Transforms/CJSimpleOpt/array-element-index.ll
+new file mode 100644
+index 000000000..21b65a709
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleOpt/array-element-index.ll
+@@ -0,0 +1,27 @@
++; RUN: opt -passes=cj-simple-opt -S < %s | FileCheck %s
++
++%ArrayLayout.i64 = type { i64, [0 x i64] }
++
++; A negative array element can pass the signed comparison but must fail
++; the unsigned bounds check.
++define i1 @array_element_index(%ArrayLayout.i64 addrspace(1)* %indices, i64 %size) gc "cangjie" {
++; CHECK-LABEL: define i1 @array_element_index(
++; CHECK:       %in.bounds = icmp ult i64 %idx, %size
++; CHECK-NEXT:  br i1 %in.bounds, label %ok, label %fail
++entry:
++  %ptr = getelementptr %ArrayLayout.i64, %ArrayLayout.i64 addrspace(1)* %indices, i64 0, i32 1, i64 0
++  %idx = load i64, i64 addrspace(1)* %ptr
++  %limit = sub i64 %size, 1
++  %below = icmp slt i64 %idx, %limit
++  br i1 %below, label %check, label %fail
++
++check:
++  %in.bounds = icmp ult i64 %idx, %size
++  br i1 %in.bounds, label %ok, label %fail
++
++ok:
++  ret i1 true
++
++fail:
++  ret i1 false
++}
+diff --git a/llvm/test/Transforms/CJSimpleOpt/callret-unwind.ll b/llvm/test/Transforms/CJSimpleOpt/callret-unwind.ll
+new file mode 100644
+index 000000000..4caadbf37
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleOpt/callret-unwind.ll
+@@ -0,0 +1,309 @@
++; RUN: opt -passes=cj-simple-opt -S < %s | FileCheck %s
++; The callee writes the sret slot before it may throw. Once the sret temp is
++; replaced by DST, those writes land on DST, so DST must be dead on the
++; exception path.
++target triple = "aarch64--linux-gnu"
++
++%S = type { i64, i64 }
++%Big = type { %S, %S }
++@zeros = private constant [32 x i8] zeroinitializer, align 8
++
++declare void @callee_throws(%S* noalias sret(%S), i1)
++declare void @callee_nounwind(%S* noalias sret(%S)) nounwind
++declare i32 @__gxx_personality_v0(...)
++declare void @sink(i64)
++declare void @rethrow()
++declare void @llvm.memcpy.p0i8.p0i8.i64(i8* noalias nocapture writeonly, i8* noalias nocapture readonly, i64, i1 immarg)
++
++@saved_dst = global %S* null
++
++; A nounwind call with a local, uncaptured destination can use DST.
++; CHECK-LABEL: define void @nounwind_call(
++; CHECK: call void @callee_nounwind(%S* noalias sret(%S) %dst)
++define void @nounwind_call() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  call void @callee_nounwind(%S* noalias sret(%S) %tmp)
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++}
++
++; CaptureTracking must run even for nounwind calls. The callee may access DST
++; through the pointer saved before the call.
++; CHECK-LABEL: define void @nounwind_dst_saved(
++; CHECK: call void @callee_nounwind(%S* noalias sret(%S) %tmp)
++define void @nounwind_dst_saved() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  store %S zeroinitializer, %S* %dst, align 8
++  store %S* %dst, %S** @saved_dst
++  call void @callee_nounwind(%S* noalias sret(%S) %tmp)
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  store %S* null, %S** @saved_dst
++  ret void
++}
++
++; Plain call, DST is a local alloca: the frame dies on unwind.
++; CHECK-LABEL: define void @plain_call_alloca(
++; CHECK: call void @callee_throws(%S* noalias sret(%S) %dst, i1 false)
++define void @plain_call_alloca() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  call void @callee_throws(%S* noalias sret(%S) %tmp, i1 false)
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++}
++
++; DST belongs to the caller: never optimized, the write stays observable.
++; CHECK-LABEL: define void @plain_call_arg(
++; CHECK: call void @callee_throws(%S* noalias sret(%S) %tmp, i1 false)
++define void @plain_call_arg(%S* %dst) gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  call void @callee_throws(%S* noalias sret(%S) %tmp, i1 false)
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++}
++
++; Invoke, DST is read after the unwind edge: keep the temp.
++; CHECK-LABEL: define void @invoke_dst_live(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++define void @invoke_dst_live() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  br label %cont
++lpad:
++  %lp = landingpad token catch i8* null
++  br label %cont
++cont:
++  %f = getelementptr inbounds %S, %S* %dst, i64 0, i32 0
++  %v = load i64, i64* %f, align 8
++  call void @sink(i64 %v)
++  ret void
++}
++
++; Invoke, DST is not used on the unwind path: the replacement is safe.
++; CHECK-LABEL: define void @invoke_dst_dead(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %dst, i1 true)
++define void @invoke_dst_dead() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  call void @rethrow()
++  unreachable
++}
++
++; Invoke, DST is fully overwritten before it is read: the replacement is safe.
++; CHECK-LABEL: define void @invoke_dst_killed(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %dst, i1 true)
++define void @invoke_dst_killed() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  %zero = alloca %S, align 8
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  br label %cont
++lpad:
++  %lp = landingpad token catch i8* null
++  %z = bitcast %S* %zero to i8*
++  %d2 = bitcast %S* %dst to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d2, i8* align 8 %z, i64 16, i1 false)
++  br label %cont
++cont:
++  %f = getelementptr inbounds %S, %S* %dst, i64 0, i32 0
++  %v = load i64, i64* %f, align 8
++  call void @sink(i64 %v)
++  ret void
++}
++
++; Invoke, DST belongs to the caller. The unwind path never reads it here, but
++; the caller reads it after this function returns.
++; CHECK-LABEL: define void @invoke_dst_arg(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++define void @invoke_dst_arg(%S* %dst) gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  ret void
++}
++
++; Nounwind call, but DST belongs to the caller: still not optimized.
++; CHECK-LABEL: define void @nounwind_call_arg(
++; CHECK: call void @callee_nounwind(%S* noalias sret(%S) %tmp)
++define void @nounwind_call_arg(%S* %dst) gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  call void @callee_nounwind(%S* noalias sret(%S) %tmp)
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++}
++
++; A write to a sibling field has the same size as DST but does not cover it.
++; CHECK-LABEL: define void @kill_sibling_field(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++define void @kill_sibling_field() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %base = alloca %Big, align 8
++  %tmp = alloca %S, align 8
++  %dst = getelementptr inbounds %Big, %Big* %base, i64 0, i32 1
++  %sib = getelementptr inbounds %Big, %Big* %base, i64 0, i32 0
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  %sb = bitcast %S* %sib to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %sb, i8* bitcast ([32 x i8]* @zeros to i8*), i64 16, i1 false)
++  %f = getelementptr inbounds %S, %S* %dst, i64 0, i32 0
++  %v = load i64, i64* %f, align 8
++  call void @sink(i64 %v)
++  ret void
++}
++
++; A memcpy whose source lies inside DST reads the old value of DST.
++; CHECK-LABEL: define void @kill_self_source(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++define void @kill_self_source() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  %d2 = bitcast %S* %dst to i8*
++  %src = getelementptr inbounds %S, %S* %dst, i64 0, i32 0
++  %s2 = bitcast i64* %src to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d2, i8* align 8 %s2, i64 16, i1 false)
++  ret void
++}
++
++; A write that covers the whole base object covers DST and reads nothing.
++; CHECK-LABEL: define void @kill_whole_base(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %dst, i1 true)
++define void @kill_whole_base() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %base = alloca %Big, align 8
++  %tmp = alloca %S, align 8
++  %dst = getelementptr inbounds %Big, %Big* %base, i64 0, i32 1
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  %b = bitcast %Big* %base to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %b, i8* bitcast ([32 x i8]* @zeros to i8*), i64 32, i1 false)
++  %f = getelementptr inbounds %S, %S* %dst, i64 0, i32 0
++  %v = load i64, i64* %f, align 8
++  call void @sink(i64 %v)
++  ret void
++}
++
++; The handler recovers DST through a pointer saved before the invoke.
++; CHECK-LABEL: define void @invoke_dst_saved(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++define void @invoke_dst_saved() gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  %slot = alloca %S*
++  store %S* %dst, %S** %slot
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  %p = load %S*, %S** %slot
++  %f = getelementptr inbounds %S, %S* %p, i64 0, i32 0
++  %v = load i64, i64* %f, align 8
++  call void @sink(i64 %v)
++  ret void
++}
++
++declare void @llvm.memmove.p0i8.p0i8.i64(i8*, i8*, i64, i1 immarg)
++
++; Different SSA bases can alias when the source is selected before the call.
++; CHECK-LABEL: define void @kill_unknown_source(
++; CHECK: invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++define void @kill_unknown_source(i1 %cond) gc "cangjie" personality i32 (...)* @__gxx_personality_v0 {
++entry:
++  %tmp = alloca %S, align 8
++  %dst = alloca %S, align 8
++  %other = alloca %S
++  %src = select i1 %cond, %S* %dst, %S* %other
++  invoke void @callee_throws(%S* noalias sret(%S) %tmp, i1 true)
++          to label %normal unwind label %lpad
++normal:
++  %d = bitcast %S* %dst to i8*
++  %t = bitcast %S* %tmp to i8*
++  call void @llvm.memcpy.p0i8.p0i8.i64(i8* align 8 %d, i8* align 8 %t, i64 16, i1 false)
++  ret void
++lpad:
++  %lp = landingpad token catch i8* null
++  %d2 = bitcast %S* %dst to i8*
++  %s2 = bitcast %S* %src to i8*
++  call void @llvm.memmove.p0i8.p0i8.i64(i8* align 8 %d2, i8* align 8 %s2, i64 16, i1 false)
++  %field = getelementptr %S, %S* %dst, i64 0, i32 0
++  %value = load i64, i64* %field
++  call void @sink(i64 %value)
++  ret void
++}
+diff --git a/llvm/test/Transforms/CJSimpleOpt/icmp-nonnegative-index.ll b/llvm/test/Transforms/CJSimpleOpt/icmp-nonnegative-index.ll
+new file mode 100644
+index 000000000..c3db83abf
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleOpt/icmp-nonnegative-index.ll
+@@ -0,0 +1,347 @@
++; RUN: opt -passes=cj-simple-opt -S < %s | FileCheck %s
++
++%ObjLayout.Object = type { %KlassInfo.0* }
++%KlassInfo.0 = type { i32, i32, %BitMap*, i8*, i8**, i64*, i64*, i64*, i32, [0 x i8*] }
++%BitMap = type { i32, [0 x i8] }
++%ArrayBase = type { %ObjLayout.Object, i64 }
++%ArrayLayout.Int64 = type { %ArrayBase, [0 x i64] }
++
++declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
++declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
++declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)
++
++; Use a signed no-wrap bound so that the bound matcher does not mask
++; failures in the nonnegative index proof.
++; CHECK-LABEL: @add_without_nsw(
++; CHECK: %c0 = icmp ult i64 %idx, %size
++; CHECK: br i1 %c0, label %then, label %exit
++define i1 @add_without_nsw(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %idx = add i64 %size, 9223372036854775807
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @mul_without_nsw(
++; CHECK: %c0 = icmp ult i64 %idx, %size
++; CHECK: br i1 %c0, label %then, label %exit
++define i1 @mul_without_nsw(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %idx = mul i64 %size, 4611686018427388416
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @sadd_overflow_untested(
++; CHECK: %c0 = icmp ult i64 %idx, %size
++; CHECK: br i1 %c0, label %then, label %exit
++define i1 @sadd_overflow_untested(%ArrayLayout.Int64 addrspace(1)* %arr, %ArrayLayout.Int64 addrspace(1)* %arr2) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %base2 = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr2, i32 0, i32 0
++  %size2.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base2, i32 0, i32 1
++  %size2 = load i64, i64 addrspace(1)* %size2.gep, align 8
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %size, i64 %size2)
++  %idx = extractvalue { i64, i1 } %sum, 0
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @smul_overflow_untested(
++; CHECK: %c0 = icmp ult i64 %idx, %size
++; CHECK: br i1 %c0, label %then, label %exit
++define i1 @smul_overflow_untested(%ArrayLayout.Int64 addrspace(1)* %arr, %ArrayLayout.Int64 addrspace(1)* %arr2) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %base2 = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr2, i32 0, i32 0
++  %size2.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base2, i32 0, i32 1
++  %size2 = load i64, i64 addrspace(1)* %size2.gep, align 8
++  %sum = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %size, i64 %size2)
++  %idx = extractvalue { i64, i1 } %sum, 0
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @uadd_overflow_untested(
++; CHECK: %c0 = icmp ult i64 %idx, %size
++; CHECK: br i1 %c0, label %then, label %exit
++define i1 @uadd_overflow_untested(%ArrayLayout.Int64 addrspace(1)* %arr, %ArrayLayout.Int64 addrspace(1)* %arr2) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %base2 = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr2, i32 0, i32 0
++  %size2.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base2, i32 0, i32 1
++  %size2 = load i64, i64 addrspace(1)* %size2.gep, align 8
++  %sum = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %size, i64 %size2)
++  %idx = extractvalue { i64, i1 } %sum, 0
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @sadd_overflow_on_overflow_edge(
++; CHECK: %c0 = icmp ult i64 %idx, %size
++; CHECK: br i1 %c0, label %ret1, label %exit
++define i1 @sadd_overflow_on_overflow_edge(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %size, i64 1)
++  %idx = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %body, label %exit
++body:
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %then, label %exit
++then:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %ret1, label %exit
++ret1:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @add_nsw(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @add_nsw(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %idx = add nsw i64 1, 1
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @mul_nsw(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @mul_nsw(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %idx = mul nsw i64 2, 2
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @sadd_overflow_tested(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @sadd_overflow_tested(%ArrayLayout.Int64 addrspace(1)* %a, %ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %abase = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %a, i32 0, i32 0
++  %asize.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %abase, i32 0, i32 1
++  %asize = load i64, i64 addrspace(1)* %asize.gep, align 8
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %asize, i64 1)
++  %idx = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %throw, label %ok
++throw:
++  ret i1 false
++ok:
++  %bound = add nsw i64 %size, -1
++  %c1 = icmp slt i64 %idx, %bound
++  br i1 %c1, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %idx, %size
++  br i1 %c0, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @sadd_overflow_tested_loop(
++; CHECK: br i1 true, label %advance, label %exit
++define i1 @sadd_overflow_tested_loop(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %last = add nsw i64 %size, -1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %advance ]
++  %more = icmp slt i64 %i, %last
++  br i1 %more, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %i, %size
++  br i1 %c0, label %advance, label %exit
++advance:
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i, i64 1)
++  %next = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %exit, label %loop
++exit:
++  ret i1 false
++}
++
++; CHECK-LABEL: @smul_overflow_tested_loop(
++; CHECK: br i1 true, label %advance, label %exit
++define i1 @smul_overflow_tested_loop(%ArrayLayout.Int64 addrspace(1)* %arr) {
++entry:
++  %base = getelementptr inbounds %ArrayLayout.Int64, %ArrayLayout.Int64 addrspace(1)* %arr, i32 0, i32 0
++  %size.gep = getelementptr inbounds %ArrayBase, %ArrayBase addrspace(1)* %base, i32 0, i32 1
++  %size = load i64, i64 addrspace(1)* %size.gep, align 8
++  %last = add nsw i64 %size, -1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %advance ]
++  %more = icmp slt i64 %i, %last
++  br i1 %more, label %body, label %exit
++body:
++  %c0 = icmp ult i64 %i, %size
++  br i1 %c0, label %advance, label %exit
++advance:
++  %sum = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %i, i64 1)
++  %next = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %exit, label %loop
++exit:
++  ret i1 false
++}
++
++; The no-overflow edge dominates the incoming block, not the loop header.
++; CHECK-LABEL: @split_backedge(
++; CHECK: br i1 true, label %latch, label %exit
++define void @split_backedge(i64 %size) {
++entry:
++  %last = add nsw i64 %size, -1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch.ok ]
++  %more = icmp slt i64 %i, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i64 %i, %size
++  br i1 %in.bounds, label %latch, label %exit
++latch:
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i, i64 1)
++  %next = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %exit, label %latch.ok
++latch.ok:
++  br label %loop
++exit:
++  ret void
++}
++
++; The first iteration sends INT64_MIN to the PHI on overflow. A later
++; non-overflowing addition cannot prove that the previous index is safe.
++; CHECK-LABEL: @overflow_backedge(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @overflow_backedge(i64 %size) {
++entry:
++  %last = add nsw i64 %size, -1
++  br label %loop
++loop:
++  %i = phi i64 [ 1, %entry ], [ %next, %loop ]
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i, i64 9223372036854775807)
++  %next = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %loop, label %check
++check:
++  %more = icmp slt i64 %i, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i64 %i, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; Unsigned no-wrap still permits the result to have its sign bit set.
++; CHECK-LABEL: @uadd_no_unsigned_overflow(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @uadd_no_unsigned_overflow(i64 %size) {
++entry:
++  %sum = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 9223372036854775807, i64 1)
++  %idx = extractvalue { i64, i1 } %sum, 0
++  %ov = extractvalue { i64, i1 } %sum, 1
++  br i1 %ov, label %exit, label %check
++check:
++  %last = add nsw i64 %size, -1
++  %more = icmp slt i64 %idx, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i64 %idx, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
+diff --git a/llvm/test/Transforms/CJSimpleOpt/icmp-soundness.ll b/llvm/test/Transforms/CJSimpleOpt/icmp-soundness.ll
+new file mode 100644
+index 000000000..18796667d
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleOpt/icmp-soundness.ll
+@@ -0,0 +1,454 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt -passes=cj-simple-opt -S < %s | FileCheck %s
++
++; A dominating successor block does not prove that the origin was entered
++; through the selected edge.
++; CHECK-LABEL: @block_not_edge(
++; CHECK: br i1 %later, label %then, label %exit
++define i1 @block_not_edge(i64 %limit) {
++entry:
++  %smaller = sub nuw i64 %limit, 1
++  %earlier = icmp uge i64 3, %smaller
++  br i1 %earlier, label %alternate, label %body
++
++alternate:
++  br label %body
++
++body:
++  %later = icmp ult i64 3, %limit
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; Both successors being the same block does not prove which condition edge
++; was selected.
++; CHECK-LABEL: @same_successor(
++; CHECK: br i1 %later, label %then, label %exit
++define i1 @same_successor(i64 %limit) {
++entry:
++  %earlier = icmp ult i64 3, %limit
++  br i1 %earlier, label %body, label %body
++
++body:
++  %larger = add nuw i64 %limit, 1
++  %later = icmp ult i64 3, %larger
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; For an empty array, "size - 1" wraps to UINT64_MAX. Without nuw it cannot be
++; treated as a smaller upper bound.
++; CHECK-LABEL: @sub_without_nuw(
++; CHECK: br i1 %later, label %then, label %exit
++define i1 @sub_without_nuw(i64 %limit) {
++entry:
++  %smaller = sub i64 %limit, 1
++  %earlier = icmp ult i64 3, %smaller
++  br i1 %earlier, label %body, label %exit
++
++body:
++  %later = icmp ult i64 3, %limit
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; With nuw, "size - 1" cannot wrap, so the smaller bound proves the later one.
++; CHECK-LABEL: @sub_with_nuw(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @sub_with_nuw(i64 %limit) {
++entry:
++  %smaller = sub nuw i64 %limit, 1
++  %earlier = icmp ult i64 3, %smaller
++  br i1 %earlier, label %body, label %exit
++
++body:
++  %later = icmp ult i64 3, %limit
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; "V | C" is not strictly larger than V, so a strict comparison cannot use it.
++; CHECK-LABEL: @or_not_strict(
++; CHECK: %larger = or i64 %limit, 1
++; CHECK: br i1 %later, label %then, label %exit
++define i1 @or_not_strict(i64 %limit) {
++entry:
++  %earlier = icmp ule i64 3, %limit
++  br i1 %earlier, label %body, label %exit
++
++body:
++  %larger = or i64 %limit, 1
++  %later = icmp ult i64 3, %larger
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; Adding the all-ones constant with nuw decreases the unsigned operand.
++; CHECK-LABEL: @add_high_bit(
++; CHECK: br i1 %later, label %then, label %exit
++define i1 @add_high_bit(i64 %limit) {
++entry:
++  %sum = add nuw i64 %limit, -1
++  %earlier = icmp ult i64 3, %sum
++  br i1 %earlier, label %body, label %exit
++body:
++  %later = icmp ult i64 3, %limit
++  br i1 %later, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A non-wrapping increase preserves the earlier strict bound.
++; CHECK-LABEL: @positive_add(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @positive_add(i64 %limit) {
++entry:
++  %earlier = icmp ult i64 3, %limit
++  br i1 %earlier, label %body, label %exit
++
++body:
++  %larger = add nuw i64 %limit, 1
++  %later = icmp ult i64 3, %larger
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; A non-wrapping OR preserves the earlier strict bound.
++; CHECK-LABEL: @positive_or(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @positive_or(i64 %limit) {
++entry:
++  %earlier = icmp uge i64 1, %limit
++  br i1 %earlier, label %exit, label %body
++
++body:
++  %larger = or i64 %limit, 1
++  %later = icmp ult i64 1, %larger
++  br i1 %later, label %then, label %exit
++
++then:
++  ret i1 true
++
++exit:
++  ret i1 false
++}
++
++; Subtracting the all-ones constant with nuw decreases the bound.
++; CHECK-LABEL: @sub_high_bit(
++; CHECK: br i1 %later, label %then, label %exit
++define i1 @sub_high_bit(i64 %limit) {
++entry:
++  %earlier = icmp ult i64 3, %limit
++  br i1 %earlier, label %body, label %exit
++body:
++  %difference = sub nuw i64 %limit, -1
++  %later = icmp ult i64 3, %difference
++  br i1 %later, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; Model the checked induction variable in std.sort.unstableSort. The overflow
++; edge exits the loop, so the index starts at zero and stays nonnegative.
++; CHECK-LABEL: @signed_loop_bound(
++; CHECK: body:
++; CHECK: br i1 true, label %advance, label %exit
++define void @signed_loop_bound(i64 %size) {
++entry:
++  %last = add nsw i64 %size, -1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %advance ]
++  %more = icmp slt i64 %i, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i64 %i, %size
++  br i1 %in.bounds, label %advance, label %exit
++advance:
++  %sum = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %i, i64 1)
++  %next = extractvalue { i64, i1 } %sum, 0
++  %overflow = extractvalue { i64, i1 } %sum, 1
++  br i1 %overflow, label %exit, label %loop
++exit:
++  ret void
++}
++
++declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
++
++; A nuw subtraction gives the same strict upper bound without wrapping.
++; CHECK-LABEL: @signed_sub_nuw_bound(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_sub_nuw_bound(i8 %size) {
++entry:
++  %last = sub nuw i8 %size, 1
++  %more = icmp slt i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; The add nsw relation is recognized with the constant on either operand.
++; CHECK-LABEL: @signed_commuted_add_nsw(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_commuted_add_nsw(i8 %size) {
++entry:
++  %last = add nsw i8 -1, %size
++  %more = icmp slt i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A reversed signed comparison on its true edge also proves the unsigned bound.
++; CHECK-LABEL: @signed_reverse_true_edge(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_reverse_true_edge(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp sge i8 %last, 3
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; The equivalent reversed comparison uses its false edge.
++; CHECK-LABEL: @signed_reverse_false_edge(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_reverse_false_edge(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp slt i8 %last, 3
++  br i1 %more, label %exit, label %body
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; The false edge of a strict ordered comparison also gives an upper bound.
++; CHECK-LABEL: @signed_op0_sge_false(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_op0_sge_false(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp sge i8 3, %last
++  br i1 %more, label %exit, label %body
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A non-strict true edge uses the strict signed bound relation.
++; CHECK-LABEL: @signed_op0_sle_true(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_op0_sle_true(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp sle i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; The false edge of a non-strict comparison also proves the unsigned bound.
++; CHECK-LABEL: @signed_op0_sgt_false(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_op0_sgt_false(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp sgt i8 3, %last
++  br i1 %more, label %exit, label %body
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; The reversed strict comparison uses its true edge.
++; CHECK-LABEL: @signed_reverse_sgt_true(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_reverse_sgt_true(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp sgt i8 %last, 3
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; The reversed non-strict comparison uses its false edge.
++; CHECK-LABEL: @signed_reverse_sle_false(
++; CHECK: br i1 true, label %then, label %exit
++define i1 @signed_reverse_sle_false(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %more = icmp sle i8 %last, 3
++  br i1 %more, label %exit, label %body
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A signed ordering relation cannot be used with an unsigned predicate.
++; For size == 0, last is UINT8_MAX while signed last is -1.
++; CHECK-LABEL: @signed_unsigned_predicate(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @signed_unsigned_predicate(i8 %size) {
++entry:
++  %last = add nsw i8 %size, -1
++  %not.less = icmp ugt i8 3, %last
++  br i1 %not.less, label %exit, label %body
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A positive nsw offset makes the intermediate bound larger than size.
++; CHECK-LABEL: @signed_positive_add_nsw(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @signed_positive_add_nsw(i8 %size) {
++entry:
++  %last = add nsw i8 %size, 1
++  %more = icmp slt i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A wrapping add cannot establish a narrower upper bound.
++; CHECK-LABEL: @signed_add_without_nsw(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @signed_add_without_nsw(i8 %size) {
++entry:
++  %last = add i8 %size, -1
++  %more = icmp slt i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A wrapping subtraction cannot establish a narrower upper bound.
++; CHECK-LABEL: @signed_sub_without_nuw(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @signed_sub_without_nuw(i8 %size) {
++entry:
++  %last = sub i8 %size, 1
++  %more = icmp slt i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
++
++; A zero offset does not create a narrower signed bound.
++; CHECK-LABEL: @signed_zero_offset(
++; CHECK: br i1 %in.bounds, label %then, label %exit
++define i1 @signed_zero_offset(i8 %size) {
++entry:
++  %last = add nsw i8 %size, 0
++  %more = icmp slt i8 3, %last
++  br i1 %more, label %body, label %exit
++body:
++  %in.bounds = icmp ult i8 3, %size
++  br i1 %in.bounds, label %then, label %exit
++then:
++  ret i1 true
++exit:
++  ret i1 false
++}
 diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll
 new file mode 100644
 index 000000000..58ccb37b8
@@ -131552,6 +133366,70 @@ index 000000000..4f2de8b9c
 +; CHECK-NEXT: %t = fadd double %p, 2.000000e+00
 +; CHECK-NEXT: %u = fadd double %t, 1.000000e+00
 +; CHECK-NOT: fadd double %p, 3.000000e+00
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis7.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis7.ll
+new file mode 100644
+index 000000000..cd8a0fddb
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis7.ll
+@@ -0,0 +1,58 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++;
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt -cj-simple-range-analysis -S < %s | FileCheck %s
++
++; Issue 245: x == 0 passes the first bounds check but fails the second.
++; CHECK-LABEL: @ugt_wrap(
++; CHECK: br i1 %guard, label %oob1, label %test{{$}}
++; CHECK: test:
++; CHECK-NEXT: %[[SUB:.*]] = add nsw i64 %x, -1
++; CHECK-NEXT: %check = icmp ugt i64 %[[SUB]], 3
++; CHECK-NEXT: br i1 %check, label %oob2, label %ok
++define i64 @ugt_wrap(i64 %x) {
++  %guard = icmp ugt i64 %x, 3
++  br i1 %guard, label %oob1, label %test
++test:
++  %sub = add nsw i64 %x, -1
++  %check = icmp ugt i64 %sub, 3
++  br i1 %check, label %oob2, label %ok
++oob1: ret i64 -1
++oob2: ret i64 -2
++ok:   ret i64 %sub
++}
++
++; The wrapped input x == 0 reaches test through the true edge.
++; CHECK-LABEL: @uge_wrap(
++; CHECK: br i1 %guard, label %test, label %exit{{$}}
++; CHECK: test:
++; CHECK-NEXT: %check = icmp uge i64 %x, 1
++; CHECK-NEXT: br i1 %check, label %ok, label %oob
++define i64 @uge_wrap(i64 %x) {
++  %sub = add i64 %x, -1
++  %guard = icmp uge i64 %sub, 8
++  br i1 %guard, label %test, label %exit
++test:
++  %check = icmp uge i64 %x, 1
++  br i1 %check, label %ok, label %oob
++exit: ret i64 0
++oob:  ret i64 -1
++ok:   ret i64 %sub
++}
++
++; Zero-offset UGT comparisons keep the existing threading optimization.
++; CHECK-LABEL: @diff_zero_still_threads(
++; CHECK: test.split:
++; CHECK-NEXT: br label %yes
++define i1 @diff_zero_still_threads(i64 %x) {
++  %guard = icmp ugt i64 %x, 3
++  br i1 %guard, label %test, label %no
++test:
++  %check = icmp ugt i64 %x, 2
++  br i1 %check, label %yes, label %no
++yes: ret i1 true
++no:  ret i1 false
++}
 diff --git a/llvm/test/Transforms/CJSpecificOpt/local-alias.ll b/llvm/test/Transforms/CJSpecificOpt/local-alias.ll
 new file mode 100644
 index 000000000..2dad4c1da
@@ -133155,6 +135033,149 @@ index 000000000..6533817d3
 +  ret i64 %4
 +}
 \ No newline at end of file
+diff --git a/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-fold-checks.ll b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-fold-checks.ll
+new file mode 100644
+index 000000000..b8989063e
+--- /dev/null
++++ b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-fold-checks.ll
+@@ -0,0 +1,87 @@
++; RUN: opt < %s -passes='function(irce)' --cangjie-pipeline -S | FileCheck %s
++
++; The range checks recognized by IRCE may only be folded away once
++; LoopConstrainer really split the loop.  LoopConstrainer::run() can give up
++; before touching the loop (the Cangjie pipeline does that whenever both a
++; pre-loop and a post-loop are needed), and then the checks are still live:
++; folding them deletes the array bounds check.
++;
++; For "i + k <u len" with a negatable k the safe iteration range needs both a
++; pre-loop and a post-loop, so the loop stays as is and the check must survive.
++
++define void @keep_check_when_loop_not_constrained(i64* %arr, i64 %len, i64 %s, i64 %n, i64 %k) {
++entry:
++  %start = and i64 %s, 255
++  %first.itr.check = icmp slt i64 %start, %n
++  br i1 %first.itr.check, label %loop, label %exit
++
++loop:
++  %i = phi i64 [ %start, %entry ], [ %i.next, %inbounds ]
++  %idx = add nuw i64 %i, %k
++  %chk = icmp ult i64 %idx, %len
++  br i1 %chk, label %inbounds, label %oob, !prof !0
++
++inbounds:
++  %p = getelementptr inbounds i64, i64* %arr, i64 %idx
++  store i64 %i, i64* %p
++  %i.next = add nuw nsw i64 %i, 1
++  %next = icmp slt i64 %i.next, %n
++  br i1 %next, label %loop, label %exit, !prof !0
++
++oob:
++  call void @throw_oob()
++  unreachable
++
++exit:
++  ret void
++}
++
++; The split artefacts are created after the latch, so they are printed below
++; "loop:", not above it: the CHECK-NOTs have to trail the positive checks of
++; this function to cover them at all.
++; CHECK-LABEL: @keep_check_when_loop_not_constrained(
++; CHECK:       loop:
++; CHECK:         [[IDX:%.*]] = add nuw i64 %i, %k
++; CHECK-NEXT:    [[BOUND:%.*]] = icmp ult i64 %i, {{.*}}
++; CHECK-NEXT:    br i1 [[BOUND]], label %inbounds, label %oob
++; CHECK-NOT:     main.pseudo.exit
++; CHECK-NOT:     loop.postloop
++
++; With a non-negative constant offset only a post-loop is needed, so the loop is
++; constrained and the range check may be folded to "always in bounds".  This is
++; the behaviour the fix above must not disable.
++
++define void @fold_check_when_loop_constrained(i64* %arr, i64 %len, i64 %n) {
++entry:
++  %first.itr.check = icmp sgt i64 %n, 0
++  br i1 %first.itr.check, label %loop, label %exit
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %i.next, %inbounds ]
++  %idx = add nuw i64 %i, 8
++  %chk = icmp ult i64 %idx, %len
++  br i1 %chk, label %inbounds, label %oob, !prof !0
++
++inbounds:
++  %p = getelementptr inbounds i64, i64* %arr, i64 %idx
++  store i64 %i, i64* %p
++  %i.next = add nuw nsw i64 %i, 1
++  %next = icmp slt i64 %i.next, %n
++  br i1 %next, label %loop, label %exit, !prof !0
++
++oob:
++  call void @throw_oob()
++  unreachable
++
++exit:
++  ret void
++}
++
++; CHECK-LABEL: @fold_check_when_loop_constrained(
++; CHECK:       loop:
++; CHECK:         br i1 true, label %inbounds, label %{{.*}}
++; CHECK:       main.pseudo.exit:
++
++declare void @throw_oob()
++
++!0 = !{!"branch_weights", i32 1000, i32 1}
+diff --git a/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-i32-types.ll b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-i32-types.ll
+new file mode 100644
+index 000000000..147eb718a
+--- /dev/null
++++ b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-i32-types.ll
+@@ -0,0 +1,44 @@
++; RUN: opt < %s -passes='function(irce)' --cangjie-pipeline -S | FileCheck %s
++
++; The zero of the inserted select must take the width of the compared
++; operands.  With a hardcoded i64 zero a 32 bit index produced a select with
++; mismatched operand types, which aborts the compiler in an assertions build.
++
++define void @i32_index(i32* %arr, i32 %len, i32 %n, i32 %k) {
++entry:
++  %first.itr.check = icmp sgt i32 %n, 0
++  br i1 %first.itr.check, label %loop, label %exit
++
++loop:
++  %i = phi i32 [ 0, %entry ], [ %i.next, %inbounds ]
++  %idx = add nuw i32 %i, %k
++  %chk = icmp ult i32 %idx, %len
++  br i1 %chk, label %inbounds, label %oob, !prof !0
++
++inbounds:
++  %p = getelementptr inbounds i32, i32* %arr, i32 %idx
++  store i32 %i, i32* %p
++  %i.next = add nuw nsw i32 %i, 1
++  %next = icmp slt i32 %i.next, %n
++  br i1 %next, label %loop, label %exit, !prof !0
++
++oob:
++  call void @throw_oob()
++  unreachable
++
++exit:
++  ret void
++}
++
++; CHECK-LABEL: @i32_index(
++; CHECK:       loop.preheader:
++; CHECK:         [[CMP:%.*]] = icmp ule i32 %k, %len
++; CHECK-NEXT:    [[SUB:%.*]] = sub i32 %len, %k
++; CHECK-NEXT:    [[SEL:%.*]] = select i1 [[CMP]], i32 [[SUB]], i32 0
++; CHECK:       loop:
++; CHECK:         [[BOUND:%.*]] = icmp ult i32 %i, [[SEL]]
++; CHECK-NEXT:    br i1 [[BOUND]], label %inbounds, label %oob
++
++declare void @throw_oob()
++
++!0 = !{!"branch_weights", i32 1000, i32 1}
 diff --git a/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-shared-use.ll b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-shared-use.ll
 new file mode 100644
 index 000000000..b83e60d1e
@@ -133233,6 +135254,59 @@ index 000000000..b83e60d1e
 +; CHECK:    icmp ult i64 %i, {{%[0-9]+}}
 +;
 +; CHECK-NOT: icmp ult i64 %add, %outputN
+diff --git a/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-unsigned-bound.ll b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-unsigned-bound.ll
+new file mode 100644
+index 000000000..6967423e7
+--- /dev/null
++++ b/llvm/test/Transforms/Cangjie/IRCE/optimize-nuw-compare-unsigned-bound.ll
+@@ -0,0 +1,47 @@
++; RUN: opt < %s -passes='function(irce)' --cangjie-pipeline -S | FileCheck %s
++
++; "c - b" in the optimizeNUWCompare rewrite may only be selected when b does
++; not exceed c in the unsigned sense: for a b that is unsigned-greater than c
++; (a negative b, say) "a + b" can only be below c by wrapping, which is what the
++; nuw flag on the add rules out, so such a check always fails.  A signed
++; comparison selects "c - b" there and turns the failing check into a passing
++; one, i.e. it deletes the bounds check exactly when it is needed.
++
++define void @unsigned_bound(i64* %arr, i64 %len, i64 %n, i64 %k) {
++entry:
++  %first.itr.check = icmp sgt i64 %n, 0
++  br i1 %first.itr.check, label %loop, label %exit
++
++loop:
++  %i = phi i64 [ 0, %entry ], [ %i.next, %inbounds ]
++  %idx = add nuw i64 %i, %k
++  %chk = icmp ult i64 %idx, %len
++  br i1 %chk, label %inbounds, label %oob, !prof !0
++
++inbounds:
++  %p = getelementptr inbounds i64, i64* %arr, i64 %idx
++  store i64 %i, i64* %p
++  %i.next = add nuw nsw i64 %i, 1
++  %next = icmp slt i64 %i.next, %n
++  br i1 %next, label %loop, label %exit, !prof !0
++
++oob:
++  call void @throw_oob()
++  unreachable
++
++exit:
++  ret void
++}
++
++; CHECK-LABEL: @unsigned_bound(
++; CHECK:       loop.preheader:
++; CHECK:         [[CMP:%.*]] = icmp ule i64 %k, %len
++; CHECK-NEXT:    [[SUB:%.*]] = sub i64 %len, %k
++; CHECK-NEXT:    [[SEL:%.*]] = select i1 [[CMP]], i64 [[SUB]], i64 0
++; CHECK:       loop:
++; CHECK:         [[BOUND:%.*]] = icmp ult i64 %i, [[SEL]]
++; CHECK-NEXT:    br i1 [[BOUND]], label %inbounds, label %oob
++
++declare void @throw_oob()
++
++!0 = !{!"branch_weights", i32 1000, i32 1}
 diff --git a/llvm/test/Transforms/Cangjie/InstCombine/memcpy-to-load.ll b/llvm/test/Transforms/Cangjie/InstCombine/memcpy-to-load.ll
 new file mode 100644
 index 000000000..9f1c41780
@@ -133303,6 +135377,138 @@ index 000000000..8964738e5
 +
 +!0 = !{}
 \ No newline at end of file
+diff --git a/llvm/test/Transforms/Cangjie/LICM/licm-dynamic-gep-dereferenceability.ll b/llvm/test/Transforms/Cangjie/LICM/licm-dynamic-gep-dereferenceability.ll
+new file mode 100644
+index 000000000..87bb9fd5e
+--- /dev/null
++++ b/llvm/test/Transforms/Cangjie/LICM/licm-dynamic-gep-dereferenceability.ll
+@@ -0,0 +1,126 @@
++; RUN: opt -passes=licm --cangjie-pipeline -S < %s | FileCheck %s
++;
++; A non-null pointer to an object does not make every GEP into that object
++; dereferenceable. In particular, LICM must not speculate an array element load
++; above the bounds check that guards it. Reported as llvm-project issue #252.
++
++; The Cangjie-specific proof for a base pointer remains valid.
++; CHECK-LABEL: define i64 @base_pointer(
++; CHECK: entry:
++; CHECK: %value = load i64, i64 addrspace(1)* %base, align 8
++; CHECK: br label %loop
++define i64 @base_pointer(i64 addrspace(1)** %slot, i64 %n) {
++entry:
++  %base = load i64 addrspace(1)*, i64 addrspace(1)** %slot, align 8
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %value = load i64, i64 addrspace(1)* %base, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; The dynamic offset is only valid when idx is zero. Both the GEP and its load
++; are loop-invariant, but only the GEP may be speculated.
++; CHECK-LABEL: define i64 @dynamic_gep(
++; CHECK: read:
++; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
++define i64 @dynamic_gep(i64 addrspace(1)** %slot, i64 %idx, i64 %n) {
++entry:
++  %base = load i64 addrspace(1)*, i64 addrspace(1)** %slot, align 8
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %idx, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %gep = getelementptr inbounds i64, i64 addrspace(1)* %base, i64 %idx
++  %value = load i64, i64 addrspace(1)* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; The temporary issue-specific rule deliberately preserves the existing
++; constant-offset optimization.
++; CHECK-LABEL: define i64 @constant_gep_unknown_size(
++; CHECK: entry:
++; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
++; CHECK: br label %loop
++define i64 @constant_gep_unknown_size(i64 addrspace(1)** %slot, i64 %n) {
++entry:
++  %base = load i64 addrspace(1)*, i64 addrspace(1)** %slot, align 8
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %gep = getelementptr inbounds i64, i64 addrspace(1)* %base, i64 1
++  %value = load i64, i64 addrspace(1)* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; Generic object-size reasoning still handles a known, in-bounds stack offset.
++; The array has 2 elements, so element 1 is a non-zero in-bounds offset.
++; CHECK-LABEL: define i64 @constant_gep_alloca(
++; CHECK: entry:
++; CHECK: %value = load i64, i64* %gep, align 8
++; CHECK: br label %loop
++define i64 @constant_gep_alloca(i64 %n) {
++entry:
++  %base = alloca [2 x i64], align 8
++  %gep = getelementptr inbounds [2 x i64], [2 x i64]* %base, i64 0, i64 1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %value = load i64, i64* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
 diff --git a/llvm/test/Transforms/Cangjie/LICM/licm_option_type_1.ll b/llvm/test/Transforms/Cangjie/LICM/licm_option_type_1.ll
 new file mode 100644
 index 000000000..a118e308d
@@ -134174,6 +136380,224 @@ index 000000000..f1bfb277a
 +attributes #4 = { argmemonly nofree nosync nounwind willreturn writeonly }
 +attributes #5 = { nofree nosync nounwind readnone speculatable willreturn }
 +attributes #6 = { nounwind }
+diff --git a/llvm/test/Transforms/LoopIdiom/gc-write-ref-no-memset.ll b/llvm/test/Transforms/LoopIdiom/gc-write-ref-no-memset.ll
+new file mode 100644
+index 000000000..304e723d4
+--- /dev/null
++++ b/llvm/test/Transforms/LoopIdiom/gc-write-ref-no-memset.ll
+@@ -0,0 +1,66 @@
++; RUN: opt -passes=loop-idiom -S < %s | FileCheck %s
++;
++; Same as the MemCpyOpt case, for the loop idiom: clearing an array of
++; references element by element must keep the per-element write barriers, so
++; the stores may not become a memset. cj-gcinstr-restore rebuilds the barrier
++; from the operand types and never reads the !GC_Write_Ref_IID metadata, so a
++; store that lost it on the way is still a barrier. See llvm-project issue
++; #242.
++
++; CHECK-LABEL: @clear_arr(
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %gep, align 8, !GC_Write_Ref_IID
++; CHECK-NOT: llvm.memset
++define void @clear_arr(i8 addrspace(1)* addrspace(1)* %arr, i64 %n) gc "cangjie" {
++entry:
++  %cmp = icmp sgt i64 %n, 0
++  br i1 %cmp, label %loop, label %exit
++loop:
++  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
++  %gep = getelementptr inbounds i8 addrspace(1)*, i8 addrspace(1)* addrspace(1)* %arr, i64 %i
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %gep, align 8, !GC_Write_Ref_IID !0
++  %inc = add nsw i64 %i, 1
++  %done = icmp eq i64 %inc, %n
++  br i1 %done, label %exit, label %loop
++exit:
++  ret void
++}
++
++; The metadata was dropped by an earlier transform, but restore still rebuilds
++; the barrier from the operand types.
++; CHECK-LABEL: @clear_arr_metadata_less(
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %gep, align 8
++; CHECK-NOT: llvm.memset
++define void @clear_arr_metadata_less(i8 addrspace(1)* addrspace(1)* %arr, i64 %n) gc "cangjie" {
++entry:
++  %cmp = icmp sgt i64 %n, 0
++  br i1 %cmp, label %loop, label %exit
++loop:
++  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
++  %gep = getelementptr inbounds i8 addrspace(1)*, i8 addrspace(1)* addrspace(1)* %arr, i64 %i
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %gep, align 8
++  %inc = add nsw i64 %i, 1
++  %done = icmp eq i64 %inc, %n
++  br i1 %done, label %exit, label %loop
++exit:
++  ret void
++}
++
++; Outside a gc "cangjie" function the same loop must still become a memset.
++; CHECK-LABEL: @clear_arr_plain(
++; CHECK: call void @llvm.memset
++define void @clear_arr_plain(i8 addrspace(1)* addrspace(1)* %arr, i64 %n) {
++entry:
++  %cmp = icmp sgt i64 %n, 0
++  br i1 %cmp, label %loop, label %exit
++loop:
++  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
++  %gep = getelementptr inbounds i8 addrspace(1)*, i8 addrspace(1)* addrspace(1)* %arr, i64 %i
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %gep, align 8
++  %inc = add nsw i64 %i, 1
++  %done = icmp eq i64 %inc, %n
++  br i1 %done, label %exit, label %loop
++exit:
++  ret void
++}
++
++!0 = !{}
+diff --git a/llvm/test/Transforms/MemCpyOpt/gc-write-ref-no-memset.ll b/llvm/test/Transforms/MemCpyOpt/gc-write-ref-no-memset.ll
+new file mode 100644
+index 000000000..044ecb777
+--- /dev/null
++++ b/llvm/test/Transforms/MemCpyOpt/gc-write-ref-no-memset.ll
+@@ -0,0 +1,85 @@
++; RUN: opt -passes=memcpyopt -S < %s | FileCheck %s
++;
++; cj-gcinstr-restore rebuilds the Cangjie write barrier from a store: it turns
++; addrspace(1) pointer stores back into cj_gcwrite_ref calls, which record the
++; *old* value for the SATB invariant. Merging such stores into a memset loses
++; the barrier. cj-gcinstr-replace marks the stores it creates with
++; !GC_Write_Ref_IID, but restore never reads that metadata, so a store that
++; lost it on the way is still a barrier. See llvm-project issue #242.
++
++%S = type { i8 addrspace(1)*, i8 addrspace(1)* }
++
++declare void @llvm.memset.p1i8.i64(i8 addrspace(1)* nocapture writeonly, i8, i64, i1 immarg)
++
++; CHECK-LABEL: @clear_two(
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8, !GC_Write_Ref_IID
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8, !GC_Write_Ref_IID
++; CHECK-NOT: llvm.memset
++define void @clear_two(%S addrspace(1)* %s) gc "cangjie" {
++entry:
++  %a = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 0
++  %b = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 1
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8, !GC_Write_Ref_IID !0
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8, !GC_Write_Ref_IID !0
++  ret void
++}
++
++; The merge starts at the plain store and scans forward, so the barrier store
++; that follows must not be swallowed by it.
++; CHECK-LABEL: @clear_plain_then_barrier(
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8, !GC_Write_Ref_IID
++; CHECK-NOT: llvm.memset
++define void @clear_plain_then_barrier(%S addrspace(1)* %s) gc "cangjie" {
++entry:
++  %a = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 0
++  %b = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 1
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8, !GC_Write_Ref_IID !0
++  ret void
++}
++
++; Same when the merge starts at a memset.
++; CHECK-LABEL: @clear_memset_then_barrier(
++; CHECK: call void @llvm.memset.p1i8.i64(i8 addrspace(1)* %ai8, i8 0, i64 8, i1 false)
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8, !GC_Write_Ref_IID
++; CHECK-NOT: i64 16
++define void @clear_memset_then_barrier(%S addrspace(1)* %s) gc "cangjie" {
++entry:
++  %a = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 0
++  %b = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 1
++  %ai8 = bitcast i8 addrspace(1)* addrspace(1)* %a to i8 addrspace(1)*
++  call void @llvm.memset.p1i8.i64(i8 addrspace(1)* %ai8, i8 0, i64 8, i1 false)
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8, !GC_Write_Ref_IID !0
++  ret void
++}
++
++; The metadata was dropped by an earlier transform, but restore still rebuilds
++; the barrier from the operand types.
++; CHECK-LABEL: @clear_two_metadata_less(
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8
++; CHECK: store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8
++; CHECK-NOT: llvm.memset
++define void @clear_two_metadata_less(%S addrspace(1)* %s) gc "cangjie" {
++entry:
++  %a = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 0
++  %b = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 1
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8
++  ret void
++}
++
++; Outside a gc "cangjie" function the same stores must still be merged,
++; otherwise the pass would lose a plain optimization.
++; CHECK-LABEL: @clear_two_plain(
++; CHECK: call void @llvm.memset
++define void @clear_two_plain(%S addrspace(1)* %s) {
++entry:
++  %a = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 0
++  %b = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 1
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %a, align 8
++  store i8 addrspace(1)* null, i8 addrspace(1)* addrspace(1)* %b, align 8
++  ret void
++}
++
++!0 = !{}
+diff --git a/llvm/test/Transforms/MemCpyOpt/gc-write-ref-pipeline.ll b/llvm/test/Transforms/MemCpyOpt/gc-write-ref-pipeline.ll
+new file mode 100644
+index 000000000..ed0f443c0
+--- /dev/null
++++ b/llvm/test/Transforms/MemCpyOpt/gc-write-ref-pipeline.ll
+@@ -0,0 +1,49 @@
++; RUN: opt -passes='cj-gcinstr-replace,memcpyopt,cj-gcinstr-restore' -S < %s | FileCheck %s
++; RUN: opt -passes='cj-gcinstr-replace,loop-idiom,cj-gcinstr-restore' -S < %s | FileCheck %s
++; RUN: opt -cangjie-pipeline -passes='default<O2>' -S < %s | FileCheck %s
++;
++; Through the real sequence: cj-gcinstr-replace turns the write barriers into
++; stores, the middle-end pass must not fold them into a memset, and
++; cj-gcinstr-restore must turn them back into barrier calls. The last RUN line
++; goes through the whole O2 pipeline, which is what cjc runs on this IR. See
++; llvm-project issue #242.
++;
++; The object parameters are i8 addrspace(1)*, as the Cangjie pipeline expects
++; them on gc "cangjie" functions.
++
++%S = type { i8 addrspace(1)*, i8 addrspace(1)* }
++
++declare void @llvm.cj.gcwrite.ref(i8 addrspace(1)*, i8 addrspace(1)* nocapture, i8 addrspace(1)* addrspace(1)* nocapture)
++
++; CHECK-LABEL: @clear_two(
++; CHECK: call void @llvm.cj.gcwrite.ref(i8 addrspace(1)* null,
++; CHECK: call void @llvm.cj.gcwrite.ref(i8 addrspace(1)* null,
++; CHECK-NOT: llvm.memset
++define void @clear_two(i8 addrspace(1)* %m) gc "cangjie" {
++entry:
++  %s = bitcast i8 addrspace(1)* %m to %S addrspace(1)*
++  %a = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 0
++  %b = getelementptr inbounds %S, %S addrspace(1)* %s, i32 0, i32 1
++  call void @llvm.cj.gcwrite.ref(i8 addrspace(1)* null, i8 addrspace(1)* %m, i8 addrspace(1)* addrspace(1)* %a)
++  call void @llvm.cj.gcwrite.ref(i8 addrspace(1)* null, i8 addrspace(1)* %m, i8 addrspace(1)* addrspace(1)* %b)
++  ret void
++}
++
++; CHECK-LABEL: @clear_arr(
++; CHECK: call void @llvm.cj.gcwrite.ref(i8 addrspace(1)* null,
++; CHECK-NOT: llvm.memset
++define void @clear_arr(i8 addrspace(1)* %arr, i64 %n) gc "cangjie" {
++entry:
++  %arr1 = bitcast i8 addrspace(1)* %arr to i8 addrspace(1)* addrspace(1)*
++  %cmp = icmp sgt i64 %n, 0
++  br i1 %cmp, label %loop, label %exit
++loop:
++  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
++  %gep = getelementptr inbounds i8 addrspace(1)*, i8 addrspace(1)* addrspace(1)* %arr1, i64 %i
++  call void @llvm.cj.gcwrite.ref(i8 addrspace(1)* null, i8 addrspace(1)* %arr, i8 addrspace(1)* addrspace(1)* %gep)
++  %inc = add nsw i64 %i, 1
++  %done = icmp eq i64 %inc, %n
++  br i1 %done, label %exit, label %loop
++exit:
++  ret void
++}
 diff --git a/llvm/test/Transforms/PartialInlining/cj_partial_inlining.ll b/llvm/test/Transforms/PartialInlining/cj_partial_inlining.ll
 new file mode 100644
 index 000000000..9ecf567ce
