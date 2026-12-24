@@ -2886,13 +2886,34 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetDupSuperInterface(const Node& trigger
 void TypeChecker::TypeCheckerImpl::CheckInstDupSuperInterfaces(
     const Node& triggerNode, InheritableDecl& decl, const TypeSubst& instantiateMap, bool checkExtend)
 {
-    std::unordered_set<Ptr<ClassLikeDecl>> passedClassLikeDecls;
-    auto interfaceDecl = GetDupSuperInterface(triggerNode, decl, instantiateMap, passedClassLikeDecls, checkExtend);
-    auto baseDecl = Ty::GetDeclPtrOfTy(decl.GetTy());
-    std::string name = baseDecl ? baseDecl->identifier.Val() : Ty::ToString(decl.DataTy());
-    if (interfaceDecl) {
-        diag.Diagnose(triggerNode, DiagKind::sema_inherit_duplicate_interface, DeclKindToString(decl), name,
-            interfaceDecl->identifier.Val());
+    Ptr<InheritableDecl> current = &decl;
+    TypeSubst parentMap;
+    const TypeSubst* mapping = &instantiateMap;
+    std::unordered_set<Ptr<InheritableDecl>> visited;
+    while (visited.insert(current).second) {
+        // Each class may reach the same interface declaration with different arguments.
+        std::unordered_set<Ptr<ClassLikeDecl>> passedClassLikeDecls;
+        auto duplicate = GetDupSuperInterface(triggerNode, *current, *mapping, passedClassLikeDecls, checkExtend);
+        if (duplicate) {
+            auto baseDecl = Ty::GetDeclPtrOfTy(current->GetTy());
+            auto name = baseDecl ? baseDecl->identifier.Val() : Ty::ToString(current->DataTy());
+            diag.Diagnose(triggerNode, DiagKind::sema_inherit_duplicate_interface, DeclKindToString(*current), name,
+                duplicate->identifier.Val());
+            return;
+        }
+        auto classTy = DynamicCast<ClassTy*>(current->DataTy());
+        auto parent = classTy ? classTy->GetSuperClassTy() : nullptr;
+        // A fixed superclass is already checked at its declaration site.
+        if (mapping->empty() || !parent || !parent->decl || !parent->HasGeneric()) {
+            return;
+        }
+        auto actual = typeManager.GetInstantiatedTy(DataTy{parent}, *mapping);
+        if (!Ty::IsTyCorrect(actual)) {
+            return;
+        }
+        current = parent->decl;
+        parentMap = GenerateTypeMapping(*current, actual->TyArgs());
+        mapping = &parentMap;
     }
 }
 
