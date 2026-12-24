@@ -919,6 +919,25 @@ bool InitializationChecker::CheckInitInRefExpr(const RefExpr& re)
     return target->TestAttr(Attribute::INITIALIZED);
 }
 
+bool InitializationChecker::HasEnclosingMemberFunction(const Expr& expr) const
+{
+    auto sym = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC_LIKE, expr.scopeName);
+    return sym && sym->astKind == ASTKind::FUNC_DECL &&
+        Is<InheritableDecl>(StaticAs<ASTKind::FUNC_DECL>(sym->node)->outerDecl);
+}
+
+bool InitializationChecker::CheckIllegalSuperMemberInInitializer(
+    const MemberAccess& ma, const RefExpr& re, const Node& curStructNode)
+{
+    // CheckThisOrSuperInInitializer already diagnoses explicit super receivers.
+    if (!re.isThis || ma.target->astKind != ASTKind::VAR_DECL ||
+        ma.target->outerDecl.get() == &curStructNode || HasEnclosingMemberFunction(ma)) {
+        return true;
+    }
+    diag.Diagnose(ma, DiagKind::sema_illegal_usage_of_super_member, ma.target->identifier.Val());
+    return false;
+}
+
 bool InitializationChecker::CheckInitInMemberAccess(MemberAccess& ma)
 {
     bool res = CheckInitInExpr(ma.baseExpr.get());
@@ -927,9 +946,12 @@ bool InitializationChecker::CheckInitInMemberAccess(MemberAccess& ma)
     }
     RecordInstanceVariableUsage(*ma.target);
     auto curStructOfMemberAccess = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, ma.scopeName);
-    if (auto re = DynamicCast<RefExpr*>(ma.baseExpr.get()); re && ma.target->outerDecl &&
+    if (auto re = GetThisOrSuper(ma.baseExpr.get()); re && ma.target->outerDecl &&
         !ma.target->TestAttr(Attribute::STATIC) && curStructOfMemberAccess &&
         curStructOfMemberAccess->node->IsStructOrClassDecl()) {
+        if (!CheckIllegalSuperMemberInInitializer(ma, *re, *curStructOfMemberAccess->node)) {
+            return false;
+        }
         // Check illegal `this.member` access
         if (re->isThis && re->ref.target && re->ref.target->IsStructOrClassDecl()) {
             if (!CheckIllegalMemberAccess(ma, *ma.target, *re->ref.target)) {
@@ -1847,11 +1869,8 @@ bool InitializationChecker::CheckIllegalRefExprAccess(
         return CheckIllegalMemberAccess(re, *re.ref.target, *toplevelSymOfRe.node);
     }
     // Check super class/interface member access
-    Symbol* symOfExprFunc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC_LIKE, re.scopeName);
     if (re.ref.target != nullptr && re.ref.target->astKind == ASTKind::VAR_DECL) {
-        if (symOfExprFunc == nullptr || symOfExprFunc->astKind != AST::ASTKind::FUNC_DECL ||
-            (symOfExprFunc->astKind == AST::ASTKind::FUNC_DECL &&
-                !Is<InheritableDecl>(StaticAs<ASTKind::FUNC_DECL>(symOfExprFunc->node)->outerDecl))) {
+        if (!HasEnclosingMemberFunction(re)) {
             diag.Diagnose(re, DiagKind::sema_illegal_usage_of_super_member, re.ref.identifier.Val());
             return false;
         }

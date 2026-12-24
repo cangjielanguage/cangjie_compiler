@@ -176,11 +176,8 @@ bool IsSuperCall(const CallExpr& ce)
         return re->isSuper;
     } else if (ce.baseFunc->astKind == ASTKind::MEMBER_ACCESS) {
         auto ma = StaticAs<ASTKind::MEMBER_ACCESS>(ce.baseFunc.get());
-        if (ma->baseExpr == nullptr || ma->baseExpr->astKind != ASTKind::REF_EXPR) {
-            return false;
-        }
-        auto reBase = StaticAs<ASTKind::REF_EXPR>(ma->baseExpr.get());
-        return reBase->isSuper;
+        auto receiver = GetThisOrSuper(ma->baseExpr.get());
+        return receiver && receiver->isSuper;
     }
     return false;
 }
@@ -2100,7 +2097,7 @@ bool TypeChecker::TypeCheckerImpl::HasBaseOfPlaceholderTy(ASTContext& ctx, Ptr<N
     }
 
     if (auto ma = DynamicCast<MemberAccess*>(n)) {
-        SetIsNotAlone(*ma->baseExpr);
+        MarkReceiver(*ma->baseExpr);
         if (HasBaseOfPlaceholderTy(ctx, ma->baseExpr)) {
             return true;
         }
@@ -3210,7 +3207,7 @@ bool TypeChecker::TypeCheckerImpl::CheckCallKind(const CallExpr& ce, Ptr<Decl> d
         }
         case ASTKind::FUNC_DECL: {
             auto ma = As<ASTKind::MEMBER_ACCESS>(ce.baseFunc.get());
-            auto reBase = ma ? As<ASTKind::REF_EXPR>(ma->baseExpr.get()) : nullptr;
+            auto reBase = ma ? GetThisOrSuper(ma->baseExpr.get()) : nullptr;
             if (reBase && reBase->isSuper) {
                 type = CallKind::CALL_SUPER_FUNCTION;
             } else {

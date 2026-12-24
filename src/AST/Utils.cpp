@@ -373,12 +373,18 @@ bool IsPackageMemberAccess(const AST::MemberAccess& ma)
     }
     return false;
 }
+Ptr<const RefExpr> GetThisOrSuper(Ptr<const Expr> expr)
+{
+    while (auto paren = DynamicCast<const ParenExpr*>(expr)) {
+        expr = paren->expr.get();
+    }
+    auto ref = DynamicCast<const RefExpr*>(expr);
+    return ref && (ref->isThis || ref->isSuper) ? ref : nullptr;
+}
+
 bool IsThisOrSuper(const AST::Expr& expr)
 {
-    if (auto re = DynamicCast<RefExpr>(&expr)) {
-        return re->isThis || re->isSuper;
-    }
-    return false;
+    return GetThisOrSuper(&expr) != nullptr;
 }
 
 std::string GetImportedItemFullName(const ImportContent& content, const std::string& commonPrefix)

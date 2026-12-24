@@ -140,7 +140,7 @@ std::vector<OwnedPtr<FuncArg>> GetFuncArgsForDesugaredPropDecl(
     auto isMemberAccessSuperCall = false;
     if (auto ma = DynamicCast<MemberAccess*>(leftBaseExpr.get()); ma) {
         CJC_NULLPTR_CHECK(ma->baseExpr);
-        if (auto ref = DynamicCast<RefExpr*>(ma->baseExpr.get()); ref) {
+        if (auto ref = GetThisOrSuper(ma->baseExpr.get()); ref) {
             isMemberAccessSuperCall = ref->isSuper;
         }
         if (auto target = ma->baseExpr->GetTarget(); !target || !target->IsNominalDecl()) {
@@ -169,7 +169,7 @@ OwnedPtr<Expr> CreateSetterBaseExpr(
     if (auto ma = DynamicCast<MemberAccess*>(baseExpr.get())) {
         CJC_NULLPTR_CHECK(ma->baseExpr);
         basePtr = ma->baseExpr.get();
-        if (auto ref = DynamicCast<RefExpr*>(basePtr); ref) {
+        if (auto ref = GetThisOrSuper(basePtr); ref) {
             isMemberAccessSuperCall = ref->isSuper;
         }
         if (auto target = basePtr->GetTarget(); !target || !target->IsNominalDecl()) {
@@ -285,7 +285,7 @@ void TypeChecker::TypeCheckerImpl::DesugarGetForPropDecl(Expr& expr)
         if (!ma->baseExpr) {
             return; // Current node may be desugared by other process.
         }
-        if (auto ref = DynamicCast<RefExpr*>(ma->baseExpr.get()); ref) {
+        if (auto ref = GetThisOrSuper(ma->baseExpr.get()); ref) {
             isMemberAccessSuperCall = ref->isSuper;
         }
         baseExpr = CreateMemberAccess(ASTCloner::Clone(static_cast<MemberAccess&>(expr).baseExpr.get()), *getFunc);

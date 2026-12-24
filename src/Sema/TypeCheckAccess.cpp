@@ -189,17 +189,19 @@ void TypeChecker::TypeCheckerImpl::CheckIllegalMemberWalker(
             CheckIllegalMemberHelper(ctx, reportThis, errorStr, *re);
             return VisitAction::WALK_CHILDREN;
         } else if (auto ma = DynamicCast<MemberAccess*>(node); ma) {
-            auto refExpr = As<ASTKind::REF_EXPR>(ma->baseExpr.get());
+            auto refExpr = GetThisOrSuper(ma->baseExpr.get());
             // call member this.xx/super.xx in struct or class constructor
             if (refExpr && ((refExpr->isThis && reportThis) || refExpr->isSuper)) {
                 diag.Diagnose(*ma, DiagKind::sema_assignment_of_member_variable_cannot_use_this_or_super,
                     refExpr->ref.identifier.Val(), errorStr);
                 return VisitAction::SKIP_CHILDREN;
             }
-            if (refExpr && (refExpr->isThis || refExpr->isSuper)) {
+            if (refExpr) {
                 CheckIllegalMemberHelper(ctx, reportThis, errorStr, *ma);
+                return VisitAction::SKIP_CHILDREN;
             }
-            return VisitAction::SKIP_CHILDREN;
+            // Descend into the receiver chain so nested accesses such as this.a.b are checked as well.
+            return VisitAction::WALK_CHILDREN;
         } else {
             return VisitAction::WALK_CHILDREN;
         }
@@ -211,7 +213,9 @@ void TypeChecker::TypeCheckerImpl::CheckIllegalMemberHelper(
     const ASTContext& ctx, bool reportThis, const std::string& errorStr, const NameReferenceExpr& nre)
 {
     auto target = nre.GetTarget();
-    bool isInstanceMember = target != nullptr && target->outerDecl && target->outerDecl->IsNominalDecl() &&
+    bool isMemberDecl = target && Utils::In(target->astKind,
+        {ASTKind::VAR_DECL, ASTKind::PROP_DECL, ASTKind::FUNC_DECL});
+    bool isInstanceMember = isMemberDecl && target->outerDecl && target->outerDecl->IsNominalDecl() &&
         !target->TestAnyAttr(Attribute::CONSTRUCTOR, Attribute::ENUM_CONSTRUCTOR, Attribute::STATIC);
     if (isInstanceMember) {
         Symbol* symOfExprStruct = ScopeManager::GetCurSymbolByKind(SymbolKind::STRUCT, ctx, nre.scopeName);
@@ -316,11 +320,7 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
     bool useInout = CheckIfUseInout(static_cast<const FuncDecl&>(target));
     Ptr<const MemberAccess> tempMa = &ma;
     while (tempMa->baseExpr != nullptr) {
-        auto baseExpr = tempMa->baseExpr.get();
-        // Get the real `baseExpr` by diving into the parentheses.
-        while (baseExpr != nullptr && baseExpr->astKind == ASTKind::PAREN_EXPR) {
-            baseExpr = StaticAs<ASTKind::PAREN_EXPR>(baseExpr)->expr.get();
-        }
+        auto baseExpr = &TypeCheckUtil::UnwrapParenExpr(*tempMa->baseExpr);
         bool inoutHeapAddr = useInout && baseExpr->GetTy() && TypeCheckUtil::MaybeClassLike(*baseExpr->GetTy());
         if (inoutHeapAddr) {
             diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *baseExpr);

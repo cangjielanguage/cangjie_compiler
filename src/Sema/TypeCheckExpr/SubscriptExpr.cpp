@@ -45,7 +45,7 @@ bool TypeChecker::TypeCheckerImpl::ChkSubscriptExpr(ASTContext& ctx, ModalTy tar
     if (invalid) {
         return false;
     }
-    SetIsNotAlone(*se.baseExpr);
+    MarkReceiver(*se.baseExpr);
     ModalTy baseTy = Synthesize({ctx, SynPos::EXPR_ARG}, se.baseExpr.get());
     std::vector<ModalTy> indexTys{};
     for (auto& expr : se.indexExprs) {
