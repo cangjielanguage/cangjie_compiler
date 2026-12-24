@@ -669,6 +669,11 @@ bool TypeChecker::TypeCheckerImpl::ChkNumericTypeAliasCall(ASTContext& ctx, Moda
         ce.SetTy({TypeManager::GetInvalidTy()});
         return false;
     }
+    if (ce.args[0]->withInout) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_can_only_used_in_cfunc_calling, *ce.args[0]);
+        ce.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
 
     DesugarNumericTypeAliasCall(ctx, ce);
     auto typeConv = StaticAs<ASTKind::TYPE_CONV_EXPR>(ce.desugarExpr.get());
