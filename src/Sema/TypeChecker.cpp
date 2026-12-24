@@ -564,6 +564,22 @@ bool TypeChecker::TypeCheckerImpl::ChkFuncArg(ASTContext& ctx, ModalTy target, F
     return true;
 }
 
+namespace {
+void DiagnoseNonCTypeInout(DiagnosticEngine& diag, const FuncArg& fa)
+{
+    // VArray<Unit> fails the CType check before the later zero-size check can run.
+    auto ty = fa.expr->DataTy();
+    while (auto array = DynamicCast<VArrayTy*>(ty)) {
+        ty = array->typeArgs[0].Ty();
+    }
+    if (ty->IsUnit()) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "zero-sized type");
+    } else {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_non_ctype, fa);
+    }
+}
+} // namespace
+
 bool TypeChecker::TypeCheckerImpl::ChkFuncArgWithInout(ASTContext& ctx, ModalTy target, FuncArg& fa)
 {
     auto realTarget = target;
@@ -599,7 +615,7 @@ bool TypeChecker::TypeCheckerImpl::ChkFuncArgWithInout(ASTContext& ctx, ModalTy 
         return false;
     }
     if (!exprTy.Ty()->IsMetCType()) {
-        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_non_ctype, fa);
+        DiagnoseNonCTypeInout(diag, fa);
         fa.SetTy({TypeManager::GetInvalidTy()});
         return false;
     }
@@ -725,7 +741,7 @@ ModalTy TypeChecker::TypeCheckerImpl::SynFuncArg(ASTContext& ctx, FuncArg& fa)
             if (!Ty::IsTyCorrect(fa.expr->GetTy()) || !ChkInoutFuncArg(fa)) {
                 fa.SetTy({TypeManager::GetInvalidTy()});
             } else if (!fa.expr->GetTy()->IsMetCType()) {
-                diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_non_ctype, fa);
+                DiagnoseNonCTypeInout(diag, fa);
                 fa.SetTy({TypeManager::GetInvalidTy()});
             } else if (fa.expr->GetTy()->IsCString()) {
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "type 'CString'");
