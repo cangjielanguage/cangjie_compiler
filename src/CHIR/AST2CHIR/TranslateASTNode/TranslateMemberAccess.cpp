@@ -320,8 +320,8 @@ Ptr<Value> Translator::TranslateStaticTargetOrPackageMemberAccess(const AST::Mem
         auto targetVal = CreateAndAppendExpression<Load>(loc, targetTy, targetNode, currentBlock)->GetResult();
         return TypeCastOrBoxIfNeeded(*targetVal, *resTy, loc);
     } else if (member.target->astKind == AST::ASTKind::FUNC_DECL) {
-        // 3. pkgA.foo
-        return targetNode;
+        // 3. pkgA.foo, including instantiated generic function values.
+        return TranslateGlobalOrLocalFuncRef(member, *targetNode);
     } else {
         CJC_ABORT();
     }

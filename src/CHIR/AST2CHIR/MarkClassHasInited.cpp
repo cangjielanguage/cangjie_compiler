@@ -98,6 +98,70 @@ void MarkClassHasInited::AssignHasInitedFlagToFalseInConstructorHead(Function& c
     entry->InsertExprIntoHead(*falseVal);
 }
 
+void MarkClassHasInited::AssignHasInitedFlagToFalseAfterDelegation(Function& constructor)
+{
+    /*
+     * For a class with a finalizer, a delegated constructor can succeed while its caller still fails:
+     *   class D {
+     *       var a: Int64
+     *
+     *       init(x: Int64) { a = x }
+     *       init() {
+     *           this(1)
+     *           throw Exception("boom")
+     *       }
+     *       ~init() { println(a) }
+     *   }
+     *
+     * Both constructors use the same object and hasInited flag. The inner constructor's normal exit
+     * sets the flag to true, but the outer constructor is still running. Reset it after delegation so
+     * an exception from the outer constructor cannot leave this failed construction eligible for finalization.
+     *
+     * Schematic CHIR for the outer constructor (constant definitions omitted), before this reset:
+     *   StoreElementByName(false, %this, hasInited)
+     *   Apply(@D.init(Int64), %this, 1) // The inner constructor stores true before returning.
+     *   Raise(%error)                  // The flag incorrectly remains true.
+     * After inserting the reset:
+     *   StoreElementByName(false, %this, hasInited)
+     *   Apply(@D.init(Int64), %this, 1)
+     *   StoreElementByName(false, %this, hasInited)
+     *   Raise(%error)                  // The finalizer guard skips the user body.
+     * If the outer constructor instead exits normally, its normal-exit store sets the flag to true again.
+     */
+    auto thisArg = constructor.GetParam(0);
+    auto boolTy = builder.WithModal(builder.GetBoolTy(), thisArg->GetType()->StripAllRefs()->GetModalInfo());
+    for (auto block : constructor.GetBody()->GetBlocks()) {
+        for (auto expr : block->GetExpressions()) {
+            auto call = DynamicCast<ApplyBase*>(expr);
+            if (!call) {
+                continue;
+            }
+            auto callee = DynamicCast<Function*>(call->GetCallee());
+            auto args = call->GetArgs();
+            // Only this(...) delegates construction of this object; exclude super(...) and other instances.
+            if (!callee || !callee->IsConstructor() || args.empty() || args.front() != thisArg ||
+                callee->GetParentCustomTypeDef() != constructor.GetParentCustomTypeDef()) {
+                continue;
+            }
+            auto success = DynamicCast<TryApply*>(call);
+            auto target = success ? success->GetSuccessBlock() : block;
+            auto falseVal = builder.CreateConstantExpression<BoolLiteral>(boolTy, target, false);
+            auto path = std::vector<std::string>{Cangjie::HAS_INITED_IDENT};
+            auto store = builder.CreateExpression<StoreElementByName>(
+                builder.GetUnitTy(), falseVal->GetResult(), thisArg, path, target);
+            if (success) {
+                // TryApply terminates its block: reset on the success edge, before the outer body resumes.
+                target->InsertExprIntoHead(*store);
+                target->InsertExprIntoHead(*falseVal);
+            } else {
+                // Apply returns in the same block, so insert the reset immediately after the call.
+                falseVal->MoveAfter(call);
+                store->MoveAfter(falseVal);
+            }
+        }
+    }
+}
+
 void MarkClassHasInited::AssignHasInitedFlagToTrueInConstructorExit(Function& constructor)
 {
     /*
@@ -163,6 +227,7 @@ void MarkClassHasInited::RunOnPackage(const Package& package)
                 continue;
             }
             AssignHasInitedFlagToFalseInConstructorHead(*func);
+            AssignHasInitedFlagToFalseAfterDelegation(*func);
             AssignHasInitedFlagToTrueInConstructorExit(*func);
         }
 

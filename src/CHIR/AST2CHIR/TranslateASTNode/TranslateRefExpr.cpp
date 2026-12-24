@@ -230,7 +230,7 @@ Value* Translator::WrapMemberMethodByLambda(
     auto lambdaMangledName =
         CHIRMangling::GenerateLambdaFuncMangleName(*topLevelFunc, lambdaWrapperIndex++);
     auto lambdaParamTypes = instFuncType.instParamTys;
-    if (!funcDecl.TestAttr(AST::Attribute::STATIC)) {
+    if (thisObj != nullptr) {
         lambdaParamTypes.erase(lambdaParamTypes.begin());
     }
     auto lambdaType = builder.GetType<FuncType>(lambdaParamTypes, instFuncType.instRetTy);
@@ -325,47 +325,53 @@ Value* Translator::TranslateMemberFuncRef(const AST::RefExpr& refExpr)
     }
 }
 
-Value* Translator::TranslateGlobalOrLocalFuncRef(const AST::RefExpr& refExpr, Value& originalFunc)
+static void SubstituteOuterDeclaredTypes(const Function& originalFunc, const CustomTypeDef& parentCustomDef,
+    CHIRBuilder& builder, std::vector<CHIR::Type*>& outerDeclaredTypes)
 {
+    auto originCustomDef = originalFunc.GetParentCustomTypeDef();
+    CJC_NULLPTR_CHECK(originCustomDef);
+    if (originCustomDef == &parentCustomDef) {
+        return;
+    }
+    // A member may come from an indirect parent interface: for B<T> <: I<Int32, T>,
+    // substitute I's declared parameters with Int32 and T before instantiating the function.
+    std::unordered_map<const GenericType*, CHIR::Type*> instMap;
+    GetInstMapFromCustomDefAndParent(parentCustomDef, instMap, builder);
+    for (size_t i = 0; i < originCustomDef->GetGenericTypeParams().size(); ++i) {
+        if (!outerDeclaredTypes[i]->IsGeneric()) {
+            continue;
+        }
+        auto found = instMap.find(StaticCast<GenericType*>(outerDeclaredTypes[i]));
+        if (found != instMap.end()) {
+            outerDeclaredTypes[i] = found->second;
+        }
+    }
+}
+
+Value* Translator::TranslateGlobalOrLocalFuncRef(const AST::NameReferenceExpr& refExpr, Value& originalFunc)
+{
+    if (originalFunc.IsLocalVar() && !refExpr.instTys.empty()) {
+        // Capture an instantiated callable, rather than a polymorphic local
+        // function that would leave GetInstantiateValue behind after lifting.
+        auto funcTy = StaticCast<FuncType*>(TranslateType(refExpr.GetTy()));
+        auto decl = StaticCast<AST::FuncDecl*>(refExpr.GetTarget());
+        auto info = InstCalleeInfo{
+            .instParentCustomTy = nullptr,
+            .thisType = nullptr,
+            .instParamTys = funcTy->GetParamTypes(),
+            .instRetTy = funcTy->GetReturnType(),
+            .instantiatedTypeArgs = TranslateASTTypes(refExpr.instTys),
+            .isVirtualFuncCall = false,
+            .originalFuncDecl = decl
+        };
+        return WrapMemberMethodByLambda(*decl, info, nullptr);
+    }
     auto outerDeclaredTypes = GetOutDefDeclaredTypes(originalFunc);
     // 1. get inst types of outer custom type from current func's parent type
     if (originalFunc.IsFunc() && StaticCast<Function*>(&originalFunc)->IsMemberFunc() &&
         GetCurrentFunc() && GetCurrentFunc()->GetParentCustomTypeDef() != nullptr) {
-        /* orginalFunc may be defined in interface, try to get inst Types from current custom type
-            interface I<T, U, V, W> {
-                static func foo<T2, T3>() {
-                    1
-                }
-            }
-            class B<T> <: I<Int32, T, Int64, T> {
-                static public func me<T2, U2>() {
-                    let a = foo<T, T2>
-                    a()
-                }
-            }
-            we shuold get (Int32, T, Int64, T) for foo's class inst args.
-            1. get (T, U, V, W) from visiable generic types of I
-            2. replace with inst types get from me' custom type B<T>, we got results (Int32, T, Int64, T).
-        */
-        auto originCustomDef = StaticCast<Function*>(&originalFunc)->GetParentCustomTypeDef();
-        auto curFunc = GetCurrentFunc();
-        CJC_NULLPTR_CHECK(curFunc);
-        auto parentFuncCustomDef = curFunc->GetParentCustomTypeDef();
-        CJC_ASSERT(originCustomDef && parentFuncCustomDef);
-        if (originCustomDef != parentFuncCustomDef) {
-            std::unordered_map<const GenericType*, Type*> instMap;
-            // originCustomDef may bot be the direct parent, try get all inst map.
-            GetInstMapFromCustomDefAndParent(*parentFuncCustomDef, instMap, builder);
-            for (size_t i = 0; i < originCustomDef->GetGenericTypeParams().size(); i++) {
-                if (!outerDeclaredTypes[i]->IsGeneric()) {
-                    continue;
-                }
-                auto found = instMap.find(StaticCast<GenericType*>(outerDeclaredTypes[i]));
-                if (found != instMap.end()) {
-                    outerDeclaredTypes[i] = found->second;
-                }
-            }
-        }
+        SubstituteOuterDeclaredTypes(*StaticCast<Function*>(&originalFunc),
+            *GetCurrentFunc()->GetParentCustomTypeDef(), builder, outerDeclaredTypes);
     }
     // 2. get func inst types from AST
     std::vector<Type*> instArgs;

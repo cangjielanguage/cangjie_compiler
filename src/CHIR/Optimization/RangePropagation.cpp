@@ -93,8 +93,12 @@ void RangePropagation::RunOnFunc(const Ptr<const Function>& func)
         return;
     }
     std::vector<RewriteInfo> toBeRewrited;
-    const auto actionBeforeVisitExpr = [](const RangeDomain&, Expression*, size_t) {};
-    const auto actionAfterVisitExpr = [this, &toBeRewrited, func](
+    const auto actionBeforeVisitExpr = [this, func](const RangeDomain&, Expression* expr, size_t) {
+        // Record aggregate reads as well: their fields may be folded after passing
+        // through aliases, even when the original read is not rewritten.
+        RecordEffectMap(expr, func);
+    };
+    const auto actionAfterVisitExpr = [this, &toBeRewrited](
                                           const RangeDomain& state, Expression* expr, size_t index) {
         auto exprType = expr->GetResult()->GetType();
         if (Is<BinaryExpression>(expr)) {
@@ -115,7 +119,6 @@ void RangePropagation::RunOnFunc(const Ptr<const Function>& func)
                     return;
                 }
                 toBeRewrited.emplace_back(expr, index, replacement);
-                RecordEffectMap(expr, func);
             }
         } else if (expr->GetExprKind() == ExprKind::INTRINSIC) {
             if (auto intrinic = StaticCast<Intrinsic*>(expr);
@@ -198,46 +201,6 @@ void RangePropagation::RewriteBranchTerminator(const Ptr<Expression>& branch, co
     parentBlock->AppendExpression(newTerminator);
 }
 
-GlobalVar* RecordLoadEffectMap(const Ptr<const Load>& load)
-{
-    GlobalVar* gv = nullptr;
-    auto loc = load->GetLocation();
-    if (loc->IsGlobalVarWithInitializer()) {
-        // let a = 3
-        // Load(gv_a)
-        gv = StaticCast<GlobalVar*>(loc);
-    } else if (loc->IsLocalVar()) {
-        // let sa = SA(); sa.x
-        // %0 = GetElementRef(gv_sa); %1 = Load(%0)
-        auto locExpr = StaticCast<LocalVar*>(loc)->GetExpr();
-        if (locExpr->GetExprKind() == ExprKind::GET_ELEMENT_REF) {
-            auto base = StaticCast<GetElementRef*>(locExpr)->GetBase();
-            if (base->IsGlobalVarWithInitializer()) {
-                gv = StaticCast<GlobalVar*>(base);
-            }
-        }
-    }
-    return gv;
-}
-
-GlobalVar* RecordFieldEffectMap(const Ptr<const Field>& field)
-{
-    GlobalVar* gv = nullptr;
-    auto base = field->GetBase();
-    if (base->IsLocalVar()) {
-        auto baseExpr = StaticCast<LocalVar*>(base)->GetExpr();
-        if (baseExpr->GetExprKind() == ExprKind::LOAD) {
-            auto loc = StaticCast<Load*>(baseExpr)->GetLocation();
-            if (loc->IsGlobalVarWithInitializer()) {
-                // let a = (1, 2); a[0]
-                // %0 = Load(gv_a); %1 = Field(%0, 0)
-                gv = StaticCast<GlobalVar*>(loc);
-            }
-        }
-    }
-    return gv;
-}
-
 static std::mutex g_mtx;
 OptEffectCHIRMap RangePropagation::effectMap;
 void RangePropagation::RecordEffectMap(const Expression* expr, const Function* func) const
@@ -245,15 +208,15 @@ void RangePropagation::RecordEffectMap(const Expression* expr, const Function* f
     if (!enIncre) {
         return;
     }
-    GlobalVar* gv = nullptr;
+    Value* source = nullptr;
     if (expr->GetExprKind() == ExprKind::LOAD) {
-        gv = RecordLoadEffectMap(StaticCast<Load*>(expr));
-    } else if (expr->GetExprKind() == ExprKind::FIELD) {
-        gv = RecordFieldEffectMap(StaticCast<Field*>(expr));
+        source = StaticCast<Load*>(expr)->GetLocation();
+    } else if (expr->GetExprKind() == ExprKind::GET_ELEMENT_REF) {
+        source = StaticCast<GetElementRef*>(expr)->GetBase();
     }
-    if (gv) {
+    if (source && source->IsGlobalVarWithInitializer() && source->TestAttr(Attribute::READONLY)) {
         std::lock_guard<std::mutex> guard(g_mtx);
-        effectMap[gv].emplace(const_cast<Function*>(func));
+        effectMap[source].emplace(const_cast<Function*>(func));
     }
 }
 

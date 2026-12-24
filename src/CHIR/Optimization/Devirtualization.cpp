@@ -451,9 +451,11 @@ Function* Devirtualization::CreateInstFuncIfPossible(Function* func, FuncCallCon
         newFunc->AppendAttributeInfo(func->GetAttributeInfo());
         newFunc->DisableAttr(Attribute::GENERIC);
         newFunc->DisableAttr(Attribute::STATIC);
-        if (!context.instTypeArgs.empty()) {
-            newFunc->EnableAttr(Attribute::GENERIC_INSTANTIATED);
-        }
+        newFunc->DisableAttr(Attribute::IMPORTED);
+        // The receiver can instantiate the generic context even without method type arguments.
+        // This internal implementation is not a source-level global function for reflection.
+        newFunc->EnableAttr(Attribute::GENERIC_INSTANTIATED);
+        newFunc->EnableAttr(Attribute::NO_REFLECT_INFO);
         newFunc->Set<LinkTypeInfo>(Linkage::INTERNAL);
         newFunc->SetGenericDecl(*func);
 

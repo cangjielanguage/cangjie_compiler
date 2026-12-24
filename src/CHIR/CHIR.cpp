@@ -79,10 +79,14 @@ static void FlattenEffectMap(OptEffectCHIRMap& effectMap)
     for (auto& mapIt : effectMap) {
         newEffectMap.emplace(mapIt);
         std::stack<Ptr<Value>> stack;
+        std::unordered_set<Ptr<Value>> visited;
         pushToStack(stack, mapIt.second);
         while (!stack.empty()) {
             Ptr<Value> curNode = stack.top();
             stack.pop();
+            if (!visited.emplace(curNode).second) {
+                continue;
+            }
             auto it = effectMap.find(curNode);
             if (it != effectMap.end()) {
                 mergeToEffectedNodes(newEffectMap[mapIt.first], it->second);
@@ -187,10 +191,27 @@ static void DropOutIllegalString(OptEffectStrMap& newMap)
     }
 }
 
-static void UpdateEffectMapToString(OptEffectCHIRMap& oldMap, OptEffectStrMap& newMap)
+static void UpdateEffectMapToString(OptEffectCHIRMap& oldMap, OptEffectStrMap& newMap, const Package& package)
 {
     Utils::ProfileRecorder recorder("CHIR", "UpdateEffectMapToString");
+    // Analysis propagates values between global initializers. Connect an affected
+    // initializer to every variable it initializes before computing transitive effects.
+    std::unordered_set<Ptr<Value>> syntheticSources;
+    for (auto gv : package.GetGlobalVarsWithInit()) {
+        if (auto init = gv->GetInitFunc()) {
+            auto [it, inserted] = oldMap.try_emplace(init);
+            if (inserted) {
+                syntheticSources.emplace(init);
+            }
+            it->second.emplace(gv);
+        }
+    }
     FlattenEffectMap(oldMap);
+    // These edges describe initialization, not an optimization dependency. Keep
+    // their transitive effects on real sources without publishing synthetic roots.
+    for (auto source : syntheticSources) {
+        oldMap.erase(source);
+    }
     UpdateOptEffectMapBecauseOfInit(oldMap, newMap);
     for (auto& mapIt : oldMap) {
         auto keyName = GetRawMangledName(*mapIt.first);
@@ -1170,7 +1191,7 @@ bool ToCHIR::Run()
 
     RunSanitizerCoverage();
     if (opts.enIncrementalCompilation) {
-        UpdateEffectMapToString(effectMap, strEffectMap);
+        UpdateEffectMapToString(effectMap, strEffectMap, *chirPkg);
     }
 
     EraseDebugExpr();

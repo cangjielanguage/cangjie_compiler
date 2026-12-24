@@ -532,7 +532,7 @@ private:
     Ptr<Block> currentBlock;
     Ptr<Value> delayExitSignal;
     // this map is used for check if jump expr is inside try catch scope.
-    std::unordered_map<Ptr<const AST::Expr>, Ptr<CHIR::DebugLocation>> forInExprAST2DebugLocMap;
+    std::unordered_map<Ptr<const AST::Expr>, Ptr<ForIn>> forInExprAST2CHIRMap;
     // this map is used for set return value for forIn expr, gc-pool issue:Cangjie-manifest/issues/2442
     std::unordered_map<Ptr<Value>, Ptr<Value>> forInExprReturnMap;
     size_t lambdaWrapperIndex{0};
@@ -833,7 +833,7 @@ private:
     LeftValueInfo TranslateVarRefAsLeftValue(const AST::RefExpr& refExpr);
     Value* TranslateThisOrSuperRef(const AST::RefExpr& refExpr);
     Value* TranslateVarRef(const AST::RefExpr& refExpr);
-    Value* TranslateGlobalOrLocalFuncRef(const AST::RefExpr& refExpr, Value& originalFunc);
+    Value* TranslateGlobalOrLocalFuncRef(const AST::NameReferenceExpr& refExpr, Value& originalFunc);
     Value* TranslateMemberFuncRef(const AST::RefExpr& refExpr);
     Value* TranslateFuncRef(const AST::RefExpr& refExpr);
 
@@ -881,8 +881,7 @@ private:
     void DeferForInReturnConversion(
         const std::vector<Expression*>& boxing, Allocate& slot, Value& destination, Block& exit);
     void GenerateSignalCheckForThrow();
-    int64_t CalculateDelayExitLevelForBreak();
-    int64_t CalculateDelayExitLevelForContinue();
+    int64_t CalculateDelayExitLevelForBreak(const AST::Expr& targetLoop);
     int64_t CalculateDelayExitLevelForReturn();
     int64_t CalculateDelayExitLevelForThrow();
     void UpdateDelayExitSignal(int64_t level);

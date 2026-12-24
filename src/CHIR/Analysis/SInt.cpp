@@ -22,6 +22,9 @@ IntWidth ToWidth(const Type& ty)
         case Type::TypeKind::TYPE_INT32:
         case Type::TypeKind::TYPE_UINT32:
             return IntWidth::I32;
+        case Type::TypeKind::TYPE_INT_NATIVE:
+        case Type::TypeKind::TYPE_UINT_NATIVE:
+            return FromUnsigned(static_cast<unsigned>(static_cast<const IntType&>(ty).GetBitness()));
         default:
             return IntWidth::I64;
     }

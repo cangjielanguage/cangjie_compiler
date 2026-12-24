@@ -599,6 +599,27 @@ void BCHIRInterpreter::Interpret()
                 }
                 continue;
             }
+            case OpCode::GET_EXCEPTION: {
+                CJC_ASSERT(exception.has_value());
+                interpStack.ArgsPush(*exception);
+                ++pc;
+                continue;
+            }
+            case OpCode::RAISE_EXC: {
+                exception = interpStack.ArgsPop<IPointer>();
+                pc = bchir.Get(pc + 1);
+                continue;
+            }
+            case OpCode::RAISE: {
+                auto sourcePc = pc;
+                auto value = interpStack.ArgsPop<IPointer>();
+                if (!HandleException(value)) {
+                    auto& object = IValUtils::Get<IObject>(*value.content);
+                    auto classId = bchir.GetClassId(object.typeId);
+                    ReportConstEvalException(sourcePc, bchir.GetClass(classId).mangledName);
+                }
+                continue;
+            }
             case OpCode::INSTANCEOF: {
                 auto ptr = interpStack.ArgsPop<IPointer>();
                 auto& obj = IValUtils::Get<IObject>(*ptr.content);
@@ -844,7 +865,6 @@ void BCHIRInterpreter::RaiseError(Bchir::ByteCodeIndex, const std::string&)
 void BCHIRInterpreter::RaiseArithmeticExceptionMsg(Bchir::ByteCodeIndex sourcePc, const std::string& str)
 {
     ReportConstEvalException(sourcePc, "ArithmeticException: " + str);
-    interpreterError = true;
 }
 
 void BCHIRInterpreter::RaiseArithmeticException(Bchir::ByteCodeIndex sourcePc)
@@ -872,9 +892,38 @@ void BCHIRInterpreter::RaiseOutOfMemoryError(Bchir::ByteCodeIndex sourcePc)
     ReportConstEvalException(sourcePc, "OutOfMemoryError");
 }
 
-// HACK: Work around exceptions not being const
+bool BCHIRInterpreter::HandleException(IPointer value)
+{
+    exception = value;
+    while (!interpStack.CtrlIsEmpty()) {
+        auto state = interpStack.CtrlPop();
+        switch (state.opCode) {
+            case OpCode::APPLY:
+            case OpCode::APPLY_EXC:
+            case OpCode::INVOKE:
+            case OpCode::INVOKE_EXC:
+            case OpCode::CAPPLY:
+                env.RestoreStackFrameTo(state.envBP);
+                break;
+            default:
+                break;
+        }
+        while (interpStack.ArgsSize() > state.argStackPtr) {
+            interpStack.ArgsPopBack();
+        }
+        if (OpHasExceptionHandler(state.opCode)) {
+            pc = bchir.Get(state.byteCodePtr + GetOpCodeArgSize(state.opCode));
+            return true;
+        }
+    }
+    raiseExnToTopLevel = true;
+    return false;
+}
+
 void BCHIRInterpreter::ReportConstEvalException(Bchir::ByteCodeIndex opIdx, std::string exceptionName)
 {
+    // Interpreter-generated exceptions abort constant evaluation; source catch
+    // handlers only handle exceptions raised explicitly by the evaluated code.
     interpreterError = true;
     Cangjie::Position errorPosition = DEFAULT_POSITION;
     auto applyPosition = bchir.GetLinkedByteCode().GetCodePositionAnnotation(opIdx);
@@ -1083,7 +1132,7 @@ template <OpCode op> void BCHIRInterpreter::InterpretTypeCast()
         return;
     }
     if constexpr (OpHasExceptionHandler(op)) {
-        interpStack.CtrlPush({op, 0, opIdx, env.GetBP()});
+        interpStack.CtrlPush({op, interpStack.ArgsSize() - 1, opIdx, env.GetBP()});
     }
 
     bool raisedExc = false;
@@ -1160,7 +1209,7 @@ template <OpCode op> void BCHIRInterpreter::InterpretApply()
     auto func = IValUtils::Get<IFunc>(interpStack.ArgsGet(numberArgs, 0));
     auto funcThunkIdx = func.content;
     // add apply to opStack so that we know where to continue when we reach RETURN
-    interpStack.CtrlPush({op, funcThunkIdx, pc, env.GetBP()});
+    interpStack.CtrlPush({op, interpStack.ArgsSize() - numberArgs, pc, env.GetBP()});
     env.StartStackFrame();
     pc = static_cast<unsigned>(funcThunkIdx);
 }
@@ -1247,7 +1296,7 @@ template <OpCode op> void BCHIRInterpreter::InterpretInvoke()
     auto funcThunkIdx = FindMethod(classId, static_cast<unsigned>(nameId));
 
     // add apply to opStack so that we know where to continue when we reach RETURN
-    interpStack.CtrlPush({op, funcThunkIdx, pc, env.GetBP()});
+    interpStack.CtrlPush({op, interpStack.ArgsSize() - numberArgs - 1, pc, env.GetBP()});
     env.StartStackFrame();
     pc = funcThunkIdx;
 }
@@ -1600,7 +1649,8 @@ template <OpCode op> void BCHIRInterpreter::BinOp()
     pc = stratIdx + 1;
 
     if constexpr (OpHasExceptionHandler(op)) {
-        interpStack.CtrlPush({op, 0, initPc, env.GetBP()});
+        constexpr size_t operandCount = op == OpCode::UN_NEG_EXC ? 1 : 2;
+        interpStack.CtrlPush({op, interpStack.ArgsSize() - operandCount, initPc, env.GetBP()});
     }
 
     auto raisedException = BinOpTyKindAndOverflowStrat<op>(kind, strat);
@@ -1718,6 +1768,7 @@ IResult BCHIRInterpreter::Run(size_t baseIdx, bool expectsReturn)
     pc = baseIndex;
     playgroundIdx = playgroundIdxBase;
     raiseExnToTopLevel = false;
+    exception.reset();
     Interpret();
     if (interpreterError || raiseExnToTopLevel) {
         return IException{IInvalid{}};

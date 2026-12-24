@@ -1520,8 +1520,11 @@ std::vector<ClassType*> BuiltinType::GetSuperTypesRecusively(CHIRBuilder& builde
         if (!IsEqualOrInstantiatedTypeOf(*extendDef->GetExtendedType(), builder, &visited2)) {
             continue;
         }
+        auto [matched, replaceTable] = extendDef->GetExtendedType()->CalculateGenericTyMapping(*this);
+        CJC_ASSERT(matched);
         for (auto interface : extendDef->GetImplementedInterfaceTys()) {
-            GetAllInstantiatedParentType(*interface, builder, inheritanceList, visited);
+            auto instInterface = StaticCast<ClassType*>(ReplaceRawGenericArgType(*interface, replaceTable, builder));
+            GetAllInstantiatedParentType(*instInterface, builder, inheritanceList, visited);
         }
     }
     return inheritanceList;
