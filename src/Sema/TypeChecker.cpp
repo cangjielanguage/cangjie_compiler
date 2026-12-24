@@ -2799,13 +2799,16 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetExtendDupSuperInterface(const Node& t
         return nullptr;
     }
     auto extends = typeManager.GetDeclExtends(decl);
+    if (extends.empty()) {
+        return nullptr;
+    }
+    // A partial extension can have fewer parameters than the receiver. Match it against the actual arguments.
+    auto typeArgs = typeManager.GetInstantiatedTy(decl.DataTy(), instantiateMap)->TyArgs();
     for (auto& extend : extends) {
-        // Generate typeMapping from extend decl's generic type to original decl type.
-        TypeSubst extendInstMap = GenerateTypeMapping(*extend, decl.GetTy()->TyArgs());
-        if (extendInstMap.size() != instantiateMap.size()) {
+        if (!typeManager.CheckGenericDeclInstantiation(extend, typeArgs)) {
             continue;
         }
-        extendInstMap.insert(instantiateMap.begin(), instantiateMap.end());
+        auto extendInstMap = GenerateTypeMapping(*extend, typeArgs);
         for (auto& interfaceType : extend->inheritedTypes) {
             if (!interfaceType->GetTy().IsCorrect()) {
                 continue;
