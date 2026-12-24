@@ -75,6 +75,20 @@ Ptr<FuncDecl> FindCompatibleOverrideAccessor(const std::vector<OwnedPtr<FuncDecl
     return nullptr;
 }
 
+// A base function participates in deprecated-override matching only when it is deprecated and
+// inheritable (private members and constructors are not inherited).
+bool IsOverridableDeprecatedFunc(const FuncDecl& decl)
+{
+    return decl.HasAnno(AnnotationKind::DEPRECATED) && IsVirtualMember(decl);
+}
+
+// A base property participates in deprecated-override matching only when it is non-generic and
+// inheritable; deprecation is checked per accessor below.
+bool IsOverridableProp(const PropDecl& decl)
+{
+    return !decl.TestAttr(Attribute::GENERIC) && IsVirtualMember(decl);
+}
+
 Range GetDeprecatedUsageRange(const Ptr<Node> usage, const std::string& name)
 {
     auto range = MakeRange(usage->begin, usage->end);
@@ -1301,7 +1315,7 @@ void TypeChecker::TypeCheckerImpl::CheckOverridingOrRedefiningOfDeprecated(
 }
 
 void TypeChecker::TypeCheckerImpl::CheckOverridingOrRedefinitionOfDeprecatedFunction(
-    const Ptr<ClassDecl> cd,
+    const Ptr<InheritableDecl> cd,
     const Ptr<Decl> member
 )
 {
@@ -1309,29 +1323,32 @@ void TypeChecker::TypeCheckerImpl::CheckOverridingOrRedefinitionOfDeprecatedFunc
         return;
     }
     auto funcOverride = StaticCast<FuncDecl*>(member.get());
-
-    for (auto& inheritedType : cd->inheritedTypes) {
-        auto inheritedDecl = Ty::GetDeclPtrOfTy(inheritedType->DataTy());
-        if (!inheritedDecl) {
+    Ptr<FuncDecl> matchedBase = nullptr;
+    for (auto& inheritedDecl : cd->GetAllSuperDecls()) {
+        if (!inheritedDecl || inheritedDecl == cd) {
             continue;
         }
-
         for (auto& memberDecl : inheritedDecl->GetMemberDecls()) {
-            if (auto baseFuncDecl = As<ASTKind::FUNC_DECL>(memberDecl); baseFuncDecl) {
-                if (Is<FuncTy*>(baseFuncDecl->DataTy()) && Is<FuncTy*>(funcOverride->DataTy()) &&
-                    typeManager.IsFuncDeclSubType(*funcOverride, *baseFuncDecl)) {
-                    CheckOverridingOrRedefiningOfDeprecated(
-                        baseFuncDecl,
-                        funcOverride,
-                        "function");
-                }
+            auto baseFuncDecl = As<ASTKind::FUNC_DECL>(memberDecl);
+            if (!baseFuncDecl || !IsOverridableDeprecatedFunc(*baseFuncDecl)) {
+                continue;
+            }
+            if (!Is<FuncTy*>(baseFuncDecl->DataTy()) || !Is<FuncTy*>(funcOverride->DataTy()) ||
+                !typeManager.IsFuncDeclSubType(*funcOverride, *baseFuncDecl)) {
+                continue;
+            }
+            if (!matchedBase || IsDeprecatedStrict(baseFuncDecl)) {
+                matchedBase = baseFuncDecl;
             }
         }
+    }
+    if (matchedBase) {
+        CheckOverridingOrRedefiningOfDeprecated(matchedBase, funcOverride, "function");
     }
 }
 
 void TypeChecker::TypeCheckerImpl::CheckOverridingOrRedefinitionOfDeprecatedProperty(
-    const Ptr<ClassDecl> cd,
+    const Ptr<InheritableDecl> cd,
     const Ptr<Decl> member
 )
 {
@@ -1341,45 +1358,52 @@ void TypeChecker::TypeCheckerImpl::CheckOverridingOrRedefinitionOfDeprecatedProp
     }
 
     // Checking overriding/redefinition of deprecated property.
-    for (auto& inheritedType : cd->inheritedTypes) {
-        auto inheritedDecl = Ty::GetDeclPtrOfTy(inheritedType->DataTy());
-        if (!inheritedDecl) {
+    Ptr<PropDecl> getterBase = nullptr;
+    Ptr<FuncDecl> setterBase = nullptr;
+    Ptr<FuncDecl> setterOverrideBase = nullptr;
+    for (auto& inheritedDecl : cd->GetAllSuperDecls()) {
+        if (!inheritedDecl || inheritedDecl == cd) {
             continue;
         }
-
         for (auto& memberDecl : inheritedDecl->GetMemberDecls()) {
-            if (auto basePropDecl = As<ASTKind::PROP_DECL>(memberDecl); basePropDecl) {
-                if (basePropDecl->TestAttr(Attribute::GENERIC)) {
-                    return;
-                }
+            auto basePropDecl = As<ASTKind::PROP_DECL>(memberDecl);
+            if (!basePropDecl || !IsOverridableProp(*basePropDecl)) {
+                continue;
+            }
+            if (basePropDecl->HasAnno(AnnotationKind::DEPRECATED) &&
+                (!getterBase || IsDeprecatedStrict(basePropDecl))) {
                 Ptr<FuncDecl> baseMatchedGetter = nullptr;
                 auto getterOverride = FindCompatibleOverrideAccessor(
                     propOverride->getters, basePropDecl->getters, typeManager, baseMatchedGetter);
                 if (getterOverride) {
-                    CheckOverridingOrRedefiningOfDeprecated(
-                        basePropDecl,
-                        propOverride,
-                        "property");
+                    getterBase = basePropDecl;
                 }
-                if (!propOverride->isVar || !basePropDecl->isVar) {
-                    continue;
-                }
+            }
+            if (basePropDecl->isVar) {
                 Ptr<FuncDecl> baseMatchedSetter = nullptr;
                 auto setterOverride = FindCompatibleOverrideAccessor(
                     propOverride->setters, basePropDecl->setters, typeManager, baseMatchedSetter);
-                if (setterOverride && baseMatchedSetter) {
-                    CheckOverridingOrRedefiningOfDeprecated(baseMatchedSetter, setterOverride, "setter");
+                if (setterOverride && baseMatchedSetter && baseMatchedSetter->HasAnno(AnnotationKind::DEPRECATED) &&
+                    (!setterBase || IsDeprecatedStrict(baseMatchedSetter))) {
+                    setterBase = baseMatchedSetter;
+                    setterOverrideBase = setterOverride;
                 }
             }
         }
     }
+    if (getterBase) {
+        CheckOverridingOrRedefiningOfDeprecated(getterBase, propOverride, "property");
+    }
+    if (setterBase) {
+        CheckOverridingOrRedefiningOfDeprecated(setterBase, setterOverrideBase, "setter");
+    }
 }
 
 void TypeChecker::TypeCheckerImpl::CheckOverridingOrRedefinitionOfDeprecated(
-    const Ptr<ClassDecl> cd
+    const Ptr<InheritableDecl> cd
 )
 {
-    for (auto& member : cd->body->decls) {
+    for (auto& member : cd->GetMemberDecls()) {
         CheckOverridingOrRedefinitionOfDeprecatedFunction(cd, member);
         CheckOverridingOrRedefinitionOfDeprecatedProperty(cd, member);
     }
@@ -1510,8 +1534,8 @@ VisitAction TypeChecker::TypeCheckerImpl::CheckDeprecatedUsageNode(const Ptr<Nod
                 deprecatedContext = usage;
             }
         }
-        if (auto cd = As<ASTKind::CLASS_DECL>(usage); cd && cd->body) {
-            CheckOverridingOrRedefinitionOfDeprecated(cd);
+        if (auto id = DynamicCast<InheritableDecl>(usage); id) {
+            CheckOverridingOrRedefinitionOfDeprecated(id);
         }
         if (decl && decl->HasAnno(AnnotationKind::DEPRECATED)) {
             if (auto cl = DynamicCast<ClassLikeDecl*>(decl); cl) {
