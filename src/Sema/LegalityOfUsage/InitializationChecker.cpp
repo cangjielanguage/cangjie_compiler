@@ -792,17 +792,25 @@ void InitializationChecker::CheckLetFlag(const Expr& ae, const Expr& expr)
         case ASTKind::MEMBER_ACCESS:
             CheckLetFlagInMemberAccess(ae, StaticCast<MemberAccess>(expr), inInitFunction);
             break;
+        case ASTKind::PAREN_EXPR: {
+            auto& parenExpr = StaticCast<ParenExpr>(expr).expr;
+            if (parenExpr) {
+                CheckLetFlag(ae, *parenExpr);
+            }
+            break;
+        }
         case ASTKind::SUBSCRIPT_EXPR: {
             auto& se = StaticCast<SubscriptExpr>(expr);
             if (!se.baseExpr || !Is<VArrayTy>(*se.baseExpr->DataTy())) {
                 return;
             }
+            Expr& base = UnwrapParenExpr(*se.baseExpr);
             // Multi-level VArray nested assignment expressions cannot be modified. Because the return value of
             // subscripted accessor function can't be modified.
-            if (se.baseExpr->astKind == ASTKind::SUBSCRIPT_EXPR || se.baseExpr->astKind == ASTKind::CALL_EXPR) {
-                DiagCannotAssignToImmutable(diag, ae, *se.baseExpr);
+            if (base.astKind == ASTKind::SUBSCRIPT_EXPR || base.astKind == ASTKind::CALL_EXPR) {
+                DiagCannotAssignToImmutable(diag, ae, base);
             } else {
-                CheckLetFlag(ae, *se.baseExpr);
+                CheckLetFlag(ae, base);
             }
         }
         default:
@@ -815,8 +823,12 @@ void InitializationChecker::CheckLetFlagInMemberAccess(const Expr& ae, const Mem
     if (ma.baseExpr == nullptr) {
         return;
     }
+    Expr& baseExpr = UnwrapParenExpr(*ma.baseExpr);
     if (auto vd = DynamicCast<VarDecl*>(ma.target); vd) {
-        auto& realBaseExpr = ma.baseExpr->desugarExpr ? ma.baseExpr->desugarExpr : ma.baseExpr;
+        const Expr* realBaseExpr = &baseExpr;
+        if (realBaseExpr->desugarExpr) {
+            realBaseExpr = realBaseExpr->desugarExpr.get();
+        }
         if (realBaseExpr == nullptr) {
             return;
         }
@@ -827,7 +839,7 @@ void InitializationChecker::CheckLetFlagInMemberAccess(const Expr& ae, const Mem
         if (Utils::In(realBaseExpr->astKind, {ASTKind::CALL_EXPR, ASTKind::SUBSCRIPT_EXPR}) && isStructBase) {
             DiagCannotAssignToImmutable(diag, ae, *realBaseExpr);
         }
-        if (auto nameRef = DynamicCast<NameReferenceExpr*>(ma.baseExpr.get()); nameRef) {
+        if (auto nameRef = DynamicCast<NameReferenceExpr*>(&baseExpr); nameRef) {
             bool invalidPropAccess =
                 nameRef->GetTarget() && nameRef->GetTarget()->astKind == ASTKind::PROP_DECL && isStructBase;
             if (invalidPropAccess) {
@@ -836,17 +848,17 @@ void InitializationChecker::CheckLetFlagInMemberAccess(const Expr& ae, const Mem
         }
     }
     // Do not allow assignments of fields of 'let' struct instance
-    if (auto re = DynamicCast<RefExpr*>(ma.baseExpr.get()); re) {
+    if (auto re = DynamicCast<RefExpr*>(&baseExpr); re) {
         if (auto vd = DynamicCast<VarDecl*>(re->ref.target); vd && !vd->isVar && MayBeStructTy(*vd)) {
             DiagCannotAssignToImmutable(diag, ae, *re);
         }
     }
-    if (auto m = DynamicCast<MemberAccess*>(ma.baseExpr.get()); m) {
+    if (auto m = DynamicCast<MemberAccess*>(&baseExpr); m) {
         if (auto vd = DynamicCast<VarDecl*>(m->target); vd && MayBeStructTy(*vd)) {
             if (!vd->isVar) {
                 DiagCannotAssignToImmutable(diag, ae, ma);
             } else {
-                CheckLetFlag(ae, *ma.baseExpr);
+                CheckLetFlag(ae, *m);
             }
         }
     }
