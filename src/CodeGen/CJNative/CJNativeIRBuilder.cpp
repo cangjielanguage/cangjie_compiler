@@ -149,12 +149,18 @@ llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destT
             //   that should begin with TypeInfo*.
             // - we are in the scope of a struct instance method(without "$withTI" postfix),
             //   the "struct" mentioned above is the `this` parameter of the method.
-            auto size = GetLayoutSize_64(*srcDerefType);
-            if (IsTypeContainsRef(srcDerefCGType->GetLLVMType())) {
-                CallGCWriteAgg(
-                    srcDerefCGType->GetLayoutType(), {temp, payloadPtr, &srcRawVal, size}, payloadWriteKind);
+            if (!srcDerefCGType->GetSize()) {
+                // A generic struct whose layout is only known from its runtime TypeInfo cannot use
+                // the static aggregate barrier: its LLVM placeholder type carries no reference slots.
+                CallGCWriteGenericPayload({temp, &srcRawVal, GetLayoutSize_32(*srcDerefType)});
             } else {
-                CreateMemCpy(payloadPtr, llvm::MaybeAlign(), &srcRawVal, llvm::MaybeAlign(), size);
+                auto size = GetLayoutSize_64(*srcDerefType);
+                if (IsTypeContainsRef(srcDerefCGType->GetLLVMType())) {
+                    CallGCWriteAgg(
+                        srcDerefCGType->GetLayoutType(), {temp, payloadPtr, &srcRawVal, size}, payloadWriteKind);
+                } else {
+                    CreateMemCpy(payloadPtr, llvm::MaybeAlign(), &srcRawVal, llvm::MaybeAlign(), size);
+                }
             }
         } else {
             (void)CreateStore(srcValue,
