@@ -312,40 +312,119 @@ void TypeChecker::TypeCheckerImpl::CheckMutationInStruct(const ASTContext& ctx, 
     CheckMutationInStructNonMut(diag, *sd, realExpr);
 }
 
+namespace {
+void CheckInoutReceiver(DiagnosticEngine& diag, const MemberAccess& access)
+{
+    Ptr<const Expr> base = access.baseExpr.get();
+    while (base) {
+        base = &TypeCheckUtil::UnwrapParenExpr(*base);
+        auto field = DynamicCast<VarDecl*>(base->GetTarget());
+        if (field && field->TestAttr(Attribute::STATIC)) {
+            return;
+        }
+        // An unqualified field can have an implicit class receiver.
+        bool implicitClass = base->astKind == ASTKind::REF_EXPR && field && field->outerDecl &&
+            field->outerDecl->GetTy() && TypeCheckUtil::MaybeClassLike(*field->outerDecl->GetTy());
+        if (implicitClass || (base->GetTy() && TypeCheckUtil::MaybeClassLike(*base->GetTy()))) {
+            diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *base);
+            return;
+        }
+        auto member = DynamicCast<const MemberAccess*>(base);
+        base = member ? member->baseExpr.get() : nullptr;
+    }
+}
+
+// Only the root identifies the receiver. local.x can name the same field as this.x.
+bool IsReceiverStorage(const Expr& expr)
+{
+    auto base = &TypeCheckUtil::UnwrapParenExpr(expr);
+    while (auto ma = DynamicCast<const MemberAccess*>(base)) {
+        if (!ma->baseExpr || (ma->GetTarget() && ma->GetTarget()->TestAttr(Attribute::STATIC))) {
+            return false;
+        }
+        base = &TypeCheckUtil::UnwrapParenExpr(*ma->baseExpr);
+    }
+    auto ref = DynamicCast<const RefExpr*>(base);
+    if (!ref || ref->isThis) {
+        return ref && ref->isThis;
+    }
+    auto field = DynamicCast<VarDecl*>(ref->GetTarget());
+    if (!field || !field->outerDecl || field->TestAttr(Attribute::STATIC)) {
+        return false;
+    }
+    auto owner = field->outerDecl;
+    return owner->astKind == ASTKind::STRUCT_DECL ||
+        (owner->astKind == ASTKind::EXTEND_DECL && owner->GetTy().IsCorrect() && owner->GetTy()->IsStruct());
+}
+
+Ptr<const FuncDecl> GetReceiverMutation(Node& node)
+{
+    if (auto call = DynamicCast<CallExpr*>(&node); call && call->baseFunc && call->resolvedFunction &&
+        call->resolvedFunction->TestAttr(Attribute::MUT)) {
+        auto& callee = TypeCheckUtil::UnwrapParenExpr(*call->baseFunc);
+        if (callee.astKind == ASTKind::REF_EXPR) {
+            return call->resolvedFunction;
+        }
+        auto ma = DynamicCast<MemberAccess*>(&callee);
+        if (ma && ma->baseExpr && IsReceiverStorage(*ma->baseExpr)) {
+            return call->resolvedFunction;
+        }
+    }
+    auto ref = DynamicCast<NameReferenceExpr*>(&node);
+    if (ref && ref->TestAttr(Attribute::LEFT_VALUE)) {
+        auto prop = DynamicCast<PropDecl*>(ref->GetTarget());
+        if (prop && !prop->setters.empty() && IsReceiverStorage(*ref)) {
+            return prop->setters.front().get();
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
 bool TypeChecker::TypeCheckerImpl::CheckIfUseInout(const FuncDecl& decl)
 {
     if (auto found = inoutCache.find(&decl); found != inoutCache.end()) {
         return found->second;
     }
-    bool res = false;
-    auto preVisit = [&res, &decl](Ptr<Node> node) -> VisitAction {
-        auto ce = DynamicCast<CallExpr*>(node);
-        if (!ce || ce->desugarExpr) {
+    // Follow only calls on this receiver. Delay negative caching until all reachable
+    // bodies have been checked, since a recursive call can precede the actual inout.
+    std::vector<Ptr<const FuncDecl>> pending{&decl};
+    std::unordered_set<Ptr<const FuncDecl>> visited;
+    while (!pending.empty()) {
+        auto current = pending.back();
+        pending.pop_back();
+        if (!visited.emplace(current).second) {
+            continue;
+        }
+        auto cached = inoutCache.find(current);
+        if (current->TestAttr(Attribute::RECEIVER_INOUT) || (cached != inoutCache.end() && cached->second)) {
+            inoutCache.emplace(&decl, true);
+            return true;
+        }
+        if (cached != inoutCache.end() || !current->funcBody || !current->funcBody->body) {
+            continue;
+        }
+        bool found = false;
+        Walker(current->funcBody.get(), [&](Ptr<Node> node) {
+            auto arg = DynamicCast<FuncArg*>(node);
+            if (arg && arg->withInout && arg->expr && IsReceiverStorage(*arg->expr)) {
+                found = true;
+                return VisitAction::STOP_NOW;
+            }
+            if (auto method = GetReceiverMutation(*node)) {
+                pending.push_back(method);
+            }
             return VisitAction::WALK_CHILDREN;
+        }).Walk();
+        if (found) {
+            inoutCache.emplace(&decl, true);
+            return true;
         }
-        for (const auto& arg : ce->args) {
-            if (!arg->withInout) {
-                continue;
-            }
-            auto tempExpr = arg->expr.get();
-            while (tempExpr) {
-                if (auto target = tempExpr->GetTarget(); target && target->outerDecl == decl.outerDecl) {
-                    res = true;
-                    return VisitAction::STOP_NOW;
-                }
-                if (auto re = DynamicCast<RefExpr*>(tempExpr); re) {
-                    res = re->isThis;
-                    return res ? VisitAction::STOP_NOW : VisitAction::SKIP_CHILDREN;
-                }
-                if (auto ma = DynamicCast<MemberAccess*>(tempExpr); ma) {
-                    tempExpr = ma->baseExpr.get();
-                }
-            }
-        }
-        return VisitAction::WALK_CHILDREN;
-    };
-    Walker(decl.funcBody.get(), preVisit).Walk();
-    return inoutCache.emplace(&decl, res).first->second;
+    }
+    for (auto method : visited) {
+        inoutCache.emplace(method, false);
+    }
+    return false;
 }
 
 // let instance of struct cannot access mut function.
@@ -353,18 +432,25 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
     const ASTContext& ctx, const MemberAccess& ma, const Decl& target)
 {
     CJC_NULLPTR_CHECK(ma.baseExpr);
-    if (!target.TestAttr(Attribute::MUT) || target.astKind != ASTKind::FUNC_DECL || !ma.baseExpr->GetTy() ||
-        !MaybeStruct(*ma.baseExpr->GetTy())) {
+    if (!target.TestAttr(Attribute::MUT) || !ma.baseExpr->GetTy() || !MaybeStruct(*ma.baseExpr->GetTy())) {
         return;
     }
-    bool useInout = CheckIfUseInout(static_cast<const FuncDecl&>(target));
+    if (auto prop = DynamicCast<const PropDecl*>(&target)) {
+        if (ma.TestAttr(Attribute::LEFT_VALUE) && !prop->setters.empty() && CheckIfUseInout(*prop->setters.front())) {
+            CheckInoutReceiver(diag, ma);
+        }
+        return;
+    }
+    auto method = DynamicCast<const FuncDecl*>(&target);
+    if (!method) {
+        return;
+    }
+    if (CheckIfUseInout(*method)) {
+        CheckInoutReceiver(diag, ma);
+    }
     Ptr<const MemberAccess> tempMa = &ma;
     while (tempMa->baseExpr != nullptr) {
         auto baseExpr = &TypeCheckUtil::UnwrapParenExpr(*tempMa->baseExpr);
-        bool inoutHeapAddr = useInout && baseExpr->GetTy() && TypeCheckUtil::MaybeClassLike(*baseExpr->GetTy());
-        if (inoutHeapAddr) {
-            diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *baseExpr);
-        }
         // If the target of the `baseExpr` is a property or a `VarDecl` introduced by `let`, and it is of value type,
         // it cannot access mutable function.
         auto vd = DynamicCast<VarDecl*>(baseExpr->GetTarget());
@@ -377,11 +463,6 @@ void TypeChecker::TypeCheckerImpl::CheckLetInstanceAccessMutableFunc(
         if (baseExpr->astKind == ASTKind::MEMBER_ACCESS) {
             tempMa = StaticAs<ASTKind::MEMBER_ACCESS>(baseExpr);
         } else if (baseExpr->astKind == ASTKind::REF_EXPR) {
-            inoutHeapAddr = useInout && vd && vd->outerDecl && vd->outerDecl->GetTy() &&
-                TypeCheckUtil::MaybeClassLike(*vd->outerDecl->GetTy());
-            if (inoutHeapAddr) {
-                diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_heap_variable, *baseExpr);
-            }
             break;
         } else if (baseExpr->GetTy().IsCorrect() && !IsReferenceReceiver(*baseExpr->GetTy())) {
             DiagImmutableAccessMutableFunc(diag, ma, *tempMa);

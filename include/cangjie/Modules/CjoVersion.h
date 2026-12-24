@@ -153,8 +153,11 @@ constexpr uint8_t CJO_MAJOR_VERSION = 0;
 // existing AnnoKind value is unchanged, so the minor stays 0.3 while it is
 // unreleased.
 constexpr uint8_t CJO_MINOR_VERSION = 3;
-constexpr uint8_t CJO_PATCH_VERSION = 2;
-// Last modified: 0.3.2: the CJMP common part now flushes pre-saved declarations
+constexpr uint8_t CJO_PATCH_VERSION = 3;
+// Last modified: 0.3.3 adds Attribute::RECEIVER_INOUT without changing existing
+// attribute indices. Rebuild older libraries to enable receiver-derived inout
+// checks across imports when the CJO omits the function body.
+// 0.3.2: the CJMP common part now flushes pre-saved declarations
 // instead of leaving empty declaration-table slots, and keeps pre-saved members in
 // their container's body. This is a serialization-algorithm change, so the patch is
 // bumped; it is not a compatibility gate.

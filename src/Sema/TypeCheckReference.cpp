@@ -983,8 +983,12 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfReference(unsigned id, ASTCont
             return CheckLegalityOfReferenceForExpr(id, ctx, expr);
         } else if (auto fa = DynamicCast<FuncArg>(node); fa && fa->withInout) {
             CheckMutationInStruct(ctx, *fa->expr);
-        } else if (auto fd = DynamicCast<FuncDecl>(node); fd && IsInstanceConstructor(*fd)) {
-            CheckMemberAccessInCtorParamOrCtorArg(ctx, *fd);
+        } else if (auto fd = DynamicCast<FuncDecl>(node)) {
+            if (IsInstanceConstructor(*fd)) {
+                CheckMemberAccessInCtorParamOrCtorArg(ctx, *fd);
+            } else if ((fd->TestAttr(Attribute::MUT) || fd->isSetter) && CheckIfUseInout(*fd)) {
+                fd->EnableAttr(Attribute::RECEIVER_INOUT);
+            }
         } else if (auto inheritable = DynamicCast<InheritableDecl>(node); inheritable) {
             CheckInheritedTypeArgs(ctx, *inheritable);
         }
