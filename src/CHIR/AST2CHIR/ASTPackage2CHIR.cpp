@@ -735,6 +735,12 @@ void AST2CHIR::CreateImportedFuncSignatureAndSetGlobalCache(const AST::FuncDecl&
     SetFuncAttributeAndLinkageType(funcDecl, *fn);
     TranslateFuncParams(funcDecl, *fn);
     globalCache.Set(funcDecl, *fn);
+    if (AST::IsExternalForeign(funcDecl)) {
+        // Keep annotations on local foreign declarations. AST imports are skipped
+        // by the translator; deserialized declarations retain their existing metadata.
+        auto tr = CreateTranslator();
+        tr.CreateAnnoFactoryFuncsForFuncDecl(funcDecl, nullptr);
+    }
 }
 
 void AST2CHIR::CreateImportedValueSignatureAndSetGlobalCache(const AST::VarDecl& varDecl)

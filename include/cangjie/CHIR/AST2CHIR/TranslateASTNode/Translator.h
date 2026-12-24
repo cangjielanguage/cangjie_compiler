@@ -391,9 +391,10 @@ public:
      *
      * @param decl The declaration to create annotation factory functions for.
      * @param parent The custom type definition.
+     * @param generateFactory Whether to generate a runtime factory in addition to target-checking information.
      * @return The annotation information.
      */
-    AnnoInfo CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeDef* parent);
+    AnnoInfo CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeDef* parent, bool generateFactory = true);
     
     /**
      * @brief Translates the body of an annotation factory function.
