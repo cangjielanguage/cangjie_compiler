@@ -2800,6 +2800,17 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetDupInterfaceRecursively(const Node& t
     return GetDupSuperInterface(triggerNode, *ity->declPtr, superInstantiateMap, passedClassLikeDecls);
 }
 
+namespace {
+void CollectInheritedInterfaces(TypeManager& typeManager, ModalTy actual, std::unordered_set<Ptr<InterfaceTy>>& res)
+{
+    for (auto super : typeManager.GetAllSuperTys(*actual, {}, false)) {
+        if (super != actual.Ty() && super->IsInterface()) {
+            res.insert(RawStaticCast<InterfaceTy*>(super.get()));
+        }
+    }
+}
+} // namespace
+
 Ptr<Decl> TypeChecker::TypeCheckerImpl::GetExtendDupSuperInterface(const Node& triggerNode, const InheritableDecl& decl,
     const TypeSubst& instantiateMap, std::unordered_set<Ptr<InterfaceTy>>& res,
     std::unordered_set<Ptr<ClassLikeDecl>>& passedClassLikeDecls)
@@ -2811,13 +2822,25 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetExtendDupSuperInterface(const Node& t
     if (extends.empty()) {
         return nullptr;
     }
-    // A partial extension can have fewer parameters than the receiver. Match it against the actual arguments.
-    auto typeArgs = typeManager.GetInstantiatedTy(decl.DataTy(), instantiateMap)->TyArgs();
+    auto actual = typeManager.GetInstantiatedTy(decl.GetTy(), instantiateMap);
+    if (!actual.IsCorrect()) {
+        return nullptr;
+    }
+    bool collected = false;
     for (auto& extend : extends) {
-        if (!typeManager.CheckGenericDeclInstantiation(extend, typeArgs)) {
+        // Fully specialized extensions are already checked by CheckSpecializationExtend.
+        if (!extend->GetGeneric() || extend->inheritedTypes.empty() ||
+            (triggerNode.curFile && !importManager.IsExtendAccessible(*triggerNode.curFile, *extend)) ||
+            !typeManager.CheckGenericDeclInstantiation(extend, actual->TyArgs())) {
             continue;
         }
-        auto extendInstMap = GenerateTypeMapping(*extend, typeArgs);
+        // Only an extension's direct interfaces must be compared with the entire inherited
+        // hierarchy. Two distinct parent interfaces may share a common ancestor.
+        if (!collected) {
+            CollectInheritedInterfaces(typeManager, actual, res);
+            collected = true;
+        }
+        auto extendInstMap = GenerateTypeMapping(*extend, actual->TyArgs());
         for (auto& interfaceType : extend->inheritedTypes) {
             if (!interfaceType->GetTy().IsCorrect()) {
                 continue;
@@ -2886,8 +2909,8 @@ VisitAction TypeChecker::TypeCheckerImpl::CheckInstDupSuperInterfaces(const Type
     if (typeMapping.empty()) {
         return VisitAction::SKIP_CHILDREN;
     }
-    // Duplicate check of extend's parent class has been completed in Extend check.
-    CheckInstDupSuperInterfaces(type, *StaticCast<InheritableDecl*>(typeTarget), typeMapping, false);
+    CheckInstDupSuperInterfaces(
+        type, *StaticCast<InheritableDecl*>(typeTarget), typeMapping, !type.GetTy()->HasGeneric());
     return VisitAction::WALK_CHILDREN;
 }
 
