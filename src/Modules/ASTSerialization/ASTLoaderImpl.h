@@ -137,6 +137,8 @@ private:
     void CollectRemovedDecls(const PackageFormat::Decl& decl, std::unordered_set<std::string>& needRemoved) const;
     void CollectRemovedDefaultImpl(
         const AST::Decl& astDecl, const PackageFormat::Decl& decl, std::unordered_set<std::string>& needRemoved) const;
+    void RestoreCachedDecl(const PackageFormat::Decl& decl, Ptr<AST::Decl> source, uoffset_t index,
+        std::unordered_set<std::string>& unfounded);
     template <class DeclT> void LoadDesugarDecl(DeclT& decl, uoffset_t index);
     // Load super class type or super interface types.
     void LoadInheritedTypes(const PackageFormat::Decl& decl, AST::InheritableDecl& id);

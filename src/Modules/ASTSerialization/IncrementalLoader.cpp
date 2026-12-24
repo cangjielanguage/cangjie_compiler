@@ -286,6 +286,44 @@ bool ASTLoader::ASTLoaderImpl::HasInlineDefaultParamFunc(const PackageFormat::De
     return false;
 }
 
+static bool HasExportedDefinition(const PackageFormat::Decl& decl, bool canInline)
+{
+    // The next CJO must retain exported bodies, including const functions and frozen accessors.
+    if (auto info = decl.info_as_FuncInfo()) {
+        return (info->funcBody() && info->funcBody()->body() != INVALID_FORMAT_INDEX) ||
+            (info->isInline() && canInline);
+    }
+    if (auto var = decl.info_as_VarInfo()) {
+        return var->initializer() != INVALID_FORMAT_INDEX;
+    }
+    if (auto pattern = decl.info_as_VarWithPatternInfo()) {
+        return pattern->initializer() != INVALID_FORMAT_INDEX;
+    }
+    if (auto alias = decl.info_as_AliasInfo()) {
+        return alias->aliasedTy() != INVALID_FORMAT_INDEX;
+    }
+    auto param = decl.info_as_ParamInfo();
+    return param && param->defaultVal() != INVALID_FORMAT_INDEX;
+}
+
+void ASTLoader::ASTLoaderImpl::RestoreCachedDecl(const PackageFormat::Decl& decl, Ptr<Decl> source,
+    uoffset_t index, std::unordered_set<std::string>& unfounded)
+{
+    if (auto mainDecl = DynamicCast<MainDecl*>(source)) {
+        LoadDesugarDecl(*mainDecl, index);
+    } else if (auto macroDecl = DynamicCast<MacroDecl*>(source)) {
+        LoadDesugarDecl(*macroDecl, index);
+    } else {
+        LoadCachedTypeForDecl(decl, *source);
+        CollectRemovedDefaultImpl(*source, decl, unfounded);
+        (void)allLoadedDecls.emplace(index, source);
+        if (HasExportedDefinition(decl, cjoManager.GetCanInline()) || HasInlineDefaultParamFunc(decl) ||
+            HasLocalConstDecl(*source)) {
+            source->toBeCompiled = true;
+        }
+    }
+}
+
 // Should be called after import package, before typecheck.
 std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPackage(
     const Package& sourcePackage, const std::map<std::string, Ptr<Decl>>& mangledName2DeclMap)
@@ -342,26 +380,7 @@ std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPacka
             }
             continue;
         }
-        if (auto mainDecl = DynamicCast<MainDecl*>(found->second)) {
-            LoadDesugarDecl(*mainDecl, realIdx);
-        } else if (auto macroDecl = DynamicCast<MacroDecl*>(found->second)) {
-            LoadDesugarDecl(*macroDecl, realIdx);
-        } else {
-            LoadCachedTypeForDecl(*decl, *found->second);
-            CollectRemovedDefaultImpl(*found->second, *decl, unfounded);
-            (void)allLoadedDecls.emplace(realIdx, found->second);
-            // If the decl's definition body was exported, it should be marked as re-compiled.
-            auto info = decl->info_as_FuncInfo();
-            auto index = decl->info_as_VarInfo()     ? decl->info_as_VarInfo()->initializer()
-                : decl->info_as_VarWithPatternInfo() ? decl->info_as_VarWithPatternInfo()->initializer()
-                : decl->info_as_AliasInfo()          ? decl->info_as_AliasInfo()->aliasedTy()
-                : decl->info_as_ParamInfo()          ? decl->info_as_ParamInfo()->defaultVal()
-                                                     : INVALID_FORMAT_INDEX;
-            if (index != INVALID_FORMAT_INDEX || (info && info->isInline() && cjoManager.GetCanInline()) ||
-                HasInlineDefaultParamFunc(*decl) || HasLocalConstDecl(*found->second)) {
-                found->second->toBeCompiled = true;
-            }
-        }
+        RestoreCachedDecl(*decl, found->second, realIdx, unfounded);
     }
     // 3. Clear instantiated cache, and remove generic index from 'allLoadedDecls'
     ClearInstantiatedCache(instantiatedDeclIndexes, unfounded);
