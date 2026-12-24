@@ -137,6 +137,8 @@ private:
     void CollectRemovedDecls(const PackageFormat::Decl& decl, std::unordered_set<std::string>& needRemoved) const;
     void CollectRemovedDefaultImpl(
         const AST::Decl& astDecl, const PackageFormat::Decl& decl, std::unordered_set<std::string>& needRemoved) const;
+    std::unordered_set<std::string> RestoreCachedTypes(
+        const std::map<std::string, Ptr<AST::Decl>>& mangledName2DeclMap);
     void RestoreCachedDecl(const PackageFormat::Decl& decl, Ptr<AST::Decl> source, uoffset_t index,
         std::unordered_set<std::string>& unfounded);
     template <class DeclT> void LoadDesugarDecl(DeclT& decl, uoffset_t index);
