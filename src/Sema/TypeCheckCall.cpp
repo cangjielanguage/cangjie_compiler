@@ -2941,6 +2941,24 @@ static void RemoveMismatchedThisModeForCtorCall(const CallExpr& ce, std::vector<
     }
 }
 
+static void CollectOriginalConstructors(Decl& target, std::vector<Ptr<FuncDecl>>& candidates)
+{
+    for (auto& member : target.GetMemberDeclPtrs()) {
+        CJC_NULLPTR_CHECK(member);
+        bool originalCtor =
+            IsInstanceConstructor(*member) && member->astKind == ASTKind::FUNC_DECL && member->identifier == "init";
+        if (originalCtor) {
+            candidates.emplace_back(StaticCast<FuncDecl*>(member));
+        }
+    }
+}
+
+static bool IsNumericAliasConversion(const CallExpr& call, const Decl& target, const ModalTy& type)
+{
+    return call.args.size() == 1 && target.astKind == ASTKind::TYPE_ALIAS_DECL && Ty::IsTyCorrect(type.Ty()) &&
+        (type->IsNumeric() || type->IsRune());
+}
+
 bool TypeChecker::TypeCheckerImpl::GetCallBaseCandidates(
     const ASTContext& ctx, const CallExpr& ce, Expr& expr, Ptr<Decl>& target, std::vector<Ptr<FuncDecl>>& candidates)
 {
@@ -2949,12 +2967,10 @@ bool TypeChecker::TypeCheckerImpl::GetCallBaseCandidates(
         target = target->specificImplementation;
     }
     CJC_NULLPTR_CHECK(target);
-    auto exprTy = expr.GetTy();
-    bool isNumericTypeAliasCall = ce.args.size() == 1 && target->astKind == ASTKind::TYPE_ALIAS_DECL && exprTy &&
-        (exprTy->IsNumeric() || exprTy->IsRune());
-    // only CPointer and VArray use special builtin decl checks
-    if (isNumericTypeAliasCall || IsBuiltinTypeAlias(*target) || target->TyKind() == TypeKind::TYPE_VARRAY ||
-        target->TyKind() == TypeKind::TYPE_POINTER) {
+    auto exprTy =
+        expr.GetTy() ? typeManager.SubstituteTypeAliasInTy(expr.GetTy()) : ModalTy{TypeManager::GetInvalidTy()};
+    if (IsNumericAliasConversion(ce, *target, exprTy) || IsBuiltinTypeAlias(*target) ||
+        target->TyKind() == TypeKind::TYPE_VARRAY || target->TyKind() == TypeKind::TYPE_POINTER) {
         return false;
     }
     bool isFunctionCall = true;
@@ -2963,15 +2979,7 @@ bool TypeChecker::TypeCheckerImpl::GetCallBaseCandidates(
     }
     if (target->IsStructOrClassDecl() || target->TyKind() == TypeKind::TYPE_ARRAY ||
         target->TyKind() == TypeKind::TYPE_CSTRING) {
-        // Get constructors for current decl.
-        for (auto& member : target->GetMemberDeclPtrs()) {
-            CJC_NULLPTR_CHECK(member);
-            bool originalCtor =
-                IsInstanceConstructor(*member) && member->astKind == ASTKind::FUNC_DECL && member->identifier == "init";
-            if (originalCtor) {
-                (void)candidates.emplace_back(StaticCast<FuncDecl*>(member));
-            }
-        }
+        CollectOriginalConstructors(*target, candidates);
         isFunctionCall = false;
     } else {
         candidates = GetFuncTargets(expr);

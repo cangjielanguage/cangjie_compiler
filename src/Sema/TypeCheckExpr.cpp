@@ -408,20 +408,32 @@ void TypeChecker::TypeCheckerImpl::HandleAlias(Ptr<Expr> expr, std::vector<Ptr<D
             continue;
         }
         auto innerTypeAliasTarget = GetLastTypeAliasTarget(*aliasDecl);
-        if (auto realTarget = UnwrapParenType(*innerTypeAliasTarget->type).GetTarget(); realTarget) {
-            target = realTarget;
-            if (auto ref = DynamicCast<NameReferenceExpr*>(expr)) {
-                auto wasEmpty = ref->typeArguments.empty();
-                auto typeMapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, *ref);
-                SubstituteTypeArguments(*innerTypeAliasTarget, ref->typeArguments, typeMapping);
-                if (wasEmpty && aliasDecl->generic && !typeMapping.empty()) {
-                    MarkOmittedAliasArguments(typeManager, *ref);
-                }
-                // Try to insert new typeArguments to ref's instTys.
-                UpdateInstTysWithTypeArgs(*ref);
-                if (wasEmpty && !ref->typeArguments.empty()) {
-                    ref->compilerAddedTyArgs = true;
-                }
+        auto realTarget = UnwrapParenType(*innerTypeAliasTarget->type).GetTarget();
+        if (!realTarget) {
+            continue;
+        }
+        if (auto ref = DynamicCast<NameReferenceExpr*>(expr); ref && Is<CallExpr>(ref->callOrPattern) &&
+            realTarget->astKind == ASTKind::GENERIC_PARAM_DECL) {
+            // Preserve the alias arguments for conversions such as Identity<Int64>(x).
+            auto mapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, *ref);
+            auto ty = typeManager.SubstituteTypeAliasInTy(
+                typeManager.GetInstantiatedTy(aliasDecl->type->GetTy(), mapping));
+            if (ty.IsCorrect() && (ty->IsNumeric() || ty->IsRune())) {
+                continue;
+            }
+        }
+        target = realTarget;
+        if (auto ref = DynamicCast<NameReferenceExpr*>(expr)) {
+            auto wasEmpty = ref->typeArguments.empty();
+            auto typeMapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, *ref);
+            SubstituteTypeArguments(*innerTypeAliasTarget, ref->typeArguments, typeMapping);
+            if (wasEmpty && aliasDecl->generic && !typeMapping.empty()) {
+                MarkOmittedAliasArguments(typeManager, *ref);
+            }
+            // Try to insert new typeArguments to ref's instTys.
+            UpdateInstTysWithTypeArgs(*ref);
+            if (wasEmpty && !ref->typeArguments.empty()) {
+                ref->compilerAddedTyArgs = true;
             }
         }
     }
