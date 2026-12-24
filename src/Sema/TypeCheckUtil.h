@@ -142,6 +142,7 @@ bool IsOverloadableOperator(TokenKind op);
 bool CanSkipDiag(const AST::Node& node);
 bool IsFieldOperator(const std::string& field);
 bool IsGenericUpperBoundCall(const AST::Expr& expr, AST::Decl& target);
+bool IsInheritedMemberVisible(const AST::Decl& member, const std::string& currentPkg);
 bool IsNode1ScopeVisibleForNode2(const AST::Node& node1, const AST::Node& node2);
 size_t CountOptionNestedLevel(AST::DataTy ty);
 AST::ModalTy UnboxOptionType(AST::ModalTy ty);
@@ -281,6 +282,7 @@ TyVars GetTyVarsToSolve(const SubstPack& maps);
 bool HasTyVarsToSolve(const SubstPack& maps);
 bool HasUnsolvedTyVars(const TypeSubst& subst, const std::set<Ptr<TyVar>>& tyVars);
 std::vector<AST::ModalTy> GetParamTysInArgsOrder(TypeManager& tyMgr, const AST::CallExpr& ce, const AST::FuncDecl& fd);
+bool IsNestedInMutFunc(const AST::FuncBody& body, const AST::FuncDecl& outer);
 Ptr<AST::Generic> GetCurrentGeneric(const AST::FuncDecl& fd, const AST::CallExpr& ce);
 std::string GetArgName(const AST::FuncDecl& fd, const AST::FuncArg& arg);
 std::optional<std::pair<AST::ModalTy, size_t>> GetParamTyAccordingToArgName(

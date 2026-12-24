@@ -489,6 +489,11 @@ void TypeChecker::TypeCheckerImpl::GetTypeArgsOfType(Ptr<Type> type, std::vector
                 [this, &params](auto& p) { GetTypeArgsOfType(p.get(), params); });
             break;
         }
+        case ASTKind::PAREN_TYPE: {
+            auto ty = StaticAs<ASTKind::PAREN_TYPE>(type);
+            GetTypeArgsOfType(ty->type.get(), params);
+            break;
+        }
         case ASTKind::TUPLE_TYPE: {
             auto ty = StaticAs<ASTKind::TUPLE_TYPE>(type);
             std::for_each(ty->fieldTypes.begin(), ty->fieldTypes.end(),

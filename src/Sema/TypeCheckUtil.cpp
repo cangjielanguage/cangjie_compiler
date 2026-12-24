@@ -508,6 +508,16 @@ bool IsGenericUpperBoundCall(const Expr& expr, Decl& target)
     return found != ma->foundUpperBoundMap.end() && !found->second.empty();
 }
 
+bool IsInheritedMemberVisible(const Decl& member, const std::string& currentPkg)
+{
+    if (member.TestAttr(Attribute::PRIVATE)) {
+        return false;
+    }
+    // Protected members are visible in subclasses even across unrelated packages.
+    auto relation = Modules::GetPackageRelation(currentPkg, member.fullPackageName);
+    return member.TestAttr(Attribute::PROTECTED) || Modules::IsVisible(member, relation);
+}
+
 bool IsNode1ScopeVisibleForNode2(const Node& node1, const Node& node2)
 {
     auto scopeName1 = ScopeManagerApi::GetScopeNameWithoutTail(node1.scopeName);
@@ -929,6 +939,13 @@ std::string GetArgName(const FuncDecl& fd, const FuncArg& arg)
         }
     }
     return arg.name;
+}
+
+bool IsNestedInMutFunc(const FuncBody& body, const FuncDecl& outer)
+{
+    // A default argument helper reads the receiver of its owning method directly.
+    return outer.TestAttr(Attribute::MUT) && body.funcDecl != &outer &&
+        (!body.funcDecl || body.funcDecl->ownerFunc != &outer);
 }
 
 Ptr<Generic> GetCurrentGeneric(const FuncDecl& fd, const CallExpr& ce)

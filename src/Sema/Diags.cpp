@@ -471,11 +471,10 @@ void DiagCannotHaveDefaultParam(DiagnosticEngine& diag, const FuncDecl& fd, cons
     (void)diag.DiagnoseRefactor(DiagKindRefactor::sema_cannot_have_default_param, fp, funcType);
 }
 
-void DiagCannotInheritSealed(DiagnosticEngine& diag, const Decl& child, const Type& sealed, const bool& isCommon)
+void DiagCannotInheritSealed(
+    DiagnosticEngine& diag, const Decl& child, const Type& sealed, const Decl& target, bool isCommon)
 {
-    Ptr<const Decl> target = GetRealTarget(sealed.GetTarget());
-    CJC_NULLPTR_CHECK(target);
-    bool isImplement = child.astKind == ASTKind::CLASS_DECL && target->astKind == ASTKind::INTERFACE_DECL;
+    bool isImplement = child.astKind == ASTKind::CLASS_DECL && target.astKind == ASTKind::INTERFACE_DECL;
     auto range = MakeRange(child.identifier);
     if (child.astKind == ASTKind::EXTEND_DECL) {
         const ExtendDecl& ed = StaticCast<const ExtendDecl&>(child);
@@ -489,10 +488,10 @@ void DiagCannotInheritSealed(DiagnosticEngine& diag, const Decl& child, const Ty
     }
     const std::string inheritOrImplement = isImplement ? "implement" : "inherit";
     const std::string importedOrCommon = isCommon ? "common-defined" : "imported";
-    const std::string classOrInterface = target->astKind == ASTKind::CLASS_DECL ? "class" : "interface";
+    const std::string classOrInterface = target.astKind == ASTKind::CLASS_DECL ? "class" : "interface";
     auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_cannot_inherit_sealed, range, inheritOrImplement,
-        importedOrCommon, classOrInterface, target->identifier);
-    const std::string declaredPos = isCommon ? "common package part" : ("package '" + target->fullPackageName + "'");
+        importedOrCommon, classOrInterface, target.identifier);
+    const std::string declaredPos = isCommon ? "common package part" : ("package '" + target.fullPackageName + "'");
     builder.AddHint(sealed, "sealed " + classOrInterface + " declared in " + declaredPos);
 }
 

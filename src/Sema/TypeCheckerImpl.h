@@ -732,8 +732,10 @@ private:
      */
     void AnalyzeFunctionLinkage(AST::Package& pkg) const;
 
-    void CheckSealedInheritance(const AST::Decl& child, const AST::Type& parent);
-    void CheckThreadContextInheritance(const AST::Decl& decl, const AST::Type& parent);
+    void CheckInheritanceRestrictions(
+        const AST::Decl& child, const AST::Type& parent, Ptr<const AST::Decl> target = nullptr);
+    void CheckSealedInheritance(const AST::Decl& child, const AST::Type& parent, const AST::Decl& target);
+    void CheckThreadContextInheritance(const AST::Decl& decl, const AST::Decl& target);
     void CheckJavaInteropLibImport(AST::Decl& decl);
     void CheckObjCInteropLibImport(AST::Decl& decl);
     void CheckClassDecl(ASTContext& ctx, AST::ClassDecl& cd);
@@ -1203,9 +1205,10 @@ private:
     void FillEnumTypeArgumentsTy(const AST::Decl& ctorDecl, const SubstPack& typeMapping, AST::MemberAccess& ma);
     void FillTypeArgumentsTy(const AST::FuncDecl& fd, const AST::CallExpr& ce, SubstPack& typeMapping);
     /**
-     * Instantiates the type argument introduced from the outer layer decl.
+     * Instantiate type parameters from enclosing declarations.
      */
-    void InstantiatePartOfTheGenericParameters(std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates);
+    void InstantiatePartOfTheGenericParameters(
+        std::vector<OwnedPtr<FunctionMatchingUnit>>& candidates);
     /**
      * Compare arguments and parameters. Choose the most consistent one.
      * Each parameter of the result must be the best match.
@@ -1433,6 +1436,7 @@ private:
     // Returns true if further checks can be omitted.
     bool CheckRefExprCheckTyArgs(const AST::RefType& rt, const AST::Decl& target);
     bool CheckRefTypeCheckAccessLegality(const ASTContext& ctx, AST::RefType& rt, const AST::Decl& target);
+    bool CheckExpandedAliasConstraints(const AST::Type& type);
     void CheckRefTypeWithRealTarget(AST::RefType& rt);
     void HandleAliasForRefType(AST::RefType& rt, Ptr<AST::Decl>& target);
     bool CheckTypeParametersForAliasRef(AST::RefType& rt, const AST::TypeAliasDecl& aliasDecl);
@@ -1680,7 +1684,7 @@ private:
     void CheckExtendDecl(ASTContext& ctx, AST::ExtendDecl& ed);
     void SetExtendExternalAttr(const ASTContext& ctx, AST::ExtendDecl& ed);
     void CheckExtendOrphanRule(const ASTContext& ctx, AST::ExtendDecl& ed);
-    void CheckImmutExtendInhertMutSuper(const AST::Type& inheritedType, const AST::ExtendDecl& ed);
+    void CheckImmutableInheritance(const AST::Type& inheritedType, const AST::Decl& ed);
     /**
      * Check if a type implements duplicate interfaces,
      * remove duplicate interfaces and invalid interfaces in extendDecl->interfaces.
