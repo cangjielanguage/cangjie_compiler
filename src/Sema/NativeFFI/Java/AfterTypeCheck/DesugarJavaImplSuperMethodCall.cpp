@@ -13,6 +13,7 @@
 #include "cangjie/AST/Match.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Types.h"
+#include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
 #include "cangjie/Utils/SafePointer.h"
 
@@ -24,9 +25,8 @@ void DesugarJavaImplSuperMethodCall::DesugarSuperMethodCall(
 {
     CJC_ASSERT(call.baseFunc && call.baseFunc->astKind == ASTKind::MEMBER_ACCESS);
     auto& ma = *StaticAs<ASTKind::MEMBER_ACCESS>(call.baseFunc.get());
-    CJC_ASSERT(ma.baseExpr && ma.baseExpr->astKind == ASTKind::REF_EXPR);
-    auto& ref = *StaticAs<ASTKind::REF_EXPR>(ma.baseExpr.get().get());
-    CJC_ASSERT(ref.isSuper);
+    [[maybe_unused]] auto receiver = GetThisOrSuper(ma.baseExpr.get());
+    CJC_ASSERT(receiver && receiver->isSuper);
     CJC_ASSERT(call.resolvedFunction && call.resolvedFunction->outerDecl);
     auto& superFunc = *call.resolvedFunction;
 
@@ -63,7 +63,7 @@ void DesugarJavaImplSuperMethodCall::Process(AfterTypeCheckContext& ctx)
             if (!ma || !ma->baseExpr) {
                 return VisitAction::WALK_CHILDREN;
             }
-            auto ref = As<ASTKind::REF_EXPR>(ma->baseExpr);
+            auto ref = GetThisOrSuper(ma->baseExpr.get());
             if (!ref || !ref->isSuper) {
                 return VisitAction::WALK_CHILDREN;
             }

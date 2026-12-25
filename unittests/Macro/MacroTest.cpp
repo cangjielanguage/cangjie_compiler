@@ -11,6 +11,7 @@
 #include "TestCompilerInstance.h"
 #include "cangjie/AST/Match.h"
 #include "cangjie/AST/Walker.h"
+#include "cangjie/Macro/MacroCall.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -497,13 +498,18 @@ TEST_F(MacroTest, MacroCall_Check_For_LSP_context)
     invocation.globalOptions.enableMacroInLSP = true;
     invocation.globalOptions.enableParallelMacro = true;
     invocation.globalOptions.executablePath = projectPath + "/output/bin/";
-    instance = std::make_unique<TestCompilerInstance>(invocation, diag);
-    instance->compileOnePackageFromSrcFiles = true;
-    instance->srcFilePaths = {src};
-    instance->Compile(CompileStage::SEMA);
-    EXPECT_EQ(diag.GetErrorCount(), 0);
-
-    Cangjie::MacroProcMsger::GetInstance().CloseMacroSrv();
+    for (bool explicitLib : {false, true}) {
+        SCOPED_TRACE(explicitLib);
+        if (explicitLib) {
+            invocation.globalOptions.macroLib = {definePath + "lib-macro_child" + LIB_SUFFIX};
+        }
+        instance = std::make_unique<TestCompilerInstance>(invocation, diag);
+        instance->compileOnePackageFromSrcFiles = true;
+        instance->srcFilePaths = {src};
+        instance->Compile(CompileStage::SEMA);
+        Cangjie::MacroProcMsger::GetInstance().CloseMacroSrv();
+        ASSERT_EQ(diag.GetErrorCount(), 0);
+    }
 }
 
 TEST_F(MacroTest, MacroDiagReportForLsp)

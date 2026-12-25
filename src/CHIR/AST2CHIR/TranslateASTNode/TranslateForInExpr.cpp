@@ -296,6 +296,7 @@ ForIn* Translator::InitForInExprSkeleton(const AST::ForInExpr& forInExpr, Ptr<Va
     CJC_NULLPTR_CHECK(latchBlockGrp);
     CJC_NULLPTR_CHECK(condBlockGrp);
     forIn->InitBlockGroups(*bodyBlockGrp, *latchBlockGrp, *condBlockGrp);
+    forInExprAST2CHIRMap.emplace(&forInExpr, forIn);
 
     // 1. Initialize body blockGroup
     Ptr<Block> bodyEntry = builder.CreateBlock(bodyBlockGrp);
@@ -633,22 +634,16 @@ void Translator::UpdateDelayExitSignalInForInEnd(const ForIn& forIn)
 
 void Translator::GenerateSignalCheckForThrow()
 {
-    auto constZero = CreateAndAppendConstantExpression<IntLiteral>(builder.GetInt64Ty(), *currentBlock, 0UL);
-    constZero->Set<GeneratedFromForIn>(true);
     auto delayExitSignalVal =
         CreateAndAppendExpression<Load>(builder.GetInt64Ty(), delayExitSignal, currentBlock);
     delayExitSignalVal->Set<GeneratedFromForIn>(true);
-    // A return contributes an even delay exit level (2 for each enclosing for-in), a throw
-    // contributes an odd one (2 * n + 1). Only an odd level means a throw is pending here; an
-    // even non-zero level is a return that still has to leave the outer for-in loops, and it
-    // must not be rethrown as the current exception, which does not exist on a return path.
-    auto constOne = CreateAndAppendConstantExpression<IntLiteral>(builder.GetInt64Ty(), *currentBlock, 1UL);
-    constOne->Set<GeneratedFromForIn>(true);
-    auto throwLevelBit = CreateAndAppendExpression<BinaryExpression>(builder.GetInt64Ty(),
-        BinaryExprKind::BITAND, delayExitSignalVal->GetResult(), constOne->GetResult(), currentBlock);
-    throwLevelBit->Set<GeneratedFromForIn>(true);
-    auto hasThrow = CreateAndAppendExpression<BinaryExpression>(builder.GetBoolTy(), BinaryExprKind::NOTEQUAL,
-        throwLevelBit->GetResult(), constZero->GetResult(), currentBlock);
+    // Return crosses every enclosing for-in; break and continue stop at a loop and have smaller levels.
+    // Only throw exceeds the return level. Parity alone also matches a pending cross-loop break.
+    auto returnLevel = CreateAndAppendConstantExpression<IntLiteral>(builder.GetInt64Ty(), *currentBlock,
+        static_cast<uint64_t>(CalculateDelayExitLevelForReturn()));
+    returnLevel->Set<GeneratedFromForIn>(true);
+    auto hasThrow = CreateAndAppendExpression<BinaryExpression>(builder.GetBoolTy(), BinaryExprKind::GT,
+        delayExitSignalVal->GetResult(), returnLevel->GetResult(), currentBlock);
     auto throwBB = CreateBlock(); // if throw check is true, rethrow it to outer Exception block
     auto exception = CreateAndAppendExpression<GetException>(builder.GetType<RefType>(builder.GetObjectTy()), throwBB);
     auto baseETy = builder.GetType<RefType>(builder.GetObjectTy());
@@ -752,7 +747,6 @@ Ptr<Value> Translator::TranslateForInRange(const AST::ForInExpr& forInExpr)
     auto forInExprLoc = TranslateLocation(forInExpr);
     Ptr<Value> forInRetValLocation = GenerateForInRetValLocation(forInExprLoc);
     // this map is used for check if jump expr is inside try catch scope.
-    forInExprAST2DebugLocMap[&forInExpr] = &forInExprLoc;
     // there are four nodes in forInExpr.inExpression:
     // nodes[0] is inductive var,
     // nodes[1] is stopExpr var,
@@ -846,7 +840,6 @@ Ptr<Value> Translator::TranslateForInString(const AST::ForInExpr& forInExpr)
     auto forInExprLoc = TranslateLocation(forInExpr);
     Ptr<Value> forInRetValLocation = GenerateForInRetValLocation(forInExprLoc);
     // this map is used for check if jump expr is inside try catch scope.
-    forInExprAST2DebugLocMap[&forInExpr] = &forInExprLoc;
 
     // 1. Translate inExpression of for-in node
     TranslateExprArg(*forInExpr.inExpression);
@@ -946,7 +939,6 @@ Ptr<Value> Translator::TranslateForInIter(const AST::ForInExpr& forInExpr)
     auto forInExprLoc = TranslateLocation(forInExpr);
     Ptr<Value> forInRetValLocation = GenerateForInRetValLocation(forInExprLoc);
     // this map is used for check if jump expr is inside try catch scope.
-    forInExprAST2DebugLocMap[&forInExpr] = &forInExprLoc;
 
     // 1. Translate inductive var
     // there are two nodes in forInExpr.inExpression, nodes[0] is inductive var
@@ -1058,7 +1050,6 @@ public:
         forin = &forinExpr;
         range = forinExpr.inExpression.get();
         auto forinLoc = tr.TranslateLocation(forinExpr);
-        tr.forInExprAST2DebugLocMap[forin] = &forinLoc;
         auto iterBegin = TranslateBegin();
         auto iterEnd = TranslateEnd();
         auto fb = TranslatePreCondition(*iterBegin, *iterEnd);
@@ -1172,6 +1163,7 @@ protected:
         CJC_NULLPTR_CHECK(bgs.latch);
         CJC_NULLPTR_CHECK(bgs.cond);
         forInClosedRange->InitBlockGroups(*bgs.body, *bgs.latch, *bgs.cond);
+        tr.forInExprAST2CHIRMap.emplace(forin, forInClosedRange);
         return forInClosedRange;
     }
 

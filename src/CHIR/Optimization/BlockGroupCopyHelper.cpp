@@ -270,6 +270,12 @@ void FixCastProblemAfterInst(std::vector<Block*>& blocks, CHIRBuilder& builder)
                     builder.CreateConstantExpression<BoolLiteral>(builder.GetBoolTy(), e.GetParentBlock(), true);
                 e.ReplaceWith(*trueExpr);
             } else {
+                // Tuple elements and function signatures can have more specific runtime types through variance.
+                // A failed static subtype test does not prove that their runtime InstanceOf is false.
+                auto objectType = objType->StripAllRefs();
+                if (objectType->IsTuple() || objectType->IsFunc()) {
+                    return VisitResult::CONTINUE;
+                }
                 auto falseExpr =
                     builder.CreateConstantExpression<BoolLiteral>(builder.GetBoolTy(), e.GetParentBlock(), false);
                 e.ReplaceWith(*falseExpr);

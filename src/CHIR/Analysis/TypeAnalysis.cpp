@@ -7,6 +7,7 @@
 #include "cangjie/CHIR/Analysis/TypeAnalysis.h"
 #include "cangjie/CHIR/Utils/Utils.h"
 #include "cangjie/CHIR/Utils/Visitor/Visitor.h"
+#include "cangjie/Utils/CheckUtils.h"
 
 #include <queue>
 
@@ -409,7 +410,15 @@ void TypeAnalysis::HandleMemberAccess(TypeDomain& state, const TMemberAccess* me
     //       => type of x.member will be a inst parent type I<Int64>. To Get CA<Int64>, we need inst sub type from
     //          parent XX's generic type params.
     if (resType->IsGenericRelated()) {
-        auto [res, mapping] = def->GetType()->CalculateGenericTyMapping(*locationType);
+        // An inherited member can be accessed through a derived receiver. Resolve the declaring class
+        // with the receiver's type arguments before substituting the collected member type.
+        auto declaringType = customType;
+        while (declaringType != nullptr && declaringType->GetCustomTypeDef() != def) {
+            auto classType = DynamicCast<ClassType*>(declaringType);
+            declaringType = classType == nullptr ? nullptr : classType->GetSuperClassTy(&builder);
+        }
+        CJC_NULLPTR_CHECK(declaringType);
+        auto [res, mapping] = def->GetType()->CalculateGenericTyMapping(*declaringType);
         CJC_ASSERT(res);
         resType = ReplaceRawGenericArgType(*resType, mapping, builder);
     }

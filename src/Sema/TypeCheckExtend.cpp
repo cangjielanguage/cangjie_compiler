@@ -490,16 +490,16 @@ void TypeChecker::TypeCheckerImpl::CheckExtendRules(const ASTContext& ctx)
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckImmutExtendInhertMutSuper(const Type& inheritedType, const ExtendDecl& ed)
+void TypeChecker::TypeCheckerImpl::CheckImmutableInheritance(const Type& inheritedType, const Decl& ed)
 {
     if (!ed.GetTy().IsCorrect() || !ed.GetTy()->IsImmutableType()) {
         return;
     }
-    Ptr<Decl> target = inheritedType.GetTarget();
+    auto target = Ty::GetDeclPtrOfTy(inheritedType.GetTy());
     if (!target || target->astKind != ASTKind::INTERFACE_DECL || target->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
         return;
     }
-    auto id = StaticCast<InterfaceDecl*>(target);
+    auto id = StaticCast<InterfaceDecl>(target);
     for (auto& member : id->GetMemberDecls()) {
         if (member->astKind == ASTKind::PROP_DECL && member->TestAttr(Attribute::MUT)) {
             auto builder =
@@ -509,7 +509,7 @@ void TypeChecker::TypeCheckerImpl::CheckImmutExtendInhertMutSuper(const Type& in
         }
     }
     for (auto& it : id->inheritedTypes) {
-        CheckImmutExtendInhertMutSuper(*it, ed);
+        CheckImmutableInheritance(*it, ed);
     }
 }
 
@@ -532,10 +532,9 @@ void TypeChecker::TypeCheckerImpl::CheckExtendDecl(ASTContext& ctx, ExtendDecl& 
             it = ed.inheritedTypes.erase(it);
         } else {
             if (extendedDecl) {
-                CheckSealedInheritance(*extendedDecl, **it);
-                CheckThreadContextInheritance(*extendedDecl, **it);
+                CheckInheritanceRestrictions(*extendedDecl, **it);
             }
-            CheckImmutExtendInhertMutSuper(**it, ed);
+            CheckImmutableInheritance(**it, ed);
             ++it;
         }
     }

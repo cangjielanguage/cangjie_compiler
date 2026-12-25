@@ -951,7 +951,7 @@ GlobalVar* AST2CHIR::CreateAnnotationTargetVar(const AST::ClassDecl& decl, const
 Function* AST2CHIR::CreateInitFuncForAnnotationTargetVar(GlobalVar& var)
 {
     auto mangledName = MANGLE_CANGJIE_PREFIX + MANGLE_GLOBAL_VARIABLE_INIT_PREFIX +
-        MangleUtils::MangleName(var.GetPackageName()) + MangleUtils::MangleName(var.GetSrcCodeIdentifier()) +
+        MangleUtils::MangleName(var.GetPackageName()) + MangleUtils::MangleName(var.GetIdentifierWithoutPrefix()) +
         MANGLE_FUNC_PARAM_TYPE_PREFIX + MANGLE_VOID_TY_SUFFIX;
     auto it = deserializedVals.find(GLOBAL_VALUE_PREFIX + mangledName);
     if (it != deserializedVals.end()) {

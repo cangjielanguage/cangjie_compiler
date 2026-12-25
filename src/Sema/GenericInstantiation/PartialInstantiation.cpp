@@ -1659,7 +1659,7 @@ OwnedPtr<Node> PartialInstantiation::InstantiateWithRearrange(Ptr<Node> node, co
             }
             case ASTKind::MEMBER_ACCESS: {
                 auto& maFrom = static_cast<MemberAccess&>(from);
-                if (auto base = DynamicCast<RefExpr*>(maFrom.baseExpr.get()); !base || !base->isThis) {
+                if (auto base = GetThisOrSuper(maFrom.baseExpr.get()); !base || !base->isThis) {
                     break; // Do not rearrange target if current is not accessing 'this'.
                 }
                 auto& maTarget = static_cast<MemberAccess&>(target);
@@ -1681,7 +1681,7 @@ OwnedPtr<Node> PartialInstantiation::InstantiateWithRearrange(Ptr<Node> node, co
             case ASTKind::CALL_EXPR: {
                 auto& ceFrom = static_cast<CallExpr&>(from);
                 if (auto ma = DynamicCast<MemberAccess*>(ceFrom.baseFunc.get())) {
-                    if (auto base = DynamicCast<RefExpr*>(ma->baseExpr.get()); !base || !base->isThis) {
+                    if (auto base = GetThisOrSuper(ma->baseExpr.get()); !base || !base->isThis) {
                         // Do not rearrange target if current is not call of refExpr or memberAccess of 'this'.
                         break;
                     }

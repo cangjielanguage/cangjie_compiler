@@ -13,8 +13,13 @@
 #ifndef CANGJIE_OPTION_OPTIONTABLE_H
 #define CANGJIE_OPTION_OPTIONTABLE_H
 
+#include <algorithm>
+#include <array>
+#include <initializer_list>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string_view>
 #include <vector>
 
 #include "cangjie/Utils/Utils.h"
@@ -37,6 +42,7 @@ enum class Backend : uint8_t {
 #define BACKEND_DEF(backend) backend,
 #include "cangjie/Option/Options.inc"
 #undef BACKEND_DEF
+    COUNT
 };
 
 enum class Group : uint8_t {
@@ -44,12 +50,14 @@ enum class Group : uint8_t {
 #define GROUP_DEF(group) group,
 #include "cangjie/Option/Options.inc"
 #undef GROUP_DEF
+    COUNT
 };
 
 enum class ID : uint16_t {
 #define OPTION(NAME, ID, KIND, BACKENDS, GROUPS, ALIAS, FLAGS, HELPTEXT, OCCURRENCE) ID,
 #include "cangjie/Option/Options.inc"
 #undef OPTION
+    COUNT
 };
 
 enum class Occurrence : uint16_t {
@@ -63,11 +71,71 @@ enum class Visibility : uint8_t { VISIBLE, INVISIBLE };
 
 enum class OptionType { GENERAL, EXPERIMENTAL };
 
+// Copy the flags during constant evaluation. No initializer_list storage escapes the constructor.
+template <typename T>
+class OptionSet {
+public:
+    constexpr OptionSet(std::initializer_list<T> values)
+    {
+        for (auto value : values) {
+            flags.at(static_cast<size_t>(value)) = true;
+        }
+    }
+
+    constexpr bool Contains(T value) const
+    {
+        const auto index = static_cast<size_t>(value);
+        return index < flags.size() && flags[index];
+    }
+
+private:
+    std::array<bool, static_cast<size_t>(T::COUNT)> flags{};
+};
+
+// Strings in the option table refer to literals in Options.inc.
 struct OptionValue {
-    const std::string value;
-    const std::string help;
-    std::vector<Options::Backend> backends{0};
-    std::vector<Options::Group> groups{0};
+    std::string_view value;
+    std::string_view help;
+    OptionSet<Backend> backends;
+    OptionSet<Group> groups;
+
+    bool Supports(Backend backend) const
+    {
+        return backends.Contains(Backend::ALL) || backends.Contains(backend);
+    }
+};
+
+// Non-owning range over a named constexpr array of predefined values.
+class OptionValues {
+public:
+    constexpr OptionValues() = default;
+
+    template <size_t N>
+    constexpr OptionValues(const OptionValue (&values)[N]) : first(values), last(values + N)
+    {
+    }
+
+    template <size_t N>
+    OptionValues(const OptionValue (&&)[N]) = delete;
+
+    constexpr const OptionValue* begin() const
+    {
+        return first;
+    }
+
+    constexpr const OptionValue* end() const
+    {
+        return last;
+    }
+
+    constexpr bool empty() const
+    {
+        return first == last;
+    }
+
+private:
+    const OptionValue* first = nullptr;
+    const OptionValue* last = nullptr;
 };
 
 /**
@@ -77,7 +145,7 @@ struct OptionValue {
  * @param id The option ID.
  * @return The pre-defined value list, or an empty list if the option declares none.
  */
-const std::vector<OptionValue>& GetPredefinedValues(ID id);
+OptionValues GetPredefinedValues(ID id);
 } // namespace options
 
 /**
@@ -90,21 +158,21 @@ public:
      * OPTION(NAME, ID, KIND, GROUP, ALIAS, FLAGS, HELPTEXT).
      */
     struct OptionInfo {
-        const std::string name;                    /**< NAME */
-        uint16_t id{0};                            /**< ID */
-        Options::Kind kind{0};                     /**< KIND */
-        std::vector<Options::Backend> backends{0}; /**< Backends the option supports. */
-        std::vector<Options::Group> groups{0};     /**< Groups the option belongs to */
-        const char* alias{nullptr};                /**< ALIAS */
-        std::vector<Options::OptionValue> values;  /**< FLAGS, pre-defined flags list */
-        Options::Occurrence occurrence;            /**< OCCURRENCE, occurrence type, warn multiple time usage or not */
-        const std::string help;                    /**< HELPTEXT */
-        Options::Visibility visible{0};            /**< VISIBILITY */
+        std::string_view name;
+        Options::ID id{};
+        Options::Kind kind{};
+        Options::OptionSet<Options::Backend> backends;
+        Options::OptionSet<Options::Group> groups;
+        const char* alias{nullptr};
+        Options::OptionValues values;
+        Options::Occurrence occurrence;
+        std::string_view help;
+        Options::Visibility visible{};
         Options::OptionType optionType = Options::OptionType::GENERAL;
 
         Options::ID GetID() const
         {
-            return static_cast<Cangjie::Options::ID>(id);
+            return id;
         }
 
         std::string GetAlias() const
@@ -120,46 +188,29 @@ public:
             return kind;
         }
 
-        std::vector<Options::Group> GetGroups() const
-        {
-            return groups;
-        }
-
         bool BelongsGroup(Options::Group group) const
         {
-            return std::count(groups.begin(), groups.end(), group) != 0;
+            return groups.Contains(group);
         }
 
         bool BelongsToAnyOfGroup(const std::set<Options::Group>& targets) const
         {
-            for (Options::Group target : targets) {
-                if (std::count(groups.begin(), groups.end(), target) != 0) {
-                    return true;
-                }
-            }
-            return false;
+            return std::any_of(targets.begin(), targets.end(), [this](auto group) { return BelongsGroup(group); });
         }
 
         bool BelongsToBackend(Options::Backend target) const
         {
-            return std::any_of(backends.begin(), backends.end(), [target](Options::Backend backend) {
-                return backend == Options::Backend::ALL || backend == target;
-                });
+            return backends.Contains(Options::Backend::ALL) || backends.Contains(target);
         }
 
         std::string GetName() const
         {
-            return name;
+            return std::string{name};
         }
 
-        std::vector<Options::OptionValue> GetOptionValues() const
+        Options::OptionValues GetOptionValues() const
         {
-            std::vector<Options::OptionValue> optionValues{};
-            auto& opvalues = values;
-            for (Options::OptionValue optionValue : opvalues) {
-                optionValues.emplace_back(optionValue);
-            }
-            return optionValues;
+            return values;
         }
 
         Options::Occurrence GetOccurrenceType() const
@@ -168,48 +219,8 @@ public:
         }
     };
 
-    /**
-     * @brief The constructor of class OptionTable.
-     *
-     * @param infos The option information vector.
-     * @param frontendMode The true value is frontend mode.
-     * @return OptionTable The instance of OptionTable.
-     */
-    explicit OptionTable(const std::vector<OptionInfo>& infos, bool frontendMode) : optionInfos(infos),
-        frontendMode(frontendMode) {
-        enabledGroups.emplace(frontendMode ? Options::Group::FRONTEND : Options::Group::DRIVER);
-#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
-        enabledBackends.emplace(Options::Backend::CJNATIVE);
-#endif
-    }
-
-    /**
-     * @brief The destructor of class OptionTable.
-     */
-    ~OptionTable()
+    explicit OptionTable(bool frontendMode) : frontendMode(frontendMode)
     {
-    }
-
-    /**
-     * @brief Helper function for determining if the objects appear in targets.
-     *
-     * @param targets The target format information.
-     * @param objects The object vector.
-     * @param universal The object kind.
-     * @return bool if yes, true is returned. Otherwise, false is returned.
-     */
-    template <typename T>
-    static bool BelongsTo(const std::set<T>& targets, const std::vector<T>& objects, const T universal)
-    {
-        for (const auto& object : objects) {
-            if (object == universal) {
-                return true;
-            }
-            if (std::count(targets.begin(), targets.end(), object) != 0) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -230,14 +241,14 @@ public:
     /**
      * @brief Option information table.
      */
-    const std::vector<OptionInfo> optionInfos;
+    using InfoTable = std::array<OptionInfo, static_cast<size_t>(Options::ID::COUNT)>;
+    static const InfoTable optionInfos;
 
 private:
     const static int OPTION_WIDTH = 28; /**< The option total width. */
     const bool frontendMode = false;
 
-    std::set<Options::Backend> enabledBackends {};
-    std::set<Options::Group> enabledGroups { Options::Group::GLOBAL };
+    bool IsEnabled(const OptionInfo& info) const;
 
     /**
      * @brief A help function for parsing joined arguments.

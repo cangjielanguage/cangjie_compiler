@@ -34,7 +34,7 @@ enum TypeInfoFields : uint8_t {
     TYPEINFO_GC_TIB,              // which field is reference : %BitMap*
     TYPEINFO_UUID,                // unique ID of a type in a process : i32
     TYPEINFO_ALIGN,               // alignment of the type : i8
-    TYPEINFO_TYPE_ARGS_NUM,       // number of generic type args : i8
+    TYPEINFO_TYPE_ARGS_NUM,       // number of generic type args : unsigned i8 (0-255)
     TYPEINFO_INHERITED_CLASS_NUM, // number of inherited classes : i16
     TYPEINFO_OFFSETS,             // i32*
     TYPEINFO_SOURCE_GENERIC,      // i8*

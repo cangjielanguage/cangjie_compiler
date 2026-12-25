@@ -567,6 +567,16 @@ bool CGExtensionDef::CreateExtensionDefForType(const CHIR::ClassType& inheritedT
 }
 
 namespace {
+bool HasGenericConstraints(const CHIR::ExtendDef& extendDef)
+{
+    for (auto genericParam : extendDef.GetGenericTypeParams()) {
+        if (!genericParam->GetUpperBounds().empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void GetOrderedParentTypesRecusively(
     CHIR::ClassType& type, std::list<const CHIR::ClassType*>& parents, CHIR::CHIRBuilder& builder)
 {
@@ -578,6 +588,26 @@ void GetOrderedParentTypesRecusively(
     auto classDef = type.GetClassDef();
     auto [res, replaceTable] = classDef->GetType()->CalculateGenericTyMapping(type);
     CJC_ASSERT(res);
+    // A subclass also inherits the interface extensions declared on its parent classes.
+    // Extensions with generic constraints are intentionally left out of this traversal.
+    for (auto extendDef : classDef->GetExtends()) {
+        if (HasGenericConstraints(*extendDef)) {
+            continue;
+        }
+        auto [matched, extendReplaceTable] = extendDef->GetExtendedType()->CalculateGenericTyMapping(type);
+        if (!matched) {
+            continue;
+        }
+        for (auto interfaceTy : extendDef->GetImplementedInterfaceTys()) {
+            auto instType = StaticCast<CHIR::ClassType*>(
+                ReplaceRawGenericArgType(*interfaceTy, extendReplaceTable, builder));
+            if (std::find(parents.begin(), parents.end(), instType) != parents.end()) {
+                continue;
+            }
+            parents.emplace_back(instType);
+            GetOrderedParentTypesRecusively(*instType, parents, builder);
+        }
+    }
     for (auto ty : classDef->GetImplementedInterfaceTys()) {
         auto instType = StaticCast<CHIR::ClassType*>(ReplaceRawGenericArgType(*ty, replaceTable, builder));
         if (std::find(parents.begin(), parents.end(), instType) != parents.end()) {

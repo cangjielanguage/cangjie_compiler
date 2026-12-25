@@ -22,7 +22,6 @@
 #include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
-#include "cangjie/Modules/ModulesUtils.h"
 #include "cangjie/Sema/TestManager.h"
 #include "cangjie/Sema/TypeManager.h"
 #include "cangjie/Utils/ProfileRecorder.h"
@@ -48,22 +47,12 @@ void RemoveMembersShouldNotInherit(MemberMap& members)
     }
 }
 
-bool IsInvisibleMember(const Decl& member, const std::string& currentPkg)
-{
-    if (member.TestAttr(Attribute::PRIVATE)) {
-        return true;
-    }
-    auto relation = Modules::GetPackageRelation(currentPkg, member.fullPackageName);
-    // 'IsVisible' is used for toplevel decl, member decl with 'PROTECTED' is also visible in children.
-    return !Modules::IsVisible(member, relation) && !member.TestAttr(Attribute::PROTECTED);
-}
-
 /** Remove members which is only visible in defined package. */
 void RemoveInvisibleMember(MemberMap& members, const std::string& currentPkg)
 {
     for (auto it = members.cbegin(); it != members.cend();) {
         CJC_NULLPTR_CHECK(it->second.decl);
-        it = IsInvisibleMember(*it->second.decl, currentPkg) ? members.erase(it) : ++it;
+        it = IsInheritedMemberVisible(*it->second.decl, currentPkg) ? ++it : members.erase(it);
     }
 }
 
@@ -719,7 +708,7 @@ std::pair<MemberMap, MemberMap> StructInheritanceChecker::GetVisibleExtendMember
         MergeInheritedMembers(interfaceMap, curInterfaceMap, ed->extendedType->DataTy());
         auto typeMapping = MultiTypeSubstToTypeSubst(mts);
         for (auto& edMember : extend->GetMemberDecls()) {
-            if (!edMember->GetTy().IsCorrect() || IsInvisibleMember(*edMember, decl.fullPackageName)) {
+            if (!edMember->GetTy().IsCorrect() || !IsInheritedMemberVisible(*edMember, decl.fullPackageName)) {
                 continue;
             }
             auto memberTy = typeManager.GetInstantiatedTy(edMember->DataTy(), typeMapping);
@@ -1522,7 +1511,9 @@ bool StructInheritanceChecker::CheckFuncImplRelation(const MemberSignature& pare
     return sameSignature;
 }
 
-// Struct/extend types must maintain the same mut modifier when implementing functions of the interface
+// Struct/extend types must maintain the same mut modifier when implementing functions of the interface.
+// A sub-interface must maintain the same mut modifier when overriding functions of its super interface as well,
+// otherwise a struct implementing the sub-interface could bypass the check against the super interface.
 void StructInheritanceChecker::CheckMutModifierCompatible(const MemberSignature& parent, const Decl& child) const
 {
     auto parentDecl = parent.decl;
@@ -1533,12 +1524,13 @@ void StructInheritanceChecker::CheckMutModifierCompatible(const MemberSignature&
     if (parentDecl->outerDecl->astKind != ASTKind::INTERFACE_DECL) {
         return;
     }
-    // Only function in structure declaration or extend of struct needs to checking 'mut' attribute.
+    // Only function in structure declaration, extend of struct or interface needs to checking 'mut' attribute.
     if (auto ed = DynamicCast<ExtendDecl*>(child.outerDecl); ed) {
         if (!ed->GetTy()->IsStruct()) {
             return;
         }
-    } else if (child.outerDecl->astKind != ASTKind::STRUCT_DECL) {
+    } else if (child.outerDecl->astKind != ASTKind::STRUCT_DECL &&
+        child.outerDecl->astKind != ASTKind::INTERFACE_DECL) {
         return;
     }
 

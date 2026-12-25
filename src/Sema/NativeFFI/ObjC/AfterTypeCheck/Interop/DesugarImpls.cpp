@@ -16,6 +16,7 @@
 #include "NativeFFI/Utils.h"
 #include "cangjie/AST/Clone.h"
 #include "cangjie/AST/Create.h"
+#include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
 
 namespace Cangjie::Interop::ObjC {
@@ -295,12 +296,8 @@ void DesugarImpls::DesugarGetForPropDecl(InteropContext& ctx, ClassDecl& impl, M
         return;
     }
 
-    auto isSuper = false;
-    if (auto re = As<ASTKind::REF_EXPR>(ma.baseExpr); re) {
-        isSuper = re->isSuper;
-    }
-
-    if (!isSuper) {
+    auto receiver = GetThisOrSuper(ma.baseExpr.get());
+    if (!receiver || !receiver->isSuper) {
         return;
     }
 

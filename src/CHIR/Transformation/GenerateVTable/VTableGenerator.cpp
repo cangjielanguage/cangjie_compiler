@@ -83,35 +83,6 @@ void UpdateInstanceAttr(VTableInDef& vtable)
     }
 }
 
-bool TypeIsMatched(const Type& type1, const Type& type2)
-{
-    if (&type1 == &type2) {
-        return true;
-    }
-    if (type1.IsGeneric() || type2.IsGeneric()) {
-        return true;
-    }
-    if (!type1.IsSameTypeKind(type2)) {
-        return false;
-    }
-    if (auto customType1 = DynamicCast<const CustomType*>(&type1)) {
-        if (customType1->GetCustomTypeDef() != StaticCast<const CustomType&>(type2).GetCustomTypeDef()) {
-            return false;
-        }
-    }
-    auto type1Args = type1.GetTypeArgs();
-    auto type2Args = type2.GetTypeArgs();
-    if (type1Args.size() != type2Args.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < type1Args.size(); ++i) {
-        if (!TypeIsMatched(*type1Args[i], *type2Args[i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
 std::vector<CustomTypeDef*> CollectBrotherDefs(const ExtendDef& curExtend, CHIRBuilder& builder)
 {
     auto extendDefs = curExtend.GetExtendedType()->GetExtends(&builder);
@@ -119,7 +90,10 @@ std::vector<CustomTypeDef*> CollectBrotherDefs(const ExtendDef& curExtend, CHIRB
 
     std::vector<CustomTypeDef*> brotherDefs;
     for (auto def : extendDefs) {
-        if (def != &curExtend && TypeIsMatched(*def->GetExtendedType(), *curExtend.GetExtendedType())) {
+        // A sibling extension may supply methods only when its constraints are
+        // guaranteed by the current extension's type arguments and bounds.
+        if (def != &curExtend && curExtend.GetExtendedType()->IsEqualOrInstantiatedTypeOf(
+            *def->GetExtendedType(), builder)) {
             brotherDefs.emplace_back(def);
         }
     }

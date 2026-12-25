@@ -148,6 +148,12 @@ void SetIsNotAlone(Expr& baseExpr)
     }
 }
 
+void MarkReceiver(Expr& baseExpr)
+{
+    // Only member and subscript receivers can use parenthesized super.
+    SetIsNotAlone(IsThisOrSuper(baseExpr) ? UnwrapParenExpr(baseExpr) : baseExpr);
+}
+
 bool HasIntersectionTy(const std::vector<Ptr<Type>>& types)
 {
     return std::any_of(
@@ -500,6 +506,16 @@ bool IsGenericUpperBoundCall(const Expr& expr, Decl& target)
     }
     auto found = ma->foundUpperBoundMap.find(&target);
     return found != ma->foundUpperBoundMap.end() && !found->second.empty();
+}
+
+bool IsInheritedMemberVisible(const Decl& member, const std::string& currentPkg)
+{
+    if (member.TestAttr(Attribute::PRIVATE)) {
+        return false;
+    }
+    // Protected members are visible in subclasses even across unrelated packages.
+    auto relation = Modules::GetPackageRelation(currentPkg, member.fullPackageName);
+    return member.TestAttr(Attribute::PROTECTED) || Modules::IsVisible(member, relation);
 }
 
 bool IsNode1ScopeVisibleForNode2(const Node& node1, const Node& node2)
@@ -923,6 +939,13 @@ std::string GetArgName(const FuncDecl& fd, const FuncArg& arg)
         }
     }
     return arg.name;
+}
+
+bool IsNestedInMutFunc(const FuncBody& body, const FuncDecl& outer)
+{
+    // A default argument helper reads the receiver of its owning method directly.
+    return outer.TestAttr(Attribute::MUT) && body.funcDecl != &outer &&
+        (!body.funcDecl || body.funcDecl->ownerFunc != &outer);
 }
 
 Ptr<Generic> GetCurrentGeneric(const FuncDecl& fd, const CallExpr& ce)

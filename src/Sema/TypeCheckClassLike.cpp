@@ -44,50 +44,47 @@ void CheckAnnotationHasConstInit(DiagnosticEngine& diag, const ClassDecl& cd)
 }
 } // namespace
 
-void TypeChecker::TypeCheckerImpl::CheckSealedInheritance(const Decl& child, const Type& parent)
+void TypeChecker::TypeCheckerImpl::CheckInheritanceRestrictions(
+    const Decl& child, const Type& parent, Ptr<const Decl> target)
 {
-    Ptr<const Decl> target = TypeCheckUtil::GetRealTarget(parent.GetTarget());
-    if (target == nullptr) {
+    if (!target) {
+        target = Ty::GetDeclPtrOfTy(parent.GetTy());
+    }
+    if (!target) {
         return;
     }
+    CheckSealedInheritance(child, parent, *target);
+    CheckThreadContextInheritance(child, *target);
+}
+
+void TypeChecker::TypeCheckerImpl::CheckSealedInheritance(const Decl& child, const Type& parent, const Decl& target)
+{
     if (child.astKind == ASTKind::STRUCT_DECL && typeManager.IsCopyInterfaceTy(parent.DataTy())) {
         return;
     }
-    if (target->TestAttr(Attribute::SEALED)) {
-        if (target->TestAttr(Attribute::IMPORTED) && !child.TestAttr(Attribute::IMPORTED)) {
-            // Parent is imported, and child is defined in current package.
-            DiagCannotInheritSealed(diag, child, parent);
-        }
-
-        // Otherwise, both parent and child are imported,
-        // which is orphan extension and the error is reported by `CheckExtendOrphanRule`.
-        // For specific sealed, check if corresponding common is also sealed
-        if (target->TestAttr(Attribute::SPECIFIC)) {
-            // Find the corresponding common declaration
-            Ptr<const Decl> commonDecl = FindCorrespondingCommonDecl(*target);
-            // Only report error if both common and specific are sealed
-            if (commonDecl != nullptr && commonDecl->TestAttr(Attribute::SEALED)) {
-                if (!child.TestAttr(Attribute::FROM_COMMON_PART) && !child.TestAttr(Attribute::SPECIFIC)) {
-                    DiagCannotInheritSealed(diag, child, parent, true);
-                }
-            }
-        }
+    if (!target.TestAttr(Attribute::SEALED)) {
+        return;
+    }
+    // When both declarations are imported, CheckExtendOrphanRule handles the orphan extension.
+    if (target.TestAttr(Attribute::IMPORTED) && !child.TestAttr(Attribute::IMPORTED)) {
+        DiagCannotInheritSealed(diag, child, parent, target);
+    }
+    if (!target.TestAttr(Attribute::SPECIFIC) || child.TestAnyAttr(Attribute::FROM_COMMON_PART, Attribute::SPECIFIC)) {
+        return;
+    }
+    auto commonDecl = FindCorrespondingCommonDecl(target);
+    if (commonDecl && commonDecl->TestAttr(Attribute::SEALED)) {
+        DiagCannotInheritSealed(diag, child, parent, target, true);
     }
 }
 
-/**
- * Check some constraints for decls that inherit `ThreadContext` from package `core`.
- * eg: Should not inherit or implement `ThreadContext` if decls are not within the whitelist.
- */
-void TypeChecker::TypeCheckerImpl::CheckThreadContextInheritance(const Decl& decl, const Type& parent)
+void TypeChecker::TypeCheckerImpl::CheckThreadContextInheritance(const Decl& decl, const Decl& target)
 {
-    static std::unordered_map<std::string, std::string> whitelist = {
+    static const std::unordered_map<std::string, std::string> whitelist = {
         {"ThreadContext", "std.core"},
         {"MainThreadContext", "ohos.base"}
     };
-    // Manage all derived type of `ThreadContext` or `SchedulerNativeHandle` which from package `core` with whitelist.
-    auto target = TypeCheckUtil::GetRealTarget(parent.GetTarget());
-    if (target == nullptr || target->fullPackageName != "std.core" || target->identifier != "ThreadContext") {
+    if (target.fullPackageName != "std.core" || target.identifier != "ThreadContext") {
         return;
     }
     // Decls cannot be modified with 'open' when inherit 'ThreadContext'
@@ -127,8 +124,7 @@ void TypeChecker::TypeCheckerImpl::CheckClassDecl(ASTContext& ctx, ClassDecl& cd
         CJC_NULLPTR_CHECK(it);
         Synthesize({ctx, SynPos::NONE}, it.get());
         if (it->GetTarget()) {
-            CheckSealedInheritance(cd, *it);
-            CheckThreadContextInheritance(cd, *it);
+            CheckInheritanceRestrictions(cd, *it);
         }
     }
     TypeCheckCompositeBody(ctx, cd, cd.body->decls);
@@ -164,6 +160,9 @@ void TypeChecker::TypeCheckerImpl::CheckAndAddSubDecls(
         }
         hasSuperClass = true;
     } else if (auto tad = AST::As<ASTKind::TYPE_ALIAS_DECL>(target); tad) {
+        if (tad->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
+            return;
+        }
         CheckAndAddSubDecls(*tad->type, cd, hasSuperClass, superClassLikeNum);
     } else {
         // Can only implement class or interface.
@@ -256,8 +255,7 @@ void TypeChecker::TypeCheckerImpl::CheckInterfaceDecl(ASTContext& ctx, Interface
         Synthesize({ctx, SynPos::NONE}, interfaceType.get());
         if (auto it = DynamicCast<InterfaceTy*>(interfaceType->DataTy())) {
             it->decl->subDecls.insert(&id);
-            CheckSealedInheritance(id, *interfaceType);
-            CheckThreadContextInheritance(id, *interfaceType);
+            CheckInheritanceRestrictions(id, *interfaceType, it->decl);
         } else {
             // Can only implement interface.
             diag.Diagnose(id, DiagKind::sema_interface_inherit_non_interface, id.identifier.Val());

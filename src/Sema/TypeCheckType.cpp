@@ -23,6 +23,34 @@ using namespace Cangjie;
 using namespace TypeCheckUtil;
 using namespace AST;
 
+bool TypeChecker::TypeCheckerImpl::CheckExpandedAliasConstraints(const Type& type)
+{
+    std::unordered_set<DataTy> checked;
+    // Explicit arguments have already been checked at their own source locations.
+    for (auto arg : type.GetTypeArgs()) {
+        checked.insert(arg->DataTy());
+    }
+    auto expanded = type.GetTy();
+    // CheckRefTypeWithRealTarget already checks the root of an unqualified alias.
+    std::vector<ModalTy> pending = expanded->typeArgs;
+    if (type.astKind == ASTKind::QUALIFIED_TYPE) {
+        pending.emplace_back(expanded);
+    }
+    while (!pending.empty()) {
+        auto ty = pending.back();
+        pending.pop_back();
+        if (!ty.IsCorrect() || ty->typeArgs.empty() || !checked.insert(ty.Ty()).second) {
+            continue;
+        }
+        auto decl = Ty::GetDeclPtrOfTy(ty);
+        if (decl && decl->GetGeneric() && !CheckGenericDeclInstantiation(decl, ty->typeArgs, type)) {
+            return false;
+        }
+        pending.insert(pending.end(), ty->typeArgs.begin(), ty->typeArgs.end());
+    }
+    return true;
+}
+
 void TypeChecker::TypeCheckerImpl::CheckReferenceTypeLegality(ASTContext& ctx, Type& t)
 {
     if (t.TestAttr(Attribute::TOOL_ADD)) {
@@ -60,7 +88,7 @@ void TypeChecker::TypeCheckerImpl::CheckReferenceTypeLegality(ASTContext& ctx, T
     // Check all related type's sema ty, udpate current node's ty to invalid, if any of them invalid.
     bool hasInvalidTy = !t.GetTy().IsCorrect() ||
         std::any_of(typeArgs.begin(), typeArgs.end(), [](auto& it) { return !it->GetTy().IsCorrect(); });
-    if (hasInvalidTy) {
+    if (hasInvalidTy || (!typeArgs.empty() && Is<TypeAliasDecl>(t.GetTarget()) && !CheckExpandedAliasConstraints(t))) {
         t.SetTy({TypeManager::GetInvalidTy()});
     }
 }

@@ -36,7 +36,7 @@ static void ModifyApplyCalleeInfo(const LocalVar& loadResult, Value& storeValue)
     Type* thisType = funcBase->GetParentCustomTypeOrExtendedType();
     std::vector<Expression*> oldUsers = loadResult.GetUsers();
     for (auto user : oldUsers) {
-        if (auto apply = DynamicCast<ApplyBase*>(user)) {
+        if (auto apply = DynamicCast<ApplyBase*>(user); apply && apply->GetCallee() == &loadResult) {
             apply->SetThisType(thisType);
         }
     }

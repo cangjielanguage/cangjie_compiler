@@ -673,19 +673,7 @@ Mem<SIntDomain> SIntDomain::Bottom(IntWidth width, bool isUnsigned)
 
 IntWidth SIntDomain::ToWidth(const Ptr<Type>& type)
 {
-    switch (type->GetTypeKind()) {
-        case Type::TypeKind::TYPE_INT8:
-        case Type::TypeKind::TYPE_UINT8:
-            return IntWidth::I8;
-        case Type::TypeKind::TYPE_INT16:
-        case Type::TypeKind::TYPE_UINT16:
-            return IntWidth::I16;
-        case Type::TypeKind::TYPE_INT32:
-        case Type::TypeKind::TYPE_UINT32:
-            return IntWidth::I32;
-        default:
-            return IntWidth::I64;
-    }
+    return CHIR::ToWidth(*type);
 }
 
 namespace {

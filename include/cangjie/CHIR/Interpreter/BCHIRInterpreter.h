@@ -274,6 +274,7 @@ private:
     void InterpretRawArrayLiteralInit();
     void InterpretRefEq();
     void InterpretCJCodeCanUseSIMD();
+    bool HandleException(IPointer value);
     void ReportConstEvalException(Bchir::ByteCodeIndex opIdx, std::string exceptionName);
 
     /* TypeCast */

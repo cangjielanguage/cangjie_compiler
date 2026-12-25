@@ -201,7 +201,7 @@ public:
     {
         CJC_NULLPTR_CHECK(res);
         bool isOverflow = false;
-        if (std::is_signed<T>::value) {
+        if constexpr (std::is_signed_v<T>) {
             isOverflow = x == std::numeric_limits<T>::min() && y == -1;
             if (isOverflow && strategy == OverflowStrategy::WRAPPING) {
                 *res = std::numeric_limits<T>::min();
@@ -230,7 +230,7 @@ public:
     template <typename T> static bool IsOverflowAfterMod(T x, T y, T* res)
     {
         CJC_NULLPTR_CHECK(res);
-        if (std::is_signed<T>::value) {
+        if constexpr (std::is_signed_v<T>) {
             if (x == std::numeric_limits<T>::min() && y == -1) {
                 *res = 0;
                 // The spec specifies that `INT_MIN % -1` returns 0 under all three overflow strategies.

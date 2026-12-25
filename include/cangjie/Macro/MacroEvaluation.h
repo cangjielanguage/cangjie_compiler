@@ -154,6 +154,22 @@ private:
     void SaveUsedMacroPkgs(const std::string packageName);
 
     /**
+     * Record the resolved library path of a used macro package so that global
+     * variable initialization only looks up symbols in the declaring library.
+     */
+    void SaveUsedMacroPkgLibPath(const std::string& packageName, const std::string& libPath);
+
+    /**
+     * Get the resolved library path of a used macro package.
+     */
+    std::string GetUsedMacroPkgLibPath(const std::string& packageName) const;
+
+    /**
+     * Clear recorded package to library path mappings for this evaluator.
+     */
+    void ClearUsedMacroPkgLibPaths();
+
+    /**
      * Init global variable before parallel compiled macro.
      */
     void InitGlobalVariable();

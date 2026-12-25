@@ -197,6 +197,86 @@ protected:
     }
 };
 
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, ConstructorDefaultParamRejectsParenthesizedThisMemberAccess)
+{
+    instance->code = R"(
+class C {
+    var y: Int64 = 0
+    init(a!: Int64 = (this).y) {
+        y = a
+    }
+}
+class D {
+    var o: C = C()
+    init(a!: Int64 = ((this)).o.y) {}
+}
+class E {
+    var o: C = C()
+    init(b!: Int64 = this.o.y) {}
+}
+main(): Unit {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 3U);
+    for (const auto& diagnostic : diagnostics) {
+        EXPECT_EQ(diagnostic.kind, DiagKind::sema_assignment_of_member_variable_cannot_use_this_or_super);
+    }
+}
+
+TEST_F(TypeCheckerTest, ParenthesizedReceiverAccessChecks)
+{
+    instance->code = R"(
+abstract class Base {
+    public var x: Int64 = 1
+    public init(n: Int64) { x = n }
+    public func f(): Int64
+}
+class D <: Base {
+    public init(a!: Int64 = ((super)).x) { super(a) }
+    public init(a: Int64, b: Int64) { super((super).x) }
+    public init() { this((this).x, 0) }
+    public override func f(): Int64 { (super).f() }
+}
+struct S {
+    var v: Int64 = 0
+    mut func update() { v = 1 }
+    func bad() { (this).update() }
+}
+main() {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 5U);
+    auto count = [&diagnostics](DiagKind kind) {
+        return std::count_if(diagnostics.begin(), diagnostics.end(), [kind](const auto& d) { return d.kind == kind; });
+    };
+    EXPECT_EQ(count(DiagKind::sema_assignment_of_member_variable_cannot_use_this_or_super), 3);
+    EXPECT_EQ(count(DiagKind::sema_abstract_method_cannot_be_accessed_directly), 1);
+    EXPECT_EQ(count(DiagKind::sema_immutable_function_cannot_access_mutable_function), 1);
+}
+
+TEST_F(TypeCheckerTest, ConstructorDelegationAllowsGenericTypeParamInLambda)
+{
+    instance->code = R"(
+interface PlatformSocket<NS> {
+    static func create(): NS
+}
+class SocketCommon<NS> where NS <: PlatformSocket<NS> {
+    init(create: () -> NS, kind: Int64) {}
+    init(net: Int64) {
+        this({ => NS.create()}, 1)
+    }
+}
+main(): Unit {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    EXPECT_EQ(diagnostics.size(), 0U);
+}
+#endif
+
 TEST_F(TypeCheckerTest, TypecheckTest)
 {
     std::string code = R"(

@@ -127,6 +127,8 @@ std::vector<Ptr<AST::Pattern>> FlattenVarWithPatternDecl(const AST::VarWithPatte
 std::string GetAnnotatedDeclKindString(const Decl& decl);
 
 bool IsPackageMemberAccess(const AST::MemberAccess& ma);
+// Return the underlying this/super reference, including through nested parentheses.
+Ptr<const RefExpr> GetThisOrSuper(Ptr<const Expr> expr);
 bool IsThisOrSuper(const AST::Expr& expr);
 
 AST::AccessLevel GetAccessLevel(const AST::Node& node);

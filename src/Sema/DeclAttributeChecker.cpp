@@ -11,6 +11,7 @@
  */
 
 #include "SearchSymbol.h"
+#include "TypeCheckUtil.h"
 #include "TypeCheckerImpl.h"
 
 #include "cangjie/AST/Match.h"
@@ -137,8 +138,10 @@ void InheritMemberAttrRecursively(Decl& memberDecl, bool isStatic)
                     fd->EnableAttr(Attribute::STATIC);
                 }
                 if (fd->propDecl && !fd->TestAttr(Attribute::IMPLICIT_ADD)) {
-                    fd->CloneAttrs(*fd->propDecl);
-                    fd->DisableAttr(Attribute::MUT);
+                    // Preserve the accessor's own mutability when inheriting property attributes.
+                    auto attrs = fd->propDecl->GetAttrs();
+                    attrs.SetAttr(Attribute::MUT, !isStatic && fd->TestAttr(Attribute::MUT));
+                    fd->CopyAttrs(attrs);
                 }
                 break;
             }
@@ -149,6 +152,32 @@ void InheritMemberAttrRecursively(Decl& memberDecl, bool isStatic)
     };
     Walker walker(&memberDecl, visitor);
     walker.Walk();
+}
+
+bool CanInheritAccessor(const PropDecl& pd)
+{
+    bool isStatic = pd.TestAttr(Attribute::STATIC);
+    if (pd.TestAttr(isStatic ? Attribute::REDEF : Attribute::OVERRIDE)) {
+        return true;
+    }
+    auto owner = DynamicCast<ClassDecl>(pd.outerDecl);
+    if (!owner) {
+        return false;
+    }
+    for (auto base : owner->GetAllSuperDecls()) {
+        if (base == owner || !Is<ClassDecl>(base)) {
+            continue;
+        }
+        for (auto& member : base->GetMemberDecls()) {
+            auto prop = DynamicCast<PropDecl>(member.get());
+            if (prop && prop->identifier == pd.identifier && prop->isVar &&
+                prop->TestAttr(Attribute::STATIC) == isStatic &&
+                TypeCheckUtil::IsInheritedMemberVisible(*prop, owner->fullPackageName)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void SetDeclInternal(Decl& d)
@@ -400,10 +429,8 @@ void DeclAttributeChecker::CheckPropDeclAttributes(PropDecl& pd) const
         return;
     }
     if (pd.isVar) {
-        if ((((!pd.TestAttr(Attribute::STATIC) && !pd.TestAttr(Attribute::OVERRIDE)) ||
-            (pd.TestAttr(Attribute::STATIC) && !pd.TestAttr(Attribute::REDEF))) &&
-            (pd.setters.empty() || pd.getters.empty())) ||
-            (!pd.TestAttr(Attribute::ABSTRACT) && pd.setters.empty() && pd.getters.empty())) {
+        if ((pd.setters.empty() && pd.getters.empty()) ||
+            ((pd.setters.empty() || pd.getters.empty()) && !CanInheritAccessor(pd))) {
             diag.DiagnoseRefactor(DiagKindRefactor::sema_property_must_have_accessors, pd);
             pd.EnableAttr(Attribute::HAS_BROKEN);
         }

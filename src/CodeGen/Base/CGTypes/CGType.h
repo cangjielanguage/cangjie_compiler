@@ -378,6 +378,9 @@ public:
     static std::string GetNameOfTypeTemplateGV(const CHIR::Type& chirType);
     static llvm::StructType* GetClassTTExtTypeVer1(llvm::LLVMContext& llvmCtx);
 
+    // TypeInfo.typeArgsNum is one unsigned byte.
+    static llvm::Constant* GetTypeArgsNumConstant(llvm::LLVMContext& ctx, uint64_t num);
+
 protected:
     CGType(CGModule& cgMod, CGContext& cgCtx, const CHIR::Type& chirType, CGTypeKind cgTypeKind = CGTypeKind::OTHERS);
 

@@ -885,7 +885,7 @@ void TypeChecker::TypeCheckerImpl::InferMemberAccess(ASTContext& ctx, MemberAcce
         ma.SetTy({TypeManager::GetInvalidTy()});
         return;
     }
-    SetIsNotAlone(*ma.baseExpr);
+    MarkReceiver(*ma.baseExpr);
     auto targetOfBase = GetBaseDeclInMemberAccess(ctx, ma);
     TryInitializeBaseSum(ctx, ma);
     // baseExpr is Synthesized by GetBaseDeclInMemberAccess. Refactor later.
@@ -1411,6 +1411,38 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetIdealTypeFuncTargetFromExtend(
     }
 }
 
+Ptr<FuncDecl> TypeChecker::TypeCheckerImpl::ResolveResourceMemberForUsage(
+    const ASTContext& ctx, VarDecl& resource, const std::string& name)
+{
+    auto generic = DynamicCast<GenericsTy*>(resource.GetTy().get());
+    if (!generic || generic->upperBounds.size() <= 1) {
+        return FindResourceMemberFunc(ctx, resource, name);
+    }
+
+    // For several bounds, use the same signature merging as an explicit member access.
+    // The first bound alone may hide a more specific implementation.
+    auto access = CreateMemberAccess(CreateRefExpr(resource), name);
+    access->curFile = resource.curFile;
+    for (auto bound : generic->upperBounds) {
+        if (!Ty::IsTyCorrect(bound)) {
+            continue;
+        }
+        for (auto decl : GetUpperBoundTargets(ctx, *access, ModalTy{bound}, false)) {
+            auto func = DynamicCast<FuncDecl*>(decl);
+            if (func && func->GetTy().IsCorrect() && func->funcBody && !func->funcBody->paramLists.empty() &&
+                func->funcBody->paramLists.front()->params.empty()) {
+                access->foundUpperBoundMap[func].insert(bound);
+            }
+        }
+    }
+    auto targets = MergeFuncTargetsInUpperBounds(typeManager, *access);
+    if (targets.size() > 1) {
+        // Zero-argument overloads can still differ in their receiver mode.
+        FilterFuncRefByThisMode(ctx, *access, targets);
+    }
+    return targets.size() == 1 ? StaticCast<FuncDecl>(targets.front()) : nullptr;
+}
+
 Ptr<Decl> TypeChecker::TypeCheckerImpl::GetMemberAccessExposedTarget(
     const ASTContext& ctx, MemberAccess& ma, const GenericsTy& genericsTy, bool isStaticAccess)
 {
@@ -1459,7 +1491,7 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetObjMemberAccessTarget(
     const ASTContext& ctx, MemberAccess& ma, ModalTy baseExprTy)
 {
     // If the member access is 'this.xxx' and in original type decl, the members in extend should be ignored.
-    auto re = DynamicCast<RefExpr>(ma.baseExpr.get());
+    auto re = GetThisOrSuper(ma.baseExpr.get());
     auto outerDecl = GetCurInheritableDecl(ctx, ma.scopeName);
     bool searchExtend = !re || !re->isThis || !outerDecl || outerDecl->astKind == ASTKind::EXTEND_DECL;
     CJC_NULLPTR_CHECK(ma.curFile);
@@ -1584,7 +1616,8 @@ void TypeChecker::TypeCheckerImpl::CheckForbiddenMemberAccess(
     const ASTContext& ctx, const MemberAccess& ma, const Decl& target) const
 {
     auto funcSrc = ScopeManager::GetOutMostSymbol(ctx, SymbolKind::FUNC, ma.scopeName);
-    if (auto re = DynamicCast<RefExpr*>(ma.baseExpr.get()); re && funcSrc) {
+    auto baseExpr = ma.baseExpr ? &TypeCheckUtil::UnwrapParenExpr(*ma.baseExpr) : nullptr;
+    if (auto re = DynamicCast<RefExpr*>(baseExpr); re && funcSrc) {
         bool isThisOrSuper = re->GetTy() && (re->isThis || re->isSuper);
         if (re->isThis) {
             bool accessStructLeftValue =
