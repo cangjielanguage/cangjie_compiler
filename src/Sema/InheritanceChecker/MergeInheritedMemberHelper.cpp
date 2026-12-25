@@ -135,7 +135,10 @@ bool SatisfiesFunctionConstraints(TypeManager& tyMgr, const MemberSignature& req
 void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const MemberSignature& parent,
     const MemberSignature& child, bool inheritedInterfaces, bool mergeBounds)
 {
-    if (inheritedInterfaces && Is<PropDecl>(parent.decl)) {
+    // Interface properties supplied by separate extensions compete as implementations of the same requirement.
+    bool extensionInterfaces = parent.extendDecl && child.extendDecl && Is<InterfaceDecl>(parent.decl->outerDecl) &&
+        Is<InterfaceDecl>(child.decl->outerDecl);
+    if (Is<PropDecl>(parent.decl) && (inheritedInterfaces || extensionInterfaces)) {
         auto first = StaticCast<PropDecl>(parent.decl);
         auto second = StaticCast<PropDecl>(child.decl);
         result.conflictingProp = parent.conflictingProp;

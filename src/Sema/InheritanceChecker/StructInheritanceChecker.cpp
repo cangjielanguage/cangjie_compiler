@@ -955,11 +955,13 @@ void StructInheritanceChecker::CheckInheritedInterfaces(
             continue;
         }
         if (interface.decl->astKind == ASTKind::PROP_DECL) {
-            if (CheckPropImplRelation(interface, child)) {
+            if (!CheckPropImplRelation(interface, child)) {
+                CheckInheritedPropOverload(interface, child);
+            } else if (child.conflictingProp) {
+                DiagnosePropertyMutabilityConflict(child, *checkingDecls.back());
+            } else {
                 CheckInheritanceForInterface(interface, child);
                 CheckPropertyInheritance(interface, child);
-            } else {
-                CheckInheritedPropOverload(interface, child);
             }
         } else if (interface.decl->IsFunc()) {
             if (CheckFuncImplRelation(interface, child)) {
