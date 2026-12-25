@@ -822,7 +822,7 @@ void TypeChecker::TypeCheckerImpl::CheckAccessLegalityOfMemberAccess(const ASTCo
     } else {
         (void)CheckNonFuncAccessControl(ctx, ma, *decl);
     }
-    auto targetOfBase = ma.baseExpr->GetTarget();
+    auto targetOfBase = UnwrapParenExpr(*ma.baseExpr).GetTarget();
     // Whether current is access member by real/generic type.
     bool isStaticAccessByName = targetOfBase && targetOfBase->IsTypeDecl() && !IsThisOrSuper(*ma.baseExpr);
     if (decl->IsTypeDecl() || decl->TestAnyAttr(Attribute::GLOBAL, Attribute::STATIC) || isStaticAccessByName) {
@@ -834,7 +834,7 @@ void TypeChecker::TypeCheckerImpl::CheckAccessLegalityOfMemberAccess(const ASTCo
 
 void TypeChecker::TypeCheckerImpl::CheckStaticMemberAccessLegality(const MemberAccess& ma, const Decl& target)
 {
-    auto targetOfBase = ma.baseExpr->GetTarget();
+    auto targetOfBase = UnwrapParenExpr(*ma.baseExpr).GetTarget();
     if (targetOfBase) {
         IsNamespaceMemberAccessLegal(ma, *targetOfBase, target);
     }

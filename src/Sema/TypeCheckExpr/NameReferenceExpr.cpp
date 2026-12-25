@@ -875,6 +875,15 @@ void TypeChecker::TypeCheckerImpl::InferMemberAccess(ASTContext& ctx, MemberAcce
     }
     MarkReceiver(*ma.baseExpr);
     auto targetOfBase = GetBaseDeclInMemberAccess(ctx, ma);
+    // A parenthesized package name is not a valid static access subject; the inner reference already
+    // reported the diagnostic, so stop here instead of resolving it as an instance access.
+    if (ma.baseExpr->astKind == ASTKind::PAREN_EXPR) {
+        auto innerBase = &UnwrapParenExpr(*ma.baseExpr);
+        if (auto target = innerBase->GetTarget(); target && target->astKind == ASTKind::PACKAGE_DECL) {
+            ma.SetTy({TypeManager::GetInvalidTy()});
+            return;
+        }
+    }
     TryInitializeBaseSum(ctx, ma);
     // baseExpr is Synthesized by GetBaseDeclInMemberAccess. Refactor later.
     // Whether current is access member by type alias of primitive types.
@@ -948,10 +957,22 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetBaseDeclInMemberAccess(ASTContext& ct
         return nullptr;
     }
     Ptr<Expr> baseExpr = ma.baseExpr.get();
-    // Synthesize baseExpr's ty, baseExpr maybe another MemberAccess like a.b or RefExpr a.
-    // Could be from desugaring a binary expr, need to avoid exponential repetitive check with cache
+    // A parenthesized package name is not a valid static access subject. Diagnose it here and stop
+    // before synthesizing the base, so the parenthesized base keeps an initial type instead of an
+    // invalid one (which would otherwise be rejected by the AST type validator).
+    if (baseExpr->astKind == ASTKind::PAREN_EXPR) {
+        Expr& inner = UnwrapParenExpr(*baseExpr);
+        if (auto re = DynamicCast<RefExpr>(&inner); re && re->GetTarget() &&
+            re->GetTarget()->astKind == ASTKind::PACKAGE_DECL) {
+            diag.DiagnoseRefactor(DiagKindRefactor::sema_cannot_ref_to_pkg_name, *re);
+            return nullptr;
+        }
+    }
+    // Synthesize the type of the baseExpr. Parentheses around a type name must not change static
+    // member access, so unwrap them before resolving the base declaration.
     SynthesizeWithNegCache({ctx, SynPos::EXPR_ARG}, baseExpr);
-    return GetRealTarget(baseExpr, baseExpr->GetTarget());
+    Expr* resolvedBase = &UnwrapParenExpr(*baseExpr);
+    return GetRealTarget(resolvedBase, resolvedBase->GetTarget());
 }
 
 void TypeChecker::TypeCheckerImpl::InferBuiltInStaticAccess(
