@@ -129,6 +129,12 @@ bool SatisfiesFunctionConstraints(TypeManager& tyMgr, const MemberSignature& req
     return true;
 }
 
+bool ShouldCheckInterfaceConstraints(const MemberSignature& parent, const MemberSignature& child, bool inherited)
+{
+    return Is<InterfaceDecl>(parent.decl->outerDecl) && Is<InterfaceDecl>(child.decl->outerDecl) &&
+        (inherited || parent.decl->TestAttr(Attribute::ABSTRACT) || child.decl->TestAttr(Attribute::ABSTRACT));
+}
+
 /// Complete the merge after the caller selects the declaration and type in result. Mark result as a replacement,
 /// merge generic bounds, retain the property with opposite mutability on conflict, and update the extension origin
 /// and interface status.
@@ -162,6 +168,10 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
 bool StructInheritanceChecker::RequiresExplicitImplementation(
     const MemberSignature& parent, const MemberSignature& child, bool isInheritedInterface) const
 {
+    // An abstract requirement cannot resolve a conflict between inherited defaults.
+    if (child.decl->TestAttr(Attribute::ABSTRACT)) {
+        return parent.shouldBeImplemented;
+    }
     if (!parent.decl->TestAttr(Attribute::DEFAULT) || !child.decl->TestAttr(Attribute::DEFAULT)) {
         return false;
     }
@@ -268,9 +278,7 @@ void StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
                 auto consistent = ComputeInconsistentTypes(
                     child, parent, updated, inheritedInterfaces, inconsistentTypes);
                 inconsistentType = inconsistentType && !consistent;
-                checkedInterfaceConstraints = (parentAbstract || childAbstract) &&
-                    parent.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL &&
-                    child.decl->outerDecl->astKind == ASTKind::INTERFACE_DECL;
+                checkedInterfaceConstraints = ShouldCheckInterfaceConstraints(parent, child, inheritedInterfaces);
                 shouldUpdate = !checkedInterfaceConstraints ||
                     TryMergeInterfaceFunctionConstraints(parent, child, updated, replaceParent);
             }
@@ -286,6 +294,10 @@ void StructInheritanceChecker::UpdateInheritedMemberIfNeeded(
 
         CheckNativeFFI(parent, child);
         if (!shouldUpdate) {
+            // Retaining separate signatures must not resolve a conflict between inherited defaults.
+            if (checkedInterfaceConstraints && RequiresExplicitImplementation(parent, child, inheritedInterfaces)) {
+                it->second.shouldBeImplemented = true;
+            }
             continue;
         }
         if (replaceParent) {
