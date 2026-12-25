@@ -678,10 +678,11 @@ private:
         const ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
     Ptr<AST::FuncDecl> FindResourceMemberFunc(
         const ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
+    void DiagnoseInaccessibleResourceMember(const AST::VarDecl& resource, const std::string& name);
     OwnedPtr<AST::TryExpr> CreateTryCatchFinally(ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy,
-        AST::VarDecl& x, AST::VarDecl& freshExc, OwnedPtr<AST::Block> tryBlock);
+        AST::VarDecl& x, AST::VarDecl& freshExc);
     OwnedPtr<AST::Block> CreateOuterTryBlock(ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy,
-        AST::EnumTy& noneTy, std::vector<OwnedPtr<AST::VarDecl>>& resourceSpec, OwnedPtr<AST::Block> block);
+        AST::EnumTy& noneTy, AST::TryExpr& te);
     void DesugarTryWithResourcesExpr(ASTContext& ctx, AST::TryExpr& te);
 
     OwnedPtr<AST::Expr> ConstructOptionMatch(OwnedPtr<AST::Expr> selector, OwnedPtr<AST::Block> someExpr,
@@ -1891,7 +1892,7 @@ private:
     void CheckLegalityOfReference(unsigned id, ASTContext& ctx, AST::Node& node);
     void CheckLegalityOfReference(ASTContext& ctx, AST::Node& node);
     void CheckLegalityOfUnsafeAndInout(ASTContext& ctx, AST::Node& root);
-    void CheckTryWithResourcesUnsafeInvoke(ASTContext& ctx, const AST::TryExpr& te);
+    void CheckResourceCleanupCalls(ASTContext& ctx, const AST::TryExpr& te);
 
     bool ShouldSkipDeprecationDiagnostic(const Ptr<AST::Decl> target, bool strict);
     void CheckUsageOfDeprecatedWithTarget(

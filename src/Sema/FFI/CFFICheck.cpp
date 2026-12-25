@@ -486,31 +486,26 @@ void TypeChecker::TypeCheckerImpl::CheckUnsafeInvoke(const CallExpr& ce)
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckTryWithResourcesUnsafeInvoke(ASTContext& ctx, const TryExpr& te)
+void TypeChecker::TypeCheckerImpl::CheckResourceCleanupCalls(ASTContext& ctx, const TryExpr& te)
 {
-    if (te.TestAttr(Attribute::UNSAFE) || !IsUnsafeBackend(backendType)) {
-        return;
-    }
+    // An unsafe context permits unsafe calls, but the cleanup methods must still be accessible.
+    const bool checkSafety = !te.TestAttr(Attribute::UNSAFE) && IsUnsafeBackend(backendType);
     for (auto& resource : te.resourceSpec) {
         if (!resource || !resource->GetTy().IsCorrect()) {
             continue;
         }
         for (const auto& name : {"close", "isClosed"}) {
-            // A generic type parameter may have several upper bounds with same-name members of
-            // different safety, so inspect every resolved candidate rather than the first one.
             auto funcs = FindResourceMemberFuncs(ctx, *resource, name);
             if (funcs.empty()) {
-                // The resource type has already been checked to implement 'Resource', so failure to
-                // resolve its member means the declaration is incomplete or erroneous. Treat the
-                // call as unsafe instead of silently skipping the check.
+                DiagnoseInaccessibleResourceMember(*resource, name);
+                break;
+            }
+            // Different upper bounds may provide same-name members with different safety.
+            if (checkSafety && Utils::In(funcs, [](auto func) {
+                return func->GetTy().IsCorrect() && NeedsUnsafeContext(*func);
+            })) {
                 diag.Diagnose(te, DiagKind::sema_unsafe_function_invoke_failed);
                 return;
-            }
-            for (auto func : funcs) {
-                if (!func || !func->GetTy().IsCorrect() || NeedsUnsafeContext(*func)) {
-                    diag.Diagnose(te, DiagKind::sema_unsafe_function_invoke_failed);
-                    return;
-                }
             }
         }
     }
@@ -523,7 +518,7 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfUnsafeAndInout(ASTContext& ctx
         if (node->astKind == ASTKind::CALL_EXPR) {
             CheckUnsafeInvoke(static_cast<const CallExpr&>(*node));
         } else if (node->astKind == ASTKind::TRY_EXPR) {
-            CheckTryWithResourcesUnsafeInvoke(ctx, static_cast<const TryExpr&>(*node));
+            CheckResourceCleanupCalls(ctx, static_cast<const TryExpr&>(*node));
         } else if (node->astKind == ASTKind::FUNC_ARG) {
             CheckZeroSizedInoutArg(static_cast<const FuncArg&>(*node), diag);
         }

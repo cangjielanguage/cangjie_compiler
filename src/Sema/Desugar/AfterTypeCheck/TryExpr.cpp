@@ -118,7 +118,10 @@ std::vector<Ptr<FuncDecl>> TypeChecker::TypeCheckerImpl::FindResourceMemberFuncs
         decls = FieldLookup(ctx, Ty::GetDeclPtrOfTy(x.GetTy()), fieldName, info);
     }
     std::vector<Ptr<FuncDecl>> funcs;
-    for (auto& decl : decls) {
+    auto access = CreateMemberAccess(CreateRefExpr(x), fieldName);
+    access->curFile = x.curFile;
+    access->scopeName = x.scopeName;
+    for (auto& decl : GetAccessibleDecls(ctx, *access, decls)) {
         if (auto funcDecl = DynamicCast<FuncDecl*>(decl); funcDecl && funcDecl->funcBody &&
             !funcDecl->funcBody->paramLists.empty() && funcDecl->funcBody->paramLists.front()->params.size() == 0) {
             funcs.push_back(funcDecl);
@@ -132,6 +135,14 @@ Ptr<FuncDecl> TypeChecker::TypeCheckerImpl::FindResourceMemberFunc(
 {
     auto funcs = FindResourceMemberFuncs(ctx, x, fieldName);
     return funcs.empty() ? nullptr : funcs.front();
+}
+
+void TypeChecker::TypeCheckerImpl::DiagnoseInaccessibleResourceMember(
+    const VarDecl& resource, const std::string& name)
+{
+    const auto signature = name == "close" ? "func close(): Unit" : "func isClosed(): Bool";
+    diag.DiagnoseRefactor(
+        DiagKindRefactor::sema_inaccessible_resource_member, resource, signature, resource.identifier.Val());
 }
 
 /** Create the following try-catch expression.
@@ -150,21 +161,17 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryInFinally(
     ASTContext& ctx, ClassDecl& exceptionDecl, FuncTy& someTy, VarDecl& x, VarDecl& freshExc)
 {
     CJC_ASSERT(freshExc.GetTy().IsCorrect() && freshExc.GetTy()->typeArgs.size() == 1);
+    auto close = FindResourceMemberFunc(ctx, x, "close");
+    auto isClosed = FindResourceMemberFunc(ctx, x, "isClosed");
+    if (!close || !isClosed) {
+        DiagnoseInaccessibleResourceMember(x, close ? "isClosed" : "close");
+        return nullptr;
+    }
     auto vp = CreateVarPattern(V_COMPILER, freshExc.GetTy()->typeArgs.front());
     // `if`
     std::vector<OwnedPtr<Node>> thenBlockNodes;
-
-    auto findFunc = [this, &ctx, &x](const std::string& fieldName) -> Ptr<FuncDecl> {
-        auto func = FindResourceMemberFunc(ctx, x, fieldName);
-        // The type of `x` is a subtype of 'Resource' which is guaranteed before desugaring,
-        // so `close` and `isClosed` must be found.
-        CJC_NULLPTR_CHECK(func);
-        return func;
-    };
-
-    (void)thenBlockNodes.emplace_back(CreateCallExpr(x, *findFunc("close")));
-
-    auto ifExpr = CreateIfExpr(CreateUnaryExpr(CreateCallExpr(x, *findFunc("isClosed")), TokenKind::NOT),
+    thenBlockNodes.emplace_back(CreateCallExpr(x, *close));
+    auto ifExpr = CreateIfExpr(CreateUnaryExpr(CreateCallExpr(x, *isClosed), TokenKind::NOT),
         CreateBlock(std::move(thenBlockNodes)));
     // `match`
     auto matchExp = CreateMatchExpr(someTy, freshExc, CreateThrowExpr(*vp));
@@ -207,9 +214,13 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryInFinally(
  *       }
  */
 OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryCatchFinally(
-    ASTContext& ctx, ClassDecl& exceptionDecl, FuncTy& someTy, VarDecl& x, VarDecl& freshExc, OwnedPtr<Block> tryBlock)
+    ASTContext& ctx, ClassDecl& exceptionDecl, FuncTy& someTy, VarDecl& x, VarDecl& freshExc)
 {
     CJC_ASSERT(freshExc.GetTy().IsCorrect() && freshExc.GetTy()->IsEnum() && freshExc.GetTy()->typeArgs.size() == 1);
+    auto cleanup = CreateTryInFinally(ctx, exceptionDecl, someTy, x, freshExc);
+    if (!cleanup) {
+        return nullptr;
+    }
     auto vp = CreateVarPattern(V_COMPILER, freshExc.GetTy()->typeArgs.front());
     std::vector<OwnedPtr<FuncArg>> args;
     (void)args.emplace_back(CreateFuncArg(CreateRefExpr(*vp->varDecl)));
@@ -221,11 +232,9 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryCatchFinally(
     std::vector<OwnedPtr<Node>> catchBlockNodes;
     (void)catchBlockNodes.emplace_back(std::move(assignExpr));
     std::vector<OwnedPtr<Node>> finallyBlockNodes;
-    (void)finallyBlockNodes.emplace_back(CreateTryInFinally(ctx, exceptionDecl, someTy, x, freshExc));
-    (void)finallyBlockNodes.emplace_back(CreateMatchExpr(someTy, freshExc, CreateUnitExpr()));
+    finallyBlockNodes.emplace_back(std::move(cleanup));
+    finallyBlockNodes.emplace_back(CreateMatchExpr(someTy, freshExc, CreateUnitExpr()));
     auto tryExpr = MakeOwnedNode<TryExpr>();
-    CopyBasicInfo(tryBlock.get(), tryExpr.get());
-    tryExpr->tryBlock = std::move(tryBlock);
     (void)tryExpr->catchPatterns.emplace_back(std::move(exceptTypePattern));
     (void)tryExpr->catchBlocks.emplace_back(CreateBlock(std::move(catchBlockNodes)));
     tryExpr->finallyBlock = CreateBlock(std::move(finallyBlockNodes));
@@ -234,22 +243,36 @@ OwnedPtr<TryExpr> TypeChecker::TypeCheckerImpl::CreateTryCatchFinally(
 
 // Create the outermost try-block.
 OwnedPtr<Block> TypeChecker::TypeCheckerImpl::CreateOuterTryBlock(ASTContext& ctx, ClassDecl& exceptionDecl,
-    FuncTy& someTy, EnumTy& noneTy, std::vector<OwnedPtr<VarDecl>>& resourceSpec, OwnedPtr<Block> block)
+    FuncTy& someTy, EnumTy& noneTy, TryExpr& te)
 {
-    auto tryBlock = std::move(block);
-    for (auto iter = resourceSpec.rbegin(); iter != resourceSpec.rend(); ++iter) {
-        auto noneRef = CreateRefNone(noneTy);
-        auto freshExc = CreateVarDecl(RESOURCE_NAME, std::move(noneRef));
+    // Build all cleanup handlers before moving any resources out of the original try expression.
+    struct Handler {
+        OwnedPtr<VarDecl> freshExc;
+        OwnedPtr<TryExpr> tryExpr;
+    };
+    std::vector<Handler> handlers;
+    handlers.reserve(te.resourceSpec.size());
+    for (auto& resource : te.resourceSpec) {
+        auto freshExc = CreateVarDecl(RESOURCE_NAME, CreateRefNone(noneTy));
         freshExc->isVar = true;
-        auto x = std::move(*iter);
-        auto tryCatchFinally = CreateTryCatchFinally(ctx, exceptionDecl, someTy, *x, *freshExc, std::move(tryBlock));
+        auto handler = CreateTryCatchFinally(ctx, exceptionDecl, someTy, *resource, *freshExc);
+        if (!handler) {
+            return nullptr;
+        }
+        handlers.push_back({std::move(freshExc), std::move(handler)});
+    }
+    auto tryBlock = std::move(te.tryBlock);
+    for (size_t i = handlers.size(); i > 0; --i) {
+        auto& handler = handlers[i - 1];
+        CopyBasicInfo(tryBlock.get(), handler.tryExpr.get());
+        handler.tryExpr->tryBlock = std::move(tryBlock);
         std::vector<OwnedPtr<Node>> tryBlockNodes;
-        (void)tryBlockNodes.emplace_back(std::move(freshExc));
-        (void)tryBlockNodes.emplace_back(std::move(x));
-        (void)tryBlockNodes.emplace_back(std::move(tryCatchFinally));
+        tryBlockNodes.emplace_back(std::move(handler.freshExc));
+        tryBlockNodes.emplace_back(std::move(te.resourceSpec[i - 1]));
+        tryBlockNodes.emplace_back(std::move(handler.tryExpr));
         tryBlock = CreateBlock(std::move(tryBlockNodes));
     }
-    resourceSpec.clear();
+    te.resourceSpec.clear();
     return tryBlock;
 }
 
@@ -310,7 +333,10 @@ void TypeChecker::TypeCheckerImpl::DesugarTryWithResourcesExpr(ASTContext& ctx, 
         (void)te.tryBlock->body.emplace_back(CreateUnitExpr({unitTy}));
         te.tryBlock->SetTy({unitTy});
     }
-    auto tryBlock = CreateOuterTryBlock(ctx, *exceptionDecl, *someTy, *noneTy, te.resourceSpec, std::move(te.tryBlock));
+    auto tryBlock = CreateOuterTryBlock(ctx, *exceptionDecl, *someTy, *noneTy, te);
+    if (!tryBlock) {
+        return;
+    }
     // Only try-block needs `Synthesize`. `catch` and `finally` were checked by `SynTryWithResourcesExpr`.
     // And they will be moved to the desugar try expression.
     SynthesizeWithoutRecover({ctx, SynPos::EXPR_ARG}, tryBlock.get());

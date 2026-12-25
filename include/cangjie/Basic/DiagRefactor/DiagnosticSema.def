@@ -83,6 +83,8 @@ ERROR(sema_invalid_binary_expr, "invalid binary operator '%s' on type '%s' and '
 ERROR(sema_invalid_subscript_expr, "invalid subscript operator [] on type '%s' with index %s")
 ERROR(sema_cannot_assign_to_subscript, "cannot assign to this subscript expression")
 ERROR(sema_not_member_of, "'%s' is not a member of %s '%s'")
+ERROR(sema_inaccessible_resource_member,
+    "the 'Resource' method '%s' must be accessible on '%s' in a try-with-resources expression")
 ERROR(sema_member_not_imported, "'%s' is not imported")
 ERROR(sema_cannot_assign_to_immutable, "cannot assign to immutable value")
 ERROR(sema_unqualified_left_value_assigned, "'%s' can not be assigned")
