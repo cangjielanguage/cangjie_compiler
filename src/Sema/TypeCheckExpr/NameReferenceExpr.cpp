@@ -973,6 +973,9 @@ void TypeChecker::TypeCheckerImpl::InferBuiltInStaticAccess(
         InferArrayStaticAccess(ctx, ma);
     } else if (bid.IsType(BuiltInType::POINTER) || bid.IsType(BuiltInType::CSTRING)) {
         CheckExtendField(ctx, ma);
+    } else if (bid.IsType(BuiltInType::CFUNC)) {
+        ma.SetTy({TypeManager::GetInvalidTy()});
+        DiagMemberAccessNotFound(ma);
     }
     // Leave for other builtin composite type.
 }
