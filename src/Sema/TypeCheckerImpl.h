@@ -671,10 +671,13 @@ private:
     void ReArrangeForInStringExpr(ASTContext& ctx, AST::ForInExpr& forInExpr);
     OwnedPtr<AST::TryExpr> CreateTryInFinally(
         ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy, AST::VarDecl& x, AST::VarDecl& freshExc);
+    void CheckDeprecatedResourceUsage(const ASTContext& ctx, const AST::TryExpr& te);
+    Ptr<AST::FuncDecl> ResolveResourceMemberForUsage(
+        const ASTContext& ctx, AST::VarDecl& resource, const std::string& name);
     std::vector<Ptr<AST::FuncDecl>> FindResourceMemberFuncs(
-        ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
+        const ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
     Ptr<AST::FuncDecl> FindResourceMemberFunc(
-        ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
+        const ASTContext& ctx, AST::VarDecl& x, const std::string& fieldName);
     OwnedPtr<AST::TryExpr> CreateTryCatchFinally(ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy,
         AST::VarDecl& x, AST::VarDecl& freshExc, OwnedPtr<AST::Block> tryBlock);
     OwnedPtr<AST::Block> CreateOuterTryBlock(ASTContext& ctx, AST::ClassDecl& exceptionDecl, AST::FuncTy& someTy,
