@@ -103,5 +103,25 @@ TEST_F(CGModuleTest, Aarch64HomogeneousFloatAggregates)
     isHFA({pair, wide}, wide, 3);
     isHFA({pair, pair}, wide, 4);
     isHFA({single, single, single, single}, single, 4);
+
+    auto* widePair = llvm::ArrayType::get(wide, 2);
+    auto* emptyStruct = llvm::StructType::get(context, {});
+    isHFA({llvm::ArrayType::get(wide, 3)}, wide, 3);
+    isHFA({llvm::ArrayType::get(pair, 2)}, wide, 4);
+    isHFA({llvm::ArrayType::get(llvm::ArrayType::get(single, 2), 2)}, single, 4);
+    isHFA({widePair, llvm::ArrayType::get(wide, 0), wide}, nullptr, 0);
+    isHFA({llvm::ArrayType::get(wide, 1), llvm::ArrayType::get(wide, 0), wide}, nullptr, 0);
+    isHFA({wide, llvm::ArrayType::get(llvm::ArrayType::get(wide, 0), 2), wide}, nullptr, 0);
+    isHFA({wide, llvm::ArrayType::get(emptyStruct, 0), wide}, nullptr, 0);
+    isHFA({wide, emptyStruct, wide}, wide, 2);
+    isHFA({wide, llvm::ArrayType::get(emptyStruct, 2), wide}, wide, 2);
+    isHFA({widePair, single}, nullptr, 0);
+    isHFA({llvm::ArrayType::get(pair, 3)}, nullptr, 0);
+    isHFA({widePair, widePair, wide}, nullptr, 0);
+    isHFA({llvm::ArrayType::get(llvm::Type::getInt32Ty(context), 3)}, nullptr, 0);
+    isHFA({llvm::ArrayType::get(wide, 5)}, nullptr, 0);
+    llvm::Type* base = nullptr;
+    size_t members = 0;
+    EXPECT_FALSE(cffi.IsHomogeneousAggregate(*llvm::ArrayType::get(wide, 0), base, members));
 }
 #endif
