@@ -16507,10 +16507,10 @@ index 000000000..b848ed20d
 +endif()
 diff --git a/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieASTUtils.cpp b/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieASTUtils.cpp
 new file mode 100644
-index 000000000..47852df3a
+index 000000000..cbb9d932f
 --- /dev/null
 +++ b/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieASTUtils.cpp
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,831 @@
 +//===-- CangjieASTUtils.cpp -----------------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -17027,10 +17027,11 @@ index 000000000..47852df3a
 +  if (IsFunctionType(ConstString(name))) {
 +    return CreateFuncType(target, pkg, type);
 +  }
-+  if (StartsWith(name, TUPLE_NAME)) {
++  if (name == TUPLE_NAME ||
++      (StartsWith(name, TUPLE_NAME + "<") && name.back() == '>')) {
 +    return CreateTupleType(AstTypeInfo(name, type), target, pkg);
 +  }
-+  if (StartsWith(name, VARRAY_NAME)) {
++  if (StartsWith(name, VARRAY_NAME + "<") && name.back() == '>') {
 +    return CreateVArrayType(name, target);
 +  }
 +  if (StartsWith(name, OPTION_NAME)) {
@@ -21713,10 +21714,10 @@ index 000000000..8ae3505e4
 +#endif // LLDB_SOURCE_PLUGINS_EXPRESSIONPARSER_CANGJIE_CANGJIEEXPRESSIONPARSER_H
 diff --git a/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieExpressionSourceCode.cpp b/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieExpressionSourceCode.cpp
 new file mode 100644
-index 000000000..461a21627
+index 000000000..a35f0db83
 --- /dev/null
 +++ b/lldb/source/Plugins/ExpressionParser/Cangjie/CangjieExpressionSourceCode.cpp
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,99 @@
 +//===-- CangjieExpressionSourceCode.cpp -----------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -21728,20 +21729,12 @@ index 000000000..461a21627
 +//===----------------------------------------------------------------------===//
 +
 +#include "CangjieExpressionSourceCode.h"
++#include "CangjieASTUtils.h"
++#include "lldb/Target/ExecutionContext.h"
++#include "lldb/Target/StackFrame.h"
 +#include "lldb/Utility/StreamString.h"
-+#include <regex>
 +
 +using namespace lldb_private;
-+
-+bool ValidateClassname(const std::string& classname) {
-+    if (classname.empty()) {
-+        return false;
-+    }
-+
-+    const std::regex pattern(R"(^[a-zA-Z0-9_.<,>]+$)");
-+
-+    return std::regex_match(classname, pattern);
-+}
 +
 +bool CangjieExpressionSourceCode::GetText(
 +    std::string &text, ExecutionContext &exe_ctx, bool add_locals,
@@ -21779,7 +21772,20 @@ index 000000000..461a21627
 +          module_imports.c_str(), m_body.c_str());
 +      break;
 +    case WrapKind::MemberFunction:
-+      std::string classname = ValidateClassname(m_class_name) ? m_class_name : "";
++      std::string classname = m_class_name;
++      if (auto *frame = exe_ctx.GetFramePtr()) {
++        auto *unit =
++            frame->GetSymbolContext(lldb::eSymbolContextCompUnit).comp_unit;
++        if (unit && !classname.empty()) {
++          const auto pkg = GetPkgNameFromCompilerUnit(*unit);
++          if (!pkg.empty()) {
++            // A wildcard import does not bind the package name. Qualify the
++            // extended type to distinguish it from names in std.core.
++            module_imports += "import " + pkg + "\n";
++            classname = pkg.substr(pkg.rfind('.') + 1) + "." + classname;
++          }
++        }
++      }
 +      wrap_stream.Printf(
 +          "package __cjdb_expr\n"
 +          "%s\n"
@@ -23143,10 +23149,10 @@ index 53a01cfc4..646750708 100644
  
 diff --git a/lldb/source/Plugins/Language/CPlusPlus/CjTypes.cpp b/lldb/source/Plugins/Language/CPlusPlus/CjTypes.cpp
 new file mode 100644
-index 000000000..1c1801884
+index 000000000..bc92bb5f3
 --- /dev/null
 +++ b/lldb/source/Plugins/Language/CPlusPlus/CjTypes.cpp
-@@ -0,0 +1,1011 @@
+@@ -0,0 +1,1009 @@
 +//===-- CjTypes.cpp ---------------------------------------------------------===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -23801,11 +23807,9 @@ index 000000000..1c1801884
 +      }
 +      const auto zeros = static_cast<uint64_t>(-int64_t(_scale));
 +      const auto max_size = _bigInt.max_size();
-+      if (zeros > max_size ||
-+          _bigInt.size() > (max_size - zeros) / 2)
++      if (zeros > max_size || _bigInt.size() > max_size - zeros)
 +        return "";
-+      // Preserve the existing negative-scale summary representation.
-+      return _bigInt + std::string(_bigInt.size() + zeros, '0');
++      return _bigInt + std::string(static_cast<size_t>(zeros), '0');
 +    }
 +    std::string unscaleValStrArr = _bigInt;
 +    // scale value bigger than 0, need insert decimal point to corresponding position.
@@ -32752,7 +32756,7 @@ index 29bd2b239..794f783f8 100644
        FileSpec(sysroot_module_path_spec.GetDirectory().AsCString()));
    if (error.Fail())
 diff --git a/lldb/source/Target/Process.cpp b/lldb/source/Target/Process.cpp
-index b2f1318ca..f6128fe57 100644
+index b2f1318ca..065e513e8 100644
 --- a/lldb/source/Target/Process.cpp
 +++ b/lldb/source/Target/Process.cpp
 @@ -58,6 +58,7 @@
@@ -32797,12 +32801,16 @@ index b2f1318ca..f6128fe57 100644
      if (ProcessEventData::GetInterruptedFromEvent(event_ptr)) {
        LLDB_LOGF(log,
                  "Process::ShouldBroadcastEvent (%p) stopped due to an "
-@@ -4073,6 +4085,20 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
+@@ -4073,6 +4085,24 @@ void Process::ProcessEventData::DoOnRemoval(Event *event_ptr) {
          SetRestarted(true);
      }
    }
 +
-+  lldb::tid_t selected_thread_id = process_sp->GetThreadList().GetSelectedThread()->GetID();
++  ThreadSP selected_thread = process_sp->GetThreadList().GetSelectedThread();
++  if (!selected_thread) {
++    return;
++  }
++  lldb::tid_t selected_thread_id = selected_thread->GetID();
 +  lldb::CJThreadSP old_cjthread = process_sp->GetBindCJThread();
 +  if (old_cjthread && old_cjthread->GetHostThreadID() == selected_thread_id) {
 +    return;
@@ -32818,7 +32826,7 @@ index b2f1318ca..f6128fe57 100644
  }
  
  void Process::ProcessEventData::Dump(Stream *s) const {
-@@ -6137,3 +6163,27 @@ Status Process::WriteMemoryTags(lldb::addr_t addr, size_t len,
+@@ -6137,3 +6167,27 @@ Status Process::WriteMemoryTags(lldb::addr_t addr, size_t len,
    return DoWriteMemoryTags(addr, len, tag_manager->GetAllocationTagType(),
                             *packed_tags);
  }
@@ -33504,7 +33512,7 @@ index 19e00e111..324854824 100644
      if (llvm::Expected<APFloat::opStatus> op =
              f.convertFromString(value_str, APFloat::rmNearestTiesToEven)) {
 diff --git a/lldb/source/Version/Version.cpp b/lldb/source/Version/Version.cpp
-index b391fe1ea..0fdd55f0e 100644
+index b391fe1ea..961902664 100644
 --- a/lldb/source/Version/Version.cpp
 +++ b/lldb/source/Version/Version.cpp
 @@ -4,6 +4,12 @@
@@ -33560,7 +33568,7 @@ index b391fe1ea..0fdd55f0e 100644
        g_version_str += "\n  llvm revision ";
        g_version_str += llvm_rev;
      }
-+    g_version_str += "\n  cangjie 1.3.0-alpha.15";
++    g_version_str += "\n  cangjie 1.3.0-alpha.16";
    }
  
    return g_version_str.c_str();
@@ -42597,7 +42605,7 @@ index 20a905e04..6c6e3b2c2 100644
        if (!F->isDeclaration())
          Callback(*F);
 diff --git a/llvm/lib/Analysis/Loads.cpp b/llvm/lib/Analysis/Loads.cpp
-index 938d950e6..b60ebc736 100644
+index 938d950e6..5258c1626 100644
 --- a/llvm/lib/Analysis/Loads.cpp
 +++ b/llvm/lib/Analysis/Loads.cpp
 @@ -20,12 +20,20 @@
@@ -42779,12 +42787,29 @@ index 938d950e6..b60ebc736 100644
  /// Test if V is always a pointer to allocated and suitably aligned memory for
  /// a simple load or store.
  static bool isDereferenceableAndAlignedPointer(
-@@ -43,6 +202,9 @@ static bool isDereferenceableAndAlignedPointer(
+@@ -43,6 +202,26 @@ static bool isDereferenceableAndAlignedPointer(
      unsigned MaxDepth) {
    assert(V->getType()->isPointerTy() && "Base must be pointer");
  
-+  if (CJPipeline && isCJDeferenceablePointer(V, CtxI, DT))
-+    return true;
++  if (CJPipeline) {
++    const auto *GEP = dyn_cast<GEPOperator>(V->stripPointerCasts());
++    if (GEP && GEP->getPointerAddressSpace() == 1U &&
++        GEP->hasAllConstantIndices()) {
++      // A constant offset is not necessarily in bounds. If its object size is
++      // unknown, disable the CJ non-null shortcut but retain generic reasoning.
++      ObjectSizeOpts Opts;
++      Opts.RoundToAlign = false;
++      Opts.NullIsUnknownSize = true;
++      uint64_t ObjSize;
++      if (!getObjectSize(V, ObjSize, DL, TLI, Opts)) {
++        DT = nullptr;
++      } else if (Size.ugt(ObjSize)) {
++        return false;
++      }
++    }
++    if (isCJDeferenceablePointer(V, CtxI, DT))
++      return true;
++  }
 +
    // Recursion limit.
    if (MaxDepth-- == 0)
@@ -90336,10 +90361,10 @@ index 000000000..19f6299af
 +}
 diff --git a/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp b/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
 new file mode 100644
-index 000000000..6d62a00c7
+index 000000000..d75e3ac3c
 --- /dev/null
 +++ b/llvm/lib/Transforms/Scalar/CJSimpleRangeAnalysis.cpp
-@@ -0,0 +1,711 @@
+@@ -0,0 +1,717 @@
 +//===- CJSimpleRangeAnalysis.cpp --------------------------------*- C++ -*-===//
 +//
 +// Copyright (c) Huawei Technologies Co., Ltd. 2025. All rights reserved.
@@ -90602,6 +90627,11 @@ index 000000000..6d62a00c7
 +          dyn_cast<CmpInst>(BI->getCondition())) { // Now only support cmp.
 +    Value *CmpLHS = Cmp->getOperand(0);
 +    Value *CmpRHS = Cmp->getOperand(1);
++    Type *Ty = CmpLHS->getType();
++    // Narrow integer offsets wrap at the operand width. Other types retain
++    // the existing 64-bit model.
++    if (Ty->isIntegerTy() && Ty->getIntegerBitWidth() < BIT_WIDTH_64)
++      Diff = APInt(Ty->getIntegerBitWidth(), 0);
 +    // Currently, only deal with (cmp pred %x, constant integer).
 +    auto [Tag, IV] = getValidConstantInteger(CmpRHS);
 +    if (!Tag)
@@ -90717,18 +90747,21 @@ index 000000000..6d62a00c7
 +    // Refuse to prove either comparison rather than losing wrapped inputs.
 +    if (IsOffsetUnsignedGreater(Prev) || IsOffsetUnsignedGreater(Curr))
 +      return {ConstantRange::getFull(64), ConstantRange::getFull(64)};
-+    ConstantRange CurrCR = ConstantRange::makeExactICmpRegion(
-+        Curr.Pred, APInt(BIT_WIDTH_64, CurrValue));
-+    UnsignedLessCheck(Curr, CurrCR);
-+    ConstantRange PrevCR = ConstantRange::getFull(64);
++    const unsigned IntWidth = Prev.Diff.getBitWidth();
++    // Rotate the exact region of the original constant by -Diff at the
++    // operand width so wrapped inputs are kept for every integer width.
++    auto MakeIntegerRegion = [IntWidth](const ConditionState &CS) {
++      return ConstantRange::makeExactICmpRegion(CS.Pred, APInt(IntWidth, CS.CI))
++          .subtract(CS.Diff);
++    };
++    ConstantRange CurrCR = MakeIntegerRegion(Curr);
++    ConstantRange PrevCR = ConstantRange::getFull(IntWidth);
 +    if (BBValueCRs.count(Prev.BB) && BBValueCRs[Prev.BB].count(Prev.BV)) {
 +      PrevCR = Prev.PredCR == ConditionResult::FALSE
 +                   ? BBValueCRs[Prev.BB][Prev.BV].FCR
 +                   : BBValueCRs[Prev.BB][Prev.BV].TCR;
 +    } else {
-+      PrevCR = ConstantRange::makeExactICmpRegion(
-+          Prev.Pred, APInt(BIT_WIDTH_64, PrevValue));
-+      UnsignedLessCheck(Prev, PrevCR);
++      PrevCR = MakeIntegerRegion(Prev);
 +      if (Prev.PredCR == ConditionResult::FALSE)
 +        PrevCR = PrevCR.inverse();
 +    }
@@ -90915,9 +90948,10 @@ index 000000000..6d62a00c7
 +// %0 = fadd double %n, -2.000000e+00
 +// %1 = fadd double %0, -2.000000e+00
 +// => %1 = fadd double %n, -4.000000e+00
-+//
-+// For integers this reassociation is exact modulo 2^64 (a legal refinement
-+// with nsw/nuw inheritance). For strict-FP floats it is NOT generally sound:
++// For integers this reassociation is exact modulo the operand width. Do not
++// inherit nsw/nuw when folding a chain: an earlier operation may wrap in the
++// opposite direction even when the operation being folded has those flags.
++// For strict-FP floats it is NOT generally sound:
 +// (round(round(x + c1) + c2)) != round(x + c1 + c2) can differ, so the fold
 +// is applied only when it is provably exact -- the base is a proven
 +// integer-valued double and the accumulated |constant| stays under
@@ -90927,8 +90961,6 @@ index 000000000..6d62a00c7
 +bool CJSimpleRangeAnalysisPass::simplifyBinaryInst(Function &F) {
 +  bool Changed = false;
 +  SmallMapVector<Instruction *, std::pair<Value *, int64_t>, 8> DeadInsts;
-+  // 0: nsw, 1: nuw
-+  SmallMapVector<Instruction *, std::pair<bool, bool>, 8> NswNuwInfo;
 +  for (auto &I : instructions(F)) {
 +    if (auto *BO = dyn_cast<BinaryOperator>(&I)) {
 +      APInt Diff(64, 0);
@@ -90941,8 +90973,6 @@ index 000000000..6d62a00c7
 +             Mag.uge(APInt(64, MaxExactChainMag.getValue()))))
 +          continue;
 +        DeadInsts[&I] = {V, Diff.getSExtValue()};
-+        if (BO->getType()->isIntegerTy())
-+          NswNuwInfo[&I] = {BO->hasNoSignedWrap(), BO->hasNoUnsignedWrap()};
 +      }
 +    }
 +  }
@@ -90963,10 +90993,11 @@ index 000000000..6d62a00c7
 +                                     static_cast<double>(Info.second))
 +                   : ConstantInt::get(Info.first->getType(), Info.second);
 +    auto *New = BinaryOperator::Create(OP, Info.first, CV, "", I);
-+    if (New->getType()->isIntegerTy()) {
-+      New->setHasNoSignedWrap(NswNuwInfo[I].first);
-+      if (Info.second >= 0) // add nuw %x, -1 -> -1 by instcombine.
-+        New->setHasNoUnsignedWrap(NswNuwInfo[I].second);
++    // A plain add with an unchanged LHS is not reassociated, so its own flags
++    // remain valid. A sub or any reduced chain must not propagate them.
++    if (I->getOpcode() == Instruction::Add && Info.first == I->getOperand(0)) {
++      New->setHasNoSignedWrap(I->hasNoSignedWrap());
++      New->setHasNoUnsignedWrap(I->hasNoUnsignedWrap());
 +    }
 +    I->replaceAllUsesWith(New);
 +    I->eraseFromParent();
@@ -132867,6 +132898,190 @@ index 000000000..18796667d
 +exit:
 +  ret i1 false
 +}
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis-flags.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis-flags.ll
+new file mode 100644
+index 000000000..07fc6e340
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis-flags.ll
+@@ -0,0 +1,73 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++;
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt -cj-simple-range-analysis -S < %s | FileCheck %s
++; RUN: opt -passes='cj-simple-range-analysis,instcombine' -S < %s | FileCheck %s --check-prefix=COMBINED
++
++; Both operations have nsw, but x = -128 is still well-defined: the first
++; addition produces -28 and the second produces 72 without wrapping. The folded
++; addition by -56 wraps, so it must not inherit nsw and let instcombine fold the
++; result to false.
++; CHECK-LABEL: @do_not_inherit_nsw(
++; COMBINED-LABEL: @do_not_inherit_nsw(
++; COMBINED-NEXT: %c = icmp slt i8 %x, -72
++; COMBINED-NEXT: ret i1 %c
++; CHECK: %[[NSW_SUM:[0-9]+]] = add i8 %x, -56
++; CHECK-NEXT: %c = icmp sgt i8 %[[NSW_SUM]], %x
++; CHECK-NEXT: ret i1 %c
++define i1 @do_not_inherit_nsw(i8 %x) {
++  %a = add nsw i8 %x, 100
++  %b = add nsw i8 %a, 100
++  %c = icmp sgt i8 %b, %x
++  ret i1 %c
++}
++
++; The outer nuw only constrains the second addition. At x = 2^64 - 2000000000
++; the first addition wraps to 0 and the second one does not wrap, so the
++; original program stays well defined; the folded addition by 4000000000 wraps,
++; so the new operation must not inherit nuw either.
++; CHECK-LABEL: @do_not_inherit_nuw(
++; COMBINED-LABEL: @do_not_inherit_nuw(
++; COMBINED-NEXT: %c = icmp ugt i64 %x, -4000000001
++; COMBINED-NEXT: ret i1 %c
++; CHECK: %[[NUW_SUM:[0-9]+]] = add i64 %x, 4000000000
++; CHECK-NEXT: %c = icmp ult i64 %[[NUW_SUM]], 4000000000
++; CHECK-NEXT: ret i1 %c
++define i1 @do_not_inherit_nuw(i64 %x) {
++  %a = add i64 %x, 2000000000
++  %b = add nuw i64 %a, 2000000000
++  %c = icmp ult i64 %b, 4000000000
++  ret i1 %c
++}
++
++; The 64-bit accumulated offset is positive, but truncating it to i32 produces
++; a negative constant. That signedness test must not be used to retain nuw.
++; CHECK-LABEL: @narrow_sum_drops_nuw(
++; COMBINED-LABEL: @narrow_sum_drops_nuw(
++; COMBINED-NEXT: %c = icmp ugt i32 %x, 294967295
++; COMBINED-NEXT: ret i1 %c
++; CHECK: %[[NARROW_SUM:[0-9]+]] = add i32 %x, -294967296
++; CHECK-NEXT: %c = icmp ult i32 %[[NARROW_SUM]], -294967296
++; CHECK-NEXT: ret i1 %c
++define i1 @narrow_sum_drops_nuw(i32 %x) {
++  %a = add i32 %x, 2000000000
++  %b = add nuw i32 %a, 2000000000
++  %c = icmp ult i32 %b, 4000000000
++  ret i1 %c
++}
++
++; A single add with an unchanged LHS is not reassociated, so its own nuw must
++; be preserved even when the constant is negative. InstCombine can then validly
++; fold the result to -1.
++; CHECK-LABEL: @single_add_nuw_negative(
++; COMBINED-LABEL: @single_add_nuw_negative(
++; COMBINED-NEXT: ret i64 -1
++; CHECK: %[[NEG_SUM:[0-9]+]] = add nuw i64 %x, -1
++; CHECK-NEXT: ret i64 %[[NEG_SUM]]
++define i64 @single_add_nuw_negative(i64 %x) {
++  %a = add nuw i64 %x, -1
++  ret i64 %a
++}
+diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis-i32.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis-i32.ll
+new file mode 100644
+index 000000000..ee80af442
+--- /dev/null
++++ b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis-i32.ll
+@@ -0,0 +1,99 @@
++; Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++; This source file is part of the Cangjie project, licensed under Apache-2.0
++; with Runtime Library Exception.
++;
++; See https://cangjie-lang.cn/pages/LICENSE for license information.
++
++; RUN: opt -cj-simple-range-analysis -S < %s | FileCheck %s
++
++; Adding one to INT32_MAX produces INT32_MIN, so the negative result
++; does not rule out INT32_MAX. Modeling the offset and comparison in 64 bits
++; loses that case by using the wrong modulus.
++; CHECK-LABEL: @i32_wrap(
++; CHECK-NOT: .split
++; CHECK: negative:  ; preds = %entry
++; CHECK-NEXT: %max = icmp eq i32 %x, 2147483647
++; CHECK-NEXT: br i1 %max, label %wrapped, label %other
++define i32 @i32_wrap(i32 %x) {
++entry:
++  %y = add i32 %x, 1
++  %neg = icmp slt i32 %y, 0
++  br i1 %neg, label %negative, label %other
++negative:
++  %max = icmp eq i32 %x, 2147483647
++  br i1 %max, label %wrapped, label %other
++wrapped:
++  ret i32 1
++other:
++  ret i32 0
++}
++
++; Reduced from a safe Cangjie array access. For x in [101, 126], the old
++; 64-bit model concludes that x + 10 is non-negative and bypasses oob.
++; At x == 120 the i8 addition wraps to -126, so the oob branch is reachable.
++; CHECK-LABEL: @i8_bounds_check(
++; CHECK-NOT: .split
++; CHECK: check:
++; CHECK-NEXT: %[[Y:.*]] = add nuw i8 %x, 10
++; CHECK-NEXT: %[[OOB:.*]] = icmp slt i8 %[[Y]], 0
++; CHECK-NEXT: br i1 %[[OOB]], label %oob, label %load
++define i64 @i8_bounds_check(i8 %x) {
++entry:
++  %offset = add i8 %x, -101
++  %in.range = icmp ult i8 %offset, 26
++  br i1 %in.range, label %check, label %exit
++check:
++  %y = add nuw i8 %x, 10
++  %is.oob = icmp slt i8 %y, 0
++  br i1 %is.oob, label %oob, label %load
++load:
++  %index = sext i8 %y to i64
++  ret i64 %index
++oob:
++  ret i64 -2
++exit:
++  ret i64 -1
++}
++
++; The intersection cached at %middle is [4, 8). Only the cached upper
++; bound proves that the final comparison is true.
++; CHECK-LABEL: @i32_cached_range(
++; CHECK: last.split:
++; CHECK-NEXT: br label %yes
++define i32 @i32_cached_range(i32 %x) {
++entry:
++  %small = icmp ult i32 %x, 8
++  br i1 %small, label %middle, label %no
++middle:
++  %large = icmp uge i32 %x, 4
++  br i1 %large, label %last, label %no
++last:
++  %check = icmp ult i32 %x, 8
++  br i1 %check, label %yes, label %no
++yes:
++  ret i32 1
++no:
++  ret i32 0
++}
++
++; Signed 64-bit wrapping: INT64_MAX + 10 wraps negative, so x > 100 does not
++; imply x + 10 > 105. Relocating the constant to 95 would fold the branch.
++; CHECK-LABEL: @i64_wrap(
++; CHECK-NOT: .split
++; CHECK: check:  ; preds = %entry
++; CHECK-NEXT: %[[Y:.*]] = add i64 %x, 10
++; CHECK-NEXT: %[[CMP:.*]] = icmp sgt i64 %[[Y]], 105
++; CHECK-NEXT: br i1 %[[CMP]], label %take, label %skip
++define i64 @i64_wrap(i64 %x) {
++entry:
++  %guard = icmp sgt i64 %x, 100
++  br i1 %guard, label %check, label %skip
++check:
++  %y = add i64 %x, 10
++  %c = icmp sgt i64 %y, 105
++  br i1 %c, label %take, label %skip
++take:
++  ret i64 1
++skip:
++  ret i64 0
++}
 diff --git a/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll b/llvm/test/Transforms/CJSimpleRangeAnalysis/simple-range-analysis1.ll
 new file mode 100644
 index 000000000..58ccb37b8
@@ -135376,10 +135591,10 @@ index 000000000..8964738e5
 \ No newline at end of file
 diff --git a/llvm/test/Transforms/Cangjie/LICM/licm-dynamic-gep-dereferenceability.ll b/llvm/test/Transforms/Cangjie/LICM/licm-dynamic-gep-dereferenceability.ll
 new file mode 100644
-index 000000000..87bb9fd5e
+index 000000000..2a31fdb9c
 --- /dev/null
 +++ b/llvm/test/Transforms/Cangjie/LICM/licm-dynamic-gep-dereferenceability.ll
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,282 @@
 +; RUN: opt -passes=licm --cangjie-pipeline -S < %s | FileCheck %s
 +;
 +; A non-null pointer to an object does not make every GEP into that object
@@ -135445,12 +135660,11 @@ index 000000000..87bb9fd5e
 +  ret i64 %sum
 +}
 +
-+; The temporary issue-specific rule deliberately preserves the existing
-+; constant-offset optimization.
++; A constant offset also requires an object-size proof. The CJ non-null
++; shortcut must not speculate this load above the guard.
 +; CHECK-LABEL: define i64 @constant_gep_unknown_size(
-+; CHECK: entry:
++; CHECK: read:
 +; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
-+; CHECK: br label %loop
 +define i64 @constant_gep_unknown_size(i64 addrspace(1)** %slot, i64 %n) {
 +entry:
 +  %base = load i64 addrspace(1)*, i64 addrspace(1)** %slot, align 8
@@ -135465,6 +135679,132 @@ index 000000000..87bb9fd5e
 +  br i1 %guard, label %read, label %latch
 +read:
 +  %gep = getelementptr inbounds i64, i64 addrspace(1)* %base, i64 1
++  %value = load i64, i64 addrspace(1)* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++@known_array = addrspace(1) global [2 x i64] [i64 10, i64 20], align 8
++@external_array = external addrspace(1) global [2 x i64], align 8
++
++; Generic object-size reasoning retains the constant-offset optimization when
++; an AS1 global has a known size and the access is in bounds.
++; CHECK-LABEL: define i64 @constant_gep_global(
++; CHECK: entry:
++; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
++; CHECK: br label %loop
++define i64 @constant_gep_global(i64 %n) {
++entry:
++  %gep = getelementptr inbounds [2 x i64], [2 x i64] addrspace(1)* @known_array, i64 0, i64 1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %value = load i64, i64 addrspace(1)* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; An external global has no initializer for getObjectSize, but generic
++; dereferenceable-byte reasoning can still prove the in-bounds access.
++; CHECK-LABEL: define i64 @constant_gep_external_global(
++; CHECK: entry:
++; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
++; CHECK: br label %loop
++define i64 @constant_gep_external_global(i64 %n) {
++entry:
++  %gep = getelementptr inbounds [2 x i64], [2 x i64] addrspace(1)* @external_array, i64 0, i64 1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %value = load i64, i64 addrspace(1)* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; The alloca has 8 bytes, but the constant offset leaves no room for this
++; 8-byte load. The Size.ugt(ObjSize) check must prevent hoisting.
++; CHECK-LABEL: define i64 @constant_gep_insufficient(
++; CHECK: read:
++; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
++define i64 @constant_gep_insufficient(i64 %n) {
++entry:
++  %base = alloca i64, align 8
++  %base.as1 = addrspacecast i64* %base to i64 addrspace(1)*
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %gep = getelementptr inbounds i64, i64 addrspace(1)* %base.as1, i64 1
++  %value = load i64, i64 addrspace(1)* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; The same address-space cast retains hoisting when 8 bytes remain after the
++; constant offset.
++; CHECK-LABEL: define i64 @constant_gep_sufficient_addrspacecast(
++; CHECK: entry:
++; CHECK: %value = load i64, i64 addrspace(1)* %gep, align 8
++; CHECK: br label %loop
++define i64 @constant_gep_sufficient_addrspacecast(i64 %n) {
++entry:
++  %base = alloca [2 x i64], align 8
++  %base.as1 = addrspacecast [2 x i64]* %base to [2 x i64] addrspace(1)*
++  %gep = getelementptr inbounds [2 x i64], [2 x i64] addrspace(1)* %base.as1, i64 0, i64 1
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %n, 0
++  br i1 %guard, label %read, label %latch
++read:
 +  %value = load i64, i64 addrspace(1)* %gep, align 8
 +  %sum.read = add i64 %sum, %value
 +  br label %latch
@@ -135497,6 +135837,37 @@ index 000000000..87bb9fd5e
 +  br i1 %guard, label %read, label %latch
 +read:
 +  %value = load i64, i64* %gep, align 8
++  %sum.read = add i64 %sum, %value
++  br label %latch
++latch:
++  %sum.next = phi i64 [ %sum, %body ], [ %sum.read, %read ]
++  %next = add nuw nsw i64 %i, 1
++  br label %loop
++exit:
++  ret i64 %sum
++}
++
++; A constant outer GEP must not hide a dynamic inner GEP from the object-size
++; check. This shape occurs when a nested array access loads the inner size.
++; CHECK-LABEL: define i64 @nested_constant_outer_gep(
++; CHECK: read:
++; CHECK: %value = load i64, i64 addrspace(1)* %outer, align 8
++define i64 @nested_constant_outer_gep(i64 addrspace(1)** %slot, i64 %idx, i64 %n) {
++entry:
++  %base = load i64 addrspace(1)*, i64 addrspace(1)** %slot, align 8
++  br label %loop
++loop:
++  %i = phi i64 [ 0, %entry ], [ %next, %latch ]
++  %sum = phi i64 [ 0, %entry ], [ %sum.next, %latch ]
++  %cmp = icmp slt i64 %i, %n
++  br i1 %cmp, label %body, label %exit
++body:
++  %guard = icmp eq i64 %idx, 0
++  br i1 %guard, label %read, label %latch
++read:
++  %inner = getelementptr inbounds i64, i64 addrspace(1)* %base, i64 %idx
++  %outer = getelementptr inbounds i64, i64 addrspace(1)* %inner, i64 1
++  %value = load i64, i64 addrspace(1)* %outer, align 8
 +  %sum.read = add i64 %sum, %value
 +  br label %latch
 +latch:
