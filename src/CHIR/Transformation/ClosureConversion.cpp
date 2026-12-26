@@ -3066,19 +3066,17 @@ void ClosureConversion::CastRawArrayInitByValueArgIfNeed(RawArrayInitByValue& e)
 
 void ClosureConversion::CastTypeCastArgIfNeed(ClassStaticCast& e)
 {
-    /** Class-$AutoEnvGenericBase is parent type of Class-$AutoEnvInstBase
-     *  we can't cast type from parent type to sub type, a wrapper class is needed
-     */
     auto srcType = e.GetSourceType()->StripAllRefs();
     auto targetType = e.GetTargetType()->StripAllRefs();
-    if (IsAutoEnvGenericType(*srcType) && targetType->IsAutoEnvInstBase()) {
+    if (targetType->IsAutoEnvInstBase() && (srcType->IsAny() || IsAutoEnvGenericType(*srcType))) {
         WrapTypeCastSrcVal(e);
     }
 }
 
 void ClosureConversion::WrapTypeCastSrcVal(ClassStaticCast& typecast)
 {
-    /** convert from:
+    /** A wrapper provides the instantiated entry point for a generic closure.
+     *  convert from:
      *  %0: $AutoEnvGenericBase& = xxx
      *  %1: $AutoEnvInstBase& = ClassStaticCast(%0)
      *
@@ -3086,27 +3084,46 @@ void ClosureConversion::WrapTypeCastSrcVal(ClassStaticCast& typecast)
      *  %0: $AutoEnvGenericBase& = xxx
      *  %2: $AutoEnvWrapperClass& = Allocate($AutoEnvWrapperClass)
      *  %3: Unit = StoreElementRef(%0, %2, 0)
+     *  %1: $AutoEnvInstBase& = ClassStaticCast(%2)
+     *
+     *  For Any, the target's superclass gives the generic base and its function-signature type arguments.
+     *  convert from:
+     *  %0: Any& = xxx
+     *  %1: $AutoEnvInstBase& = ClassStaticCast(%0)
+     *
+     *  to:
+     *  %0: Any& = xxx
+     *  %2: $AutoEnvGenericBase& = ClassStaticCast(%0)
+     *  %3: $AutoEnvWrapperClass& = Allocate($AutoEnvWrapperClass)
+     *  %4: Unit = StoreElementRef(%2, %3, 0)
      *  %1: $AutoEnvInstBase& = ClassStaticCast(%3)
      */
-    // 1. create $Auto_Env_wrapper
+    // 1. Prepare the value for the wrapper's $AutoEnvGenericBase field.
     auto targetTypeNoRef = StaticCast<ClassType*>(typecast.GetTargetType()->StripAllRefs());
-    auto autoEnvWrapperDef = GetOrCreateAutoEnvWrapper(*targetTypeNoRef);
-
-    // 2. create $Auto_Env_wrapper object
     auto parentBlock = typecast.GetParentBlock();
-    auto wrapperTys = GetModalAwareAutoEnvWrapperTypes(builder, *autoEnvWrapperDef, *typecast.GetSourceType());
-    auto* autoEnvWrapperType = wrapperTys.first;
-    auto* autoEnvWrapperRefType = wrapperTys.second;
+    auto srcVal = typecast.GetSourceValue();
+    auto srcType = srcVal->GetType()->StripAllRefs();
+    auto memberVar = srcVal;
+    if (srcType->IsAny()) {
+        auto genericBaseType = builder.WithModal(targetTypeNoRef->GetSuperClassTy(&builder), srcType->GetModalInfo());
+        auto genericBaseRefType = builder.GetType<RefType>(genericBaseType);
+        auto castToGenericBase = builder.CreateExpression<ClassStaticCast>(
+            typecast.GetDebugLocation(), genericBaseRefType, srcVal, parentBlock);
+        castToGenericBase->MoveBefore(&typecast);
+        memberVar = castToGenericBase->GetResult();
+    }
+
+    // 2. Create and initialize the wrapper.
+    auto autoEnvWrapperDef = GetOrCreateAutoEnvWrapper(*targetTypeNoRef);
+    auto [autoEnvWrapperType, autoEnvWrapperRefType] =
+        GetModalAwareAutoEnvWrapperTypes(builder, *autoEnvWrapperDef, *srcType);
     auto allocate = builder.CreateExpression<Allocate>(autoEnvWrapperRefType, autoEnvWrapperType, parentBlock);
     allocate->MoveBefore(&typecast);
-
-    auto srcVal = typecast.GetSourceValue();
-    auto memberVar = srcVal;
     auto storeMemberVar = builder.CreateExpression<StoreElementRef>(
         builder.GetUnitTy(), memberVar, allocate->GetResult(), std::vector<uint64_t>{0}, parentBlock);
     storeMemberVar->MoveAfter(allocate);
 
-    // 3. replace user
+    // 3. Cast the wrapper to $AutoEnvInstBase.
     typecast.ReplaceOperand(srcVal, allocate->GetResult());
 }
 
