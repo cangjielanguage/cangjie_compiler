@@ -40,7 +40,11 @@ void Translator::HandleVarWithTupleAndEnumPattern(const AST::Pattern& pattern,
     bool isEnumPattern{pattern.astKind == AST::ASTKind::ENUM_PATTERN};
     for (size_t i = 0; i < subPatterns.size(); i++) {
         Ptr<Value> rVal = nullptr;
-        if (leftValue != nullptr) {
+        if (leftValue != nullptr && leftValue->GetType()->IsNothing()) {
+            // An initializer that cannot complete has no aggregate fields. Propagate
+            // Nothing through nested patterns so the unreachable bindings can be eliminated.
+            rVal = leftValue;
+        } else if (leftValue != nullptr) {
             auto fieldIndex = isEnumPattern ? i + 1 : i; // add 1 to index when base type is enum
             std::vector<uint64_t> path{fieldIndex};
             auto baseValue = isEnumPattern ? CastEnumValueToConstructorTupleType(
