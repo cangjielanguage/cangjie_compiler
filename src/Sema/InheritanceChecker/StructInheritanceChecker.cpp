@@ -498,6 +498,10 @@ MemberMap StructInheritanceChecker::GetInheritedSuperMembers(
         }
         MergeInheritedMembers(members, allVisibleMember, baseTy.Ty());
     }
+    // Extension origins are only needed when comparing extensions of the same type.
+    for (auto& entry : members) {
+        entry.second.extendDecl = nullptr;
+    }
     return members;
 }
 
