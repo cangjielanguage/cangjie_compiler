@@ -135,6 +135,11 @@ bool ShouldCheckInterfaceConstraints(const MemberSignature& parent, const Member
         (inherited || parent.decl->TestAttr(Attribute::ABSTRACT) || child.decl->TestAttr(Attribute::ABSTRACT));
 }
 
+bool CarriesDefault(const MemberSignature& member)
+{
+    return member.hasInheritedDefault || member.decl->TestAttr(Attribute::DEFAULT);
+}
+
 /// Complete the merge after the caller selects the declaration and type in result. Mark result as a replacement,
 /// merge generic bounds, retain the property with opposite mutability on conflict, and update the extension origin
 /// and interface status.
@@ -152,9 +157,7 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
             result.conflictingProp = result.decl == first ? second : first;
         }
     }
-    result.hasInheritedDefault = inheritedInterfaces &&
-        (parent.hasInheritedDefault || parent.decl->TestAttr(Attribute::DEFAULT) || child.hasInheritedDefault ||
-            child.decl->TestAttr(Attribute::DEFAULT));
+    result.hasInheritedDefault = inheritedInterfaces && (CarriesDefault(parent) || CarriesDefault(child));
     result.replaceOther = true;
     if (inheritedInterfaces && parent.decl->IsFunc() && mergeBounds) {
         MergeUpperBounds(tyMgr, result, result.decl == parent.decl ? child : parent);
@@ -171,22 +174,16 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
 bool StructInheritanceChecker::RequiresExplicitImplementation(
     const MemberSignature& parent, const MemberSignature& child, bool isInheritedInterface) const
 {
-    // An abstract requirement cannot resolve a conflict between inherited defaults.
-    // A stricter abstract signature may also have displaced a default before the next default is merged.
-    if (isInheritedInterface && (parent.shouldBeImplemented || child.shouldBeImplemented)) {
-        return true;
+    // Either inherited signature may hide a default behind a stricter abstract requirement.
+    if (isInheritedInterface) {
+        return parent.shouldBeImplemented || child.shouldBeImplemented ||
+            (CarriesDefault(parent) && CarriesDefault(child));
     }
     if (child.decl->TestAttr(Attribute::ABSTRACT)) {
         return parent.shouldBeImplemented;
     }
-    if ((!parent.hasInheritedDefault && !parent.decl->TestAttr(Attribute::DEFAULT)) ||
-        !child.decl->TestAttr(Attribute::DEFAULT)) {
-        return false;
-    }
-    if (isInheritedInterface) {
-        return true;
-    }
-    if (checkingDecls.empty() || !child.extendDecl) {
+    if (!CarriesDefault(parent) || !child.decl->TestAttr(Attribute::DEFAULT) || checkingDecls.empty() ||
+        !child.extendDecl) {
         return false;
     }
     auto current = DynamicCast<ExtendDecl>(checkingDecls.front());

@@ -415,11 +415,10 @@ void StructInheritanceChecker::CheckMembersWithInheritedDecls(const InheritableD
     RemoveMembersShouldNotInherit(interfaceMembers);
     checkingDecls.pop_back();
 
-    // Interface and extension origins are local to this check.
+    // Clear local merge state, but retain defaults hidden by stricter abstract signatures.
     for (auto& entry : interfaceMembers) {
         entry.second.isInheritedInterface = false;
         entry.second.extendDecl = nullptr;
-        entry.second.hasInheritedDefault = false;
     }
     structInheritedMembers.emplace(&decl, std::move(interfaceMembers));
 }
