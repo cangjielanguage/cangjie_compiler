@@ -72,7 +72,7 @@ void GlobalVariableGeneratorImpl::EmitIR()
         if (quickGVs.find(chirGV) == quickGVs.end()) {
             continue;
         }
-        const auto align = cgMod.GetLLVMModule()->getDataLayout().getPrefTypeAlignment(rawGV->getType());
+        const auto align = cgMod.GetLLVMModule()->getDataLayout().getPrefTypeAlignment(rawGV->getValueType());
         rawGV->setAlignment(llvm::MaybeAlign(align));
         if (auto literal = chirGV->GetInitializer()) {
             auto literalValue = HandleLiteralValue(irBuilder, *literal);
