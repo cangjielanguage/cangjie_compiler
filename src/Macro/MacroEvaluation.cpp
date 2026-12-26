@@ -566,6 +566,19 @@ bool MacroEvaluation::HasMacroCallInStrInterpolation(const std::string& str, Mac
     if (ptmpInvocation->nodes.empty()) {
         return false;
     }
+    // tmpMacCall is destroyed on return: no descendant may keep pointing to it. Nested string
+    // interpolations create intermediate macro calls whose children also point to tmpMacCall.
+    std::vector<MacroCall*> descendants{tmpMacCall.get()};
+    while (!descendants.empty()) {
+        auto* cur = descendants.back();
+        (void)descendants.pop_back();
+        for (auto* child : cur->children) {
+            if (child->parentMacroCall == tmpMacCall.get()) {
+                child->parentMacroCall = macCall.parentMacroCall;
+            }
+            descendants.push_back(child);
+        }
+    }
     macCall.newStr += strExprStart;
     (void)macCall.children.insert(macCall.children.begin(), tmpMacCall->children.begin(), tmpMacCall->children.end());
     auto pInvocation = macCall.GetInvocation();
@@ -590,6 +603,7 @@ bool MacroEvaluation::HasMacroCallInStrInterpolation(
     auto macCall = std::make_unique<MacroCall>(macExpr.get());
     macCall->isForInterpolation = true;
     macCall->strKind = tk.kind;
+    macCall->parentMacroCall = &parentMacCall;
 
     std::vector<Token> tokens{tk};
     Lexer lexer(tokens, ci->diag, ci->diag.GetSourceManager());
