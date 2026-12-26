@@ -198,6 +198,22 @@ protected:
 };
 
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, MissingCFuncStaticMemberIsDiagnosed)
+{
+    instance->code = R"(
+func f<T>(): Unit {
+    let v = CFunc<(Int64) -> Int64>.foo
+}
+main(): Int64 { 0 }
+    )";
+    EXPECT_FALSE(instance->Compile(CompileStage::SEMA));
+
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 1U);
+    EXPECT_EQ(diagnostics[0].rKind, DiagKindRefactor::sema_undeclared_identifier);
+    EXPECT_EQ(diagnostics[0].errorMessage, "undeclared identifier 'foo'");
+}
+
 TEST_F(TypeCheckerTest, ConstructorDefaultParamRejectsParenthesizedThisMemberAccess)
 {
     instance->code = R"(
