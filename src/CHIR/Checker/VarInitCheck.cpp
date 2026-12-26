@@ -6,6 +6,8 @@
 
 #include "cangjie/CHIR/Checker/VarInitCheck.h"
 
+#include <unordered_set>
+
 #include "cangjie/CHIR/Analysis/Engine.h"
 #include "cangjie/CHIR/Analysis/MaybeInitAnalysis.h"
 #include "cangjie/CHIR/Analysis/Utils.h"
@@ -14,6 +16,119 @@
 using namespace Cangjie::CHIR;
 
 namespace {
+template <typename Domain, typename AnalysisType>
+std::unique_ptr<Results<Domain>> RunInitAnalysis(const Function* func, const ConstructorInitInfo* ctorInitInfo)
+{
+    auto analysis = std::make_unique<AnalysisType>(func, ctorInitInfo);
+    auto engine = Engine<Domain>(func, std::move(analysis));
+    auto result = engine.IterateToFixpoint();
+    CJC_NULLPTR_CHECK(result);
+    return result;
+}
+
+const Value* GetVArraySetBase(const Expression& expr)
+{
+    auto intrinsic = Cangjie::DynamicCast<IntrinsicBase>(&expr);
+    if (intrinsic && intrinsic->GetIntrinsicKind() == IntrinsicKind::VARRAY_SET) {
+        return intrinsic->GetArgs()[0];
+    }
+    return nullptr;
+}
+
+// In an open class, a static method reference such as `let f = foo` can be lowered to
+// InvokeStatic(GetRTTI(this), ...). Only the dynamic type is needed for dispatch.
+// Passing this as an ordinary argument is checked separately at the call site.
+bool IsRTTIForStaticDispatch(const Expression& expr)
+{
+    auto rtti = expr.GetResult();
+    const auto users = rtti->GetUsers();
+    return !users.empty() && std::all_of(users.begin(), users.end(), [rtti](auto user) {
+        auto invoke = Cangjie::DynamicCast<InvokeStaticBase*>(user);
+        return invoke && invoke->GetRTTIValue() == rtti;
+    });
+}
+
+/**
+ * If any field declared by this class or struct may still be uninitialized, reject the following uses of `this`.
+ * 1. Calling an instance method, e.g. `this.read()` or `super.read()`. Constructor delegation
+ *    (`this(...)` or `super(...)`) and generated field initializers may use `this` as their receiver.
+ * 2. Passing `this` as an ordinary argument, e.g. `consume(this)`, even to a static function.
+ * 3. Storing `this` as a value, e.g. `other.obj = this`. In `this.x = 1`, `this` is the destination base,
+ *    so the store can initialize the field.
+ * 4. Reading or wrapping the whole object, e.g. `Load(this)` for a struct, `(this, 1)` or `Some(this)`.
+ *
+ * Follow casts to distinguish valid field access or constructor delegation from an illegal use
+ * such as an interface method call. CheckMemberUseBeforeInit checks the field itself separately.
+ */
+const Expression* FindIllegalThisUse(
+    const Expression& expr, size_t operandIndex, std::unordered_set<const Expression*>& visited)
+{
+    switch (expr.GetExprKind()) {
+        case ExprKind::DEBUGEXPR:
+            return nullptr;
+        case ExprKind::GET_RTTI:
+            return IsRTTIForStaticDispatch(expr) ? nullptr : &expr;
+        case ExprKind::GET_ELEMENT_REF:
+        case ExprKind::GET_ELEMENT_BY_NAME:
+            return operandIndex == 0 ? nullptr : &expr;
+        case ExprKind::STORE:
+        case ExprKind::STORE_ELEMENT_REF:
+        case ExprKind::STORE_ELEMENT_BY_NAME:
+            return operandIndex == 1 ? nullptr : &expr;
+        case ExprKind::APPLY:
+        case ExprKind::TRY_APPLY: {
+            auto apply = Cangjie::StaticCast<const ApplyBase*>(&expr);
+            auto callee = Cangjie::DynamicCast<const Function*>(apply->GetCallee());
+            // Only the receiver of constructor delegation or a generated field initializer is exempt.
+            if (operandIndex == 1 && callee && (callee->IsConstructor() || callee->IsInstanceVarInit())) {
+                return nullptr;
+            }
+            return &expr;
+        }
+        case ExprKind::CLASS_STATIC_CAST:
+        case ExprKind::CAST_TO_CONCRETE:
+        case ExprKind::CAST_TO_GENERIC: {
+            // Accessing an inherited field or calling super() can require a cast, including
+            // CastToConcrete when the parent has concrete type arguments. Check each use of the result.
+            if (!visited.insert(&expr).second) {
+                return nullptr;
+            }
+            auto result = expr.GetResult();
+            for (auto user : result->GetUsers()) {
+                auto operands = user->GetOperands();
+                for (size_t i = 0; i < operands.size(); ++i) {
+                    if (operands[i] == result) {
+                        if (auto illegal = FindIllegalThisUse(*user, i, visited)) {
+                            return illegal->GetDebugLocation() == INVALID_LOCATION ? &expr : illegal;
+                        }
+                    }
+                }
+            }
+            return nullptr;
+        }
+        default:
+            return &expr;
+    }
+}
+
+Cangjie::Position GetThisUsePosition(const Expression& expr, const Function& initFunc)
+{
+    auto pos = ToPosition(expr.GetDebugLocation());
+    if (!pos.IsZero()) {
+        return pos;
+    }
+    // A struct receiver can be loaded by a compiler-generated Load(this) without a source location.
+    if (auto result = expr.GetResult()) {
+        for (auto user : result->GetUsers()) {
+            auto userPos = ToPosition(user->GetDebugLocation());
+            if (user->GetExprKind() != ExprKind::DEBUGEXPR && !userPos.IsZero()) {
+                return userPos;
+            }
+        }
+    }
+    return ToPosition(initFunc.GetDebugLocation());
+}
+
 bool HasNothingTypeExpr(const Block& block)
 {
     for (auto expr : block.GetNonTerminatorExpressions()) {
@@ -25,7 +140,8 @@ bool HasNothingTypeExpr(const Block& block)
     }
     return false;
 }
-}
+} // namespace
+
 VarInitCheck::VarInitCheck(DiagnosticEngine& diag) : diag(diag)
 {
 }
@@ -60,6 +176,9 @@ void VarInitCheck::RunOnPackage(const Package* package, size_t threadNum)
 
 void VarInitCheck::RunOnFunc(const Function* func)
 {
+    if (func->TestAttr(Attribute::SKIP_ANALYSIS)) {
+        return;
+    }
     std::vector<MemberVarInfo> members;
     auto ctorInitInfo = std::make_unique<ConstructorInitInfo>();
     if (func->IsConstructor()) {
@@ -84,180 +203,102 @@ void VarInitCheck::RunOnFunc(const Function* func)
     ReassignInitedLetVarCheck(func, ctorInitInfo.get(), members);
 }
 
-template <typename TApply> void VarInitCheck::CheckMemberFuncCall(
-    const MaybeUninitDomain& state, const Function& initFunc, const TApply& apply) const
-{
-    // Calling any member function in an initializer before all the member of this class/struct has
-    // been initialised is illegal.
-    auto callee = apply.GetCallee();
-    if (!callee->IsFuncWithBody()) {
-        return;
-    }
-    auto calleeFunc = StaticCast<Function*>(callee);
-    auto thisArg = initFunc.GetParam(0);
-    // check the callee is a member function and if all the member has been initialised
-    // note: calling other initialiser of this class/struct is ok
-    if (calleeFunc->GetOuterDeclaredOrExtendedDef() == initFunc.GetOuterDeclaredOrExtendedDef() &&
-        !calleeFunc->IsConstructor() && !calleeFunc->TestAttr(Attribute::STATIC) &&
-        !state.GetMaybeUninitedLocalMembers().empty() && !calleeFunc->IsInstanceVarInit()) {
-        if (auto arg = apply.GetArgs()[0]; arg == thisArg) {
-            // class member function
-            // func init(%0 : CA&)
-            // ...
-            // %1 = Apply(@memberFunc, %0)  illegal if not all the member has been inited currently
-            // ...
-            RaiseIllegalMemberFunCallError(&apply, calleeFunc);
-        } else if (arg->IsLocalVar()) {
-            // struct member function
-            // func init(%0 : SA&)
-            // ...
-            // %1 : SA = Load(%0)
-            // %2 = Apply(@memberFunc, %1)  illegal if not all the member has been inited currently
-            // ...
-            auto argExpr = static_cast<LocalVar*>(arg)->GetExpr();
-            if (argExpr->GetExprKind() == ExprKind::LOAD && static_cast<Load*>(argExpr)->GetLocation() == thisArg) {
-                RaiseIllegalMemberFunCallError(&apply, calleeFunc);
-            }
-        }
-    }
-}
-
-// Update only cjnative for cjmp
 void VarInitCheck::UseBeforeInitCheck(
-    const Function* func, const ConstructorInitInfo* ctorInitInfo, const std::vector<MemberVarInfo>& members)
+    const Function* func, const ConstructorInitInfo* ctorInitInfo, const std::vector<MemberVarInfo>& members) const
 {
-    bool isCommonFunctionWithoutBody = func->TestAttr(Attribute::SKIP_ANALYSIS);
-    if (isCommonFunctionWithoutBody) {
-        return; // Nothing to visit
-    }
-    auto analysis = std::make_unique<MaybeUninitAnalysis>(func, ctorInitInfo);
-    auto engine = Engine<MaybeUninitDomain>(func, std::move(analysis));
-    auto result = engine.IterateToFixpoint();
-    CJC_NULLPTR_CHECK(result);
-
-    std::vector<const Function*> callStack{func};
-
-    const auto actionBeforeVisitExpr = [this, &callStack, &members](
-                                           const MaybeUninitDomain& state, Expression* expr, size_t) {
-        if (expr->GetExprKind() == ExprKind::APPLY) {
-            if (auto varInitFunc = TryGetInstanceVarInitFromApply(*expr)) {
-                callStack.push_back(varInitFunc);
-            }
-        }
-        auto initialFunc = callStack[0];
-        auto curFunc = callStack.back();
-        CheckVArraySet(state, *curFunc, *expr, members);
-        if (expr->GetExprKind() == ExprKind::LOAD) {
-            if (CheckLoadToUninitedAllocation(state, *StaticCast<const Load*>(expr))) {
-                return;
-            }
-        }
-        if (expr->GetExprKind() == ExprKind::GET_ELEMENT_REF) {
-            if (CheckGetElementRefToUninitedAllocation(state, *StaticCast<const GetElementRef*>(expr))) {
-                return;
-            }
-        }
-        if (!initialFunc->IsConstructor()) {
+    auto result = RunInitAnalysis<MaybeUninitDomain, MaybeUninitAnalysis>(func, ctorInitInfo);
+    // Share one traversal of the fixed-point result for expressions and terminators.
+    const auto check = [this, func, &members](const MaybeUninitDomain& state, const Expression* expr, auto) {
+        // 1. local vars can't be used befored initialized
+        if (CheckLocalVarUseBeforeInit(state, *expr)) {
             return;
         }
-        if (expr->GetExprKind() == ExprKind::LOAD) {
-            CheckLoadToUninitedCustomDefMember(state, curFunc, StaticCast<const Load*>(expr), members);
-        } else if (expr->GetExprKind() == ExprKind::STORE_ELEMENT_REF) {
-            CheckStoreToUninitedCustomDefMember(state, curFunc, StaticCast<const StoreElementRef*>(expr), members);
-        } else if (expr->GetExprKind() == ExprKind::APPLY) {
-            CheckMemberFuncCall(state, *curFunc, *StaticCast<Apply*>(expr));
-        }
-    };
-
-    const auto actionAfterVisitExpr = [&callStack](const MaybeUninitDomain&, Expression* expr, size_t) {
-        if (expr->GetExprKind() == ExprKind::APPLY) {
-            if (TryGetInstanceVarInitFromApply(*expr)) {
-                callStack.pop_back();
-            }
-        }
-    };
-
-    const auto actionOnTerminator = [this, func, &members](const MaybeUninitDomain& state, const Expression* terminator,
-                                        std::optional<Block*>) {
-        CheckVArraySet(state, *func, *terminator, members);
         if (!func->IsConstructor()) {
             return;
         }
-        // If the current function is a initialiesr of a class/struct. We need to check if all the member
-        // variables has been initialised before exiting the initialiser.
-        // In CHIR, we will this when the currently processed expression is an Exit. We does not check
-        // RaiseException terminators as that means an exception has occurred.
-        // However, there are still some unusual Exit terminators that we won't check. These are:
-        // a) Exit generated by For-in translator;
-        //    During the translation for for-in nodes, there are some compiler-added Exit terminators.
-        //    Checking these Exits can lead to false positives as these are `fake` Exits.
-        // b) Exit in a local func
-        //    An initialiser can not be a local func. We only need to check the exit point of the initialiser.
-        // c) Exit due to Nothing expressions
-        //    For example,
-        //      CJ:
-        //          func foo(): Nothing { throw Exception() }
-        //          class CA { var a: Int32; init() { foo() } }     => no vic error, as as exception must be thrown
-        //    ====================================================
-        //      CHIR:
-        //          func @CA_init() { ...; %0: Nothing = Apply(@foo); Exit() }  this Exit doesn't need to be checked
-        //
-        //    Generic instantiation can also produce Nothing-valued expressions such as Field or Load.
-        //    NothingTypeExprElimination inserts Exit after these expressions because execution cannot continue.
-        //    These synthetic Exits do not require initialized members. Constant(Null) placeholders are excluded.
-        //    For Nothing-returning Try* calls, the synthetic success block contains no Nothing value;
-        //    its Exit is explicitly marked SKIP_VIC instead.
-        if (terminator->GetExprKind() == ExprKind::EXIT) {
-            auto parent = terminator->GetParentBlock();
-            bool isForInGeneratedExit = terminator->Get<SkipCheck>() == SkipKind::SKIP_FORIN_EXIT;
-            bool isNothingTryGeneratedExit = terminator->Get<SkipCheck>() == SkipKind::SKIP_VIC;
-            bool isExitForLocalFunc = parent->GetParentBlockGroup() != func->GetBody();
-            if (isForInGeneratedExit || isNothingTryGeneratedExit || isExitForLocalFunc ||
-                HasNothingTypeExpr(*parent)) {
-                return;
-            }
-            if (auto uninitedMembers = state.GetMaybeUninitedLocalMembers(); !uninitedMembers.empty()) {
-                RaiseUninitedDefMemberError(state, func, members, uninitedMembers);
-            }
-        } else if (auto tryApply = DynamicCast<const TryApply*>(terminator)) {
-            CheckMemberFuncCall(state, *func, *tryApply);
+        // For constructor, we check the following rules:
+        // 2. when exit the constructor, all member vars must be initialized
+        if (expr->GetExprKind() == ExprKind::EXIT) {
+            CheckConstructorExit(state, *func, *expr, members);
+            return;
         }
+        // VisitWith also visits the bodies of generated field initializers, each with its own this.
+        auto curFunc = expr->GetTopLevelFunc();
+        CJC_NULLPTR_CHECK(curFunc);
+        // 3. "this" can't be used before finishing initialization
+        CheckThisValueUse(state, *curFunc, *expr);
+        // 4. member vars can't be used before finishing initialization
+        CheckMemberUseBeforeInit(state, *curFunc, *expr, members);
     };
-
-    result->VisitWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator);
+    result->VisitWith(check, [](const MaybeUninitDomain&, Expression*, size_t) {}, check);
 }
 
-bool VarInitCheck::CheckLoadToUninitedAllocation(const MaybeUninitDomain& state, const Load& load) const
+bool VarInitCheck::CheckLocalVarUseBeforeInit(const MaybeUninitDomain& state, const Expression& expr) const
 {
-    auto targetVal = load.GetLocation();
-    if (state.IsMaybeUninitedAllocation(targetVal).value_or(false)) {
-        auto identifier = targetVal->GetSrcCodeIdentifier();
-        auto builder = diag.DiagnoseRefactor(
-            DiagKindRefactor::chir_used_before_initialization, ToPosition(load.GetDebugLocation()), identifier);
-        AddMaybeInitedPosNote(builder, identifier, state.GetMaybeInitedPos(targetVal));
-        return true;
+    const Value* location = nullptr;
+    if (auto load = DynamicCast<Load>(&expr)) {
+        location = load->GetLocation();
+    } else if (auto ref = DynamicCast<GetElementRef>(&expr)) {
+        location = ref->GetBase();
+        if (location->GetType()->StripAllRefs()->IsReferenceType()) {
+            // For class C { public var x: Int64 = 1 }, reading c.x from a local variable c lowers to
+            //   %0[c]: C&& = Allocate(C&)          // Local storage for c
+            //   ...                                // Some paths may skip the assignment to c
+            //   %1: C& = Load(%0)                  // Read the object reference stored in c
+            //   %2: Int64& = GetElementRef(%1, 0)  // Get the address of c.x
+            //   %3: Int64 = Load(%2)               // Read the value of c.x
+            // We track the initialization of %0 and check it when visiting Load(%0).
+            // GetElementRef uses the loaded reference %1, so there is no need to check c again.
+            return false;
+        }
+    } else {
+        location = GetVArraySetBase(expr);
     }
-    return false;
-}
-
-bool VarInitCheck::CheckGetElementRefToUninitedAllocation(
-    const MaybeUninitDomain& state, const GetElementRef& getElementRef) const
-{
-    auto targetVal = getElementRef.GetBase();
-    auto oriType = targetVal->GetType()->StripAllRefs();
-    if (!oriType->IsStruct() && !oriType->IsEnum()) {
-        // class need load before use, do not check it, only check struct and enum
+    if (!location || !state.IsMaybeUninitedAllocation(location).value_or(false)) {
         return false;
     }
-    if (state.IsMaybeUninitedAllocation(targetVal).value_or(false)) {
-        auto identifier = targetVal->GetSrcCodeIdentifier();
-        auto builder = diag.DiagnoseRefactor(
-            DiagKindRefactor::chir_used_before_initialization, ToPosition(getElementRef.GetDebugLocation()),
-            identifier);
-        AddMaybeInitedPosNote(builder, identifier, state.GetMaybeInitedPos(targetVal));
-        return true;
+    auto identifier = location->GetSrcCodeIdentifier();
+    auto builder = diag.DiagnoseRefactor(
+        DiagKindRefactor::chir_used_before_initialization, ToPosition(expr.GetDebugLocation()), identifier);
+    AddMaybeInitedPosNote(builder, identifier, state.GetMaybeInitedPos(location));
+    return true;
+}
+
+void VarInitCheck::CheckThisValueUse(
+    const MaybeUninitDomain& state, const Function& initFunc, const Expression& expr) const
+{
+    auto operands = expr.GetOperands();
+    for (size_t i = 0; i < operands.size(); ++i) {
+        if (operands[i] != initFunc.GetParam(0)) {
+            continue;
+        }
+        if (state.GetMaybeUninitedLocalMembers().empty()) {
+            return;
+        }
+        std::unordered_set<const Expression*> visited;
+        if (auto illegal = FindIllegalThisUse(expr, i, visited)) {
+            diag.DiagnoseRefactor(
+                DiagKindRefactor::chir_illegal_usage_of_member, GetThisUsePosition(*illegal, initFunc), "this");
+            return;
+        }
     }
-    return false;
+}
+
+void VarInitCheck::CheckConstructorExit(const MaybeUninitDomain& state, const Function& func, const Expression& exit,
+    const std::vector<MemberVarInfo>& members) const
+{
+    // Only normal returns from the constructor require all members to be initialized.
+    // Skip local functions and synthetic exits from for-in, Nothing expressions and Nothing-returning Try* calls.
+    auto block = exit.GetParentBlock();
+    auto skip = exit.Get<SkipCheck>();
+    if (block->GetParentBlockGroup() != func.GetBody() || skip == SkipKind::SKIP_FORIN_EXIT ||
+        skip == SkipKind::SKIP_VIC || HasNothingTypeExpr(*block)) {
+        return;
+    }
+    auto uninitedMembers = state.GetMaybeUninitedLocalMembers();
+    if (!uninitedMembers.empty()) {
+        RaiseUninitedDefMemberError(state, &func, members, uninitedMembers);
+    }
 }
 
 namespace {
@@ -278,44 +319,23 @@ std::optional<size_t> IsGetElemRefViaDefMember(const Expression& expr, const Par
 }
 } // namespace
 
-void VarInitCheck::CheckVArraySet(const MaybeUninitDomain& state, const Function& func, const Expression& expr,
-    const std::vector<MemberVarInfo>& members) const
+void VarInitCheck::CheckMemberUseBeforeInit(const MaybeUninitDomain& state, const Function& func,
+    const Expression& expr, const std::vector<MemberVarInfo>& members) const
 {
-    auto intrinsic = DynamicCast<IntrinsicBase>(&expr);
-    if (!intrinsic || intrinsic->GetIntrinsicKind() != IntrinsicKind::VARRAY_SET) {
+    if (auto store = DynamicCast<StoreElementRef>(&expr)) {
+        CheckStoreToUninitedCustomDefMember(state, &func, store, members);
         return;
     }
-    auto base = intrinsic->GetArgs()[0];
-    if (state.IsMaybeUninitedAllocation(base).value_or(false)) {
-        auto identifier = base->GetSrcCodeIdentifier();
-        auto builder = diag.DiagnoseRefactor(
-            DiagKindRefactor::chir_used_before_initialization, ToPosition(expr.GetDebugLocation()), identifier);
-        AddMaybeInitedPosNote(builder, identifier, state.GetMaybeInitedPos(base));
-    } else if (func.IsConstructor() && base->IsLocalVar()) {
-        auto index = IsGetElemRefViaDefMember(*StaticCast<LocalVar>(base)->GetExpr(), *func.GetParam(0));
-        if (index) {
-            CheckUninitedDefMember(state, &expr, members, *index);
-        }
+    const Value* location = nullptr;
+    if (auto load = DynamicCast<Load>(&expr)) {
+        location = load->GetLocation();
+    } else if (func.IsConstructor()) {
+        location = GetVArraySetBase(expr);
     }
-}
-
-void VarInitCheck::CheckLoadToUninitedCustomDefMember(const MaybeUninitDomain& state,
-    const Function* func, const Load* load, const std::vector<MemberVarInfo>& members) const
-{
-    auto targetVal = load->GetLocation();
-    if (targetVal->IsLocalVar()) {
-        auto expr = StaticCast<LocalVar*>(targetVal)->GetExpr();
-        // Check if we are accessing an uninitialised class/struct member or a member of an uninitialised member.
-        // For example:
-        // Function @<init>(%ca: CA&)
-        // ...
-        // %0 = GetElementRef(%ca, 0) or GetElementRef(%ca, 0, 1)
-        // %1 = Load(%0)
-        // ...
-        // illegal if %ca.0 has not been initialised
-        auto index = IsGetElemRefViaDefMember(*expr, *func->GetParam(0));
-        if (index.has_value()) {
-            return CheckUninitedDefMember(state, load, members, index.value());
+    // A nested access such as this.a.b requires this.a to be initialized.
+    if (auto local = DynamicCast<LocalVar>(location)) {
+        if (auto index = IsGetElemRefViaDefMember(*local->GetExpr(), *func.GetParam(0))) {
+            CheckUninitedDefMember(state, &expr, members, *index);
         }
     }
 }
@@ -426,30 +446,10 @@ void VarInitCheck::AddMaybeInitedPosNote(
     builder.AddNote(ss.str());
 }
 
-void VarInitCheck::RaiseIllegalMemberFunCallError(const Expression* apply, const Function* memberFunc) const
-{
-    auto identifier = memberFunc->GetSrcCodeIdentifier();
-    auto calleeFuncKind = memberFunc->GetFuncKind();
-    if (calleeFuncKind == FuncKind::GETTER || calleeFuncKind == FuncKind::SETTER) {
-        constexpr size_t getterNameLength{4}; // length of "$get" or "$set"
-        identifier = identifier.substr(1, identifier.length() - getterNameLength);
-    }
-    diag.DiagnoseRefactor(
-        DiagKindRefactor::chir_illegal_usage_of_member, ToPosition(apply->GetDebugLocation()), identifier);
-}
-
 void VarInitCheck::ReassignInitedLetVarCheck(const Function* func, const ConstructorInitInfo* ctorInitInfo,
     const std::vector<MemberVarInfo>& members) const
 {
-    bool isCommonFunctionWithoutBody = func->TestAttr(Attribute::SKIP_ANALYSIS);
-    if (isCommonFunctionWithoutBody) {
-        return; // Nothing to visit
-    }
-    auto analysis = std::make_unique<MaybeInitAnalysis>(func, ctorInitInfo);
-    auto engine = Engine<MaybeInitDomain>(func, std::move(analysis));
-    auto result = engine.IterateToFixpoint();
-    CJC_NULLPTR_CHECK(result);
-
+    auto result = RunInitAnalysis<MaybeInitDomain, MaybeInitAnalysis>(func, ctorInitInfo);
     const auto actionBeforeVisitExpr = [this, func, &members](const MaybeInitDomain& state, Expression* expr, size_t) {
         if (expr->GetExprKind() == ExprKind::STORE) {
             auto store = StaticCast<const Store*>(expr);
