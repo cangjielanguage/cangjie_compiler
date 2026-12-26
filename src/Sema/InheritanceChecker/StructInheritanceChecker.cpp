@@ -480,21 +480,23 @@ MemberMap StructInheritanceChecker::GetInheritedSuperMembers(
             continue;
         }
         CheckMembersWithInheritedDecls(*extend);
-        if (auto extendIt = structInheritedMembers.find(extend); extendIt != structInheritedMembers.end()) {
-            auto allVisibleMember = extendIt->second;
-            RemoveInvisibleMember(allVisibleMember, curFile.curPackage->fullPackageName);
-            // Cached signatures omit extension origins. Restore them locally for matching interface properties.
-            bool applicable = typeManager.CheckExtendWithConstraint(*baseTy, extend);
-            Utils::EraseIf(allVisibleMember, [applicable](const auto& entry) {
-                return !applicable && Is<PropDecl>(entry.second.decl);
-            });
-            for (auto& entry : allVisibleMember) {
-                if (Is<PropDecl>(entry.second.decl)) {
-                    entry.second.extendDecl = extend;
-                }
-            }
-            MergeInheritedMembers(members, allVisibleMember, baseTy.Ty());
+        auto extendIt = structInheritedMembers.find(extend);
+        if (extendIt == structInheritedMembers.end()) {
+            continue;
         }
+        auto allVisibleMember = extendIt->second;
+        RemoveInvisibleMember(allVisibleMember, curFile.curPackage->fullPackageName);
+        // Cached signatures omit extension origins. Restore them locally for matching interface properties.
+        bool applicable = typeManager.CheckExtendWithConstraint(*baseTy, extend);
+        Utils::EraseIf(allVisibleMember, [applicable](const auto& entry) {
+            return !applicable && Is<PropDecl>(entry.second.decl);
+        });
+        for (auto& entry : allVisibleMember) {
+            if (Is<PropDecl>(entry.second.decl)) {
+                entry.second.extendDecl = extend;
+            }
+        }
+        MergeInheritedMembers(members, allVisibleMember, baseTy.Ty());
     }
     return members;
 }
