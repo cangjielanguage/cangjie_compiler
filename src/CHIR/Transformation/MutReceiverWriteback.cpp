@@ -42,9 +42,12 @@ Value* GetMutReceiver(Expression& expression)
     return nullptr;
 }
 
-bool IsValueStorage(const Value& value)
+bool IsMutableValueStorage(const Value& value)
 {
-    return value.GetType()->IsRef() && value.GetType()->StripAllRefs()->IsValueOrGenericType();
+    auto type = value.GetType()->StripAllRefs();
+    // Concrete immutable values may inherit MUT methods, but their boxes do not mutate the source value.
+    // In particular, debug allocations and global constants must not acquire writeback stores.
+    return value.GetType()->IsRef() && (type->IsStruct() || type->IsGeneric());
 }
 
 Expression* GetExprBeforeClassStaticCasts(Value& value)
@@ -72,7 +75,7 @@ Value* GetReceiverStorage(const FuncCall& call, Value& receiver)
         // the receiver. Instantiation may later turn this conversion into a box.
         auto cast = StaticCast<CastToConcrete*>(expression);
         auto storage = cast->GetSourceValue();
-        return IsValueStorage(*storage) ? storage : nullptr;
+        return IsMutableValueStorage(*storage) ? storage : nullptr;
     }
     auto box = DynamicCast<Box*>(expression);
     if (!box) {
@@ -90,7 +93,7 @@ Value* GetReceiverStorage(const FuncCall& call, Value& receiver)
         return nullptr;
     }
     auto storage = load->GetLocation();
-    return IsValueStorage(*storage) ? storage : nullptr;
+    return IsMutableValueStorage(*storage) ? storage : nullptr;
 }
 } // namespace
 
