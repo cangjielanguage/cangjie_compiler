@@ -228,14 +228,51 @@ const std::set<Ptr<ExtendDecl>, CmpNodeByPos>& StructInheritanceChecker::GetVisi
     return orderedVisibleExtends;
 }
 
+bool StructInheritanceChecker::CanRepeatExtension(
+    const Decl& decl, const std::vector<DataTy>& instTys, const TypeSubst& mapping)
+{
+    // A<T> -> B<A<T>> -> A<B<A<T>>> stops if the new argument fails A's extension constraint.
+    auto active = activeExtensions.find(&decl);
+    if (active == activeExtensions.end()) {
+        return true;
+    }
+    auto args = instTys;
+    for (auto& arg : args) {
+        arg = typeManager.GetInstantiatedTy(arg, mapping);
+    }
+    return typeManager.CheckGenericDeclInstantiation(active->second, args);
+}
+
+bool StructInheritanceChecker::HasRecursiveArgument(const Generic& generic, const std::vector<DataTy>& instTys,
+    const TypeSubst& mapping, bool triggeredInside)
+{
+    for (size_t i = 0; i < instTys.size(); ++i) {
+        auto param = generic.typeParameters[i]->DataTy();
+        for (auto arg : instTys[i]->typeArgs) {
+            auto actual = typeManager.GetInstantiatedTy(arg, mapping);
+            if (arg->Contains(param) || actual->Contains(param)) {
+                return true;
+            }
+            if (!triggeredInside) {
+                continue;
+            }
+            auto before = Ty::GetGenericTyOfInsTy(*arg);
+            auto after = Ty::GetGenericTyOfInsTy(*actual);
+            if ((!before || !before->Contains(param)) && after && after->Contains(param)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool StructInheritanceChecker::WillCauseInfiniteInstantiation(
     const Node& triggerNode, const Decl& decl, const std::vector<DataTy>& instTys,
-    ReferenceInstantiationInfo& referenceInfo)
+    ReferenceInstantiationInfo& referenceInfo, bool inOwnExtension)
 {
     auto generic = decl.GetGeneric();
     // Relation between 'generic' and 'instTys' already been checked in previous step in 'CheckInstDupFuncsRecursively'.
     CJC_ASSERT(generic && generic->typeParameters.size() == instTys.size());
-    bool triggeredInside = false;
     const TypeSubst emptyMapping;
     const auto& typeMapping = institutionMaps.empty() ? emptyMapping : institutionMaps.top();
     if (!referenceInfo.hasCyclicSubstitution.has_value()) {
@@ -249,43 +286,10 @@ bool StructInheritanceChecker::WillCauseInfiniteInstantiation(
         infiniteInstantiationOccured = true;
         return true;
     }
-    if (!instTriggerInfos.empty()) {
-        // For indirect instantiated case like:
-        // class A<T> {
-        //     func test(a: B<A<T>>) {}
-        // }
-        // class B<T> {
-        //     func test(a: A<(T,T)>) {} <== detect infinite instantiation here.
-        // }
-        // A<Int32>()  <== triggered from here.
-        // Index 1 of 'instTriggerInfo' value is the decl which previously triggered instantiation.
-        triggeredInside = &decl == std::get<1>(instTriggerInfos.back());
-    }
-    DataTy genericTy = TypeManager::GetInvalidTy();
-    auto checkRecursion = [&genericTy, triggeredInside, &typeMapping, this](ModalTy ty) -> bool {
-        CJC_ASSERT(ty);
-        ModalTy substitutedTy = typeManager.GetInstantiatedTy(ty, typeMapping);
-        bool hasRecursion = ty->Contains(genericTy) || substitutedTy->Contains(genericTy);
-        if (hasRecursion) {
-            return true; // Directly and indirectly cause generic infinite instantiation.
-        }
-        // For indirect instantiated case.
-        auto typeArg = Ty::GetGenericTyOfInsTy(*ty);
-        bool noRecursion = !triggeredInside || (typeArg && typeArg->Contains(genericTy));
-        if (noRecursion) {
-            return false;
-        }
-        substitutedTy = Ty::GetGenericTyOfInsTy(*substitutedTy.Ty());
-        return substitutedTy && substitutedTy->Contains(genericTy);
-    };
-    bool hasSelfRecursion = false;
-    for (size_t i = 0; i < instTys.size(); ++i) {
-        genericTy = generic->typeParameters[i]->DataTy(); // Update ty which captured by lambda;
-        hasSelfRecursion = std::any_of(instTys[i]->typeArgs.begin(), instTys[i]->typeArgs.end(), checkRecursion);
-        if (hasSelfRecursion) {
-            break;
-        }
-    }
+    // An extension signature may refer to a different instance of its own target.
+    bool triggeredInside = !inOwnExtension && !instTriggerInfos.empty() &&
+        &decl == std::get<1>(instTriggerInfos.back()) && CanRepeatExtension(decl, instTys, typeMapping);
+    bool hasSelfRecursion = HasRecursiveArgument(*generic, instTys, typeMapping, triggeredInside);
     if (hasSelfRecursion) {
         diag.Diagnose(triggerNode, DiagKind::sema_generic_infinite_instantiation);
         infiniteInstantiationOccured = true;
@@ -293,7 +297,7 @@ bool StructInheritanceChecker::WillCauseInfiniteInstantiation(
     return hasSelfRecursion;
 }
 
-VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node)
+VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node, Ptr<const Decl> extensionTarget)
 {
     if (infiniteInstantiationOccured) {
         return VisitAction::STOP_NOW;
@@ -333,7 +337,7 @@ VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node)
         return VisitAction::WALK_CHILDREN;
     }
     // If current instantiation will cause infinite instantiation, return now.
-    if (WillCauseInfiniteInstantiation(node, *target, instTys, reference->second)) {
+    if (WillCauseInfiniteInstantiation(node, *target, instTys, reference->second, target == extensionTarget)) {
         return VisitAction::STOP_NOW;
     }
     if (!institutionMaps.empty()) {
@@ -356,19 +360,35 @@ void StructInheritanceChecker::CheckInstanceAndExtensions(
         // Check for function signatures.
         CheckInstMemberSignatures(*RawStaticCast<InheritableDecl*>(&target), instTys);
     }
-    auto file = std::get<0>(instTriggerInfos.back())->curFile;
     const auto& extends = GetVisibleExtendsForInstantiation(target, instTys);
     for (auto extend : extends) {
         // Check for function signatures of related extend decls.
         CheckInstMemberSignatures(*extend, instTys);
-        // Extend will not appeared as referenced target, so we need cache it here.
-        instantiatedDecls.emplace(&target, instTys, file);
     }
 
-    // Walk if current instantiation of target has not been checked.
-    if (instantiatedDecls.emplace(&target, instTys, file).second) {
+    // An extension signature check does not visit the target's fields or method bodies.
+    // Keep the existing signature-only check for imported types with extensions.
+    auto file = std::get<0>(instTriggerInfos.back())->curFile;
+    bool walkTarget = extends.empty() || !target.TestAttr(Attribute::IMPORTED);
+    if (walkTarget && instantiatedDecls.emplace(&target, instTys, file).second) {
         CheckInstantiatedDecl(target, instTys);
-        // NOTE: since we instantiate extends on use, do not check for extend recursively here.
+    }
+    // Traversing an open extension target can feed its own type parameters back into the substitution.
+    auto isOpen = [](DataTy ty) { return !Ty::IsTyCorrect(ty) || ty->HasGeneric(); };
+    if (extends.empty() || std::any_of(instTys.begin(), instTys.end(), isOpen)) {
+        return;
+    }
+    // Guard the extended type across all its extend blocks. Re-entering with fresh
+    // arguments can otherwise expand every permutation of nested signatures.
+    if (activeExtensions.count(&target) != 0) {
+        return;
+    }
+    for (auto extend : extends) {
+        if (!extend->TestAttr(Attribute::IMPORTED) && instantiatedDecls.emplace(extend, instTys, file).second) {
+            activeExtensions.emplace(&target, extend);
+            CheckInstantiatedDecl(*extend, instTys);
+            activeExtensions.erase(&target);
+        }
     }
 }
 
@@ -377,22 +397,22 @@ void StructInheritanceChecker::CheckInstantiatedDecl(Decl& decl, const std::vect
     if (decl.IsBuiltIn()) {
         return; // Do not check for builtin decl.
     }
-    TypeSubst typeMapping;
-    if (auto ed = DynamicCast<ExtendDecl*>(&decl); ed && ed->GetTy() && ed->GetTy()->IsNominal()) {
-        // For extend decl of a user defined type, treat the extend decl members' type as inside origin type decl.
-        auto target = Ty::GetDeclPtrOfTy(ed->GetTy());
-        if (target == nullptr) {
-            return;
-        }
-        typeMapping = GenerateTypeMapping(*target, instTys);
-        typeMapping.merge(GenerateTypeMapping(decl, ed->GetTy()->TyArgs()));
-    } else {
-        typeMapping = GenerateTypeMapping(decl, instTys);
-    }
-    institutionMaps.push(typeMapping);
+    institutionMaps.push(GenerateTypeMapping(decl, instTys));
     auto previousCycleStatus = currentInstitutionMapHasCycle;
     currentInstitutionMapHasCycle.reset();
-    Walker(&decl, [this](auto node) { return CheckInstDupFuncsRecursively(*node); }).Walk();
+    if (auto extend = DynamicCast<ExtendDecl*>(&decl)) {
+        auto target = Ty::GetDeclPtrOfTy(extend->GetTy());
+        // The extended type itself is not a new use of the target.
+        for (auto& member : extend->members) {
+            Walker(member.get(), [this, target](auto node) {
+                // Extension method bodies are instantiated on use, independently of the target.
+                return node->astKind == ASTKind::BLOCK ? VisitAction::SKIP_CHILDREN :
+                    CheckInstDupFuncsRecursively(*node, target);
+            }).Walk();
+        }
+    } else {
+        Walker(&decl, [this](auto node) { return CheckInstDupFuncsRecursively(*node); }).Walk();
+    }
     institutionMaps.pop();
     currentInstitutionMapHasCycle = previousCycleStatus;
 }

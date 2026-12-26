@@ -133,13 +133,16 @@ private:
      * there conflict members existing in instantiated nominal decls.
      */
     void CheckInstDupFuncsInNominalDecls();
-    VisitAction CheckInstDupFuncsRecursively(Node& node);
+    VisitAction CheckInstDupFuncsRecursively(Node& node, Ptr<const Decl> extensionTarget = nullptr);
     void CheckInstMemberSignatures(const InheritableDecl& decl, const std::vector<DataTy>& instTys);
     void CheckDefaultConflicts(const MemberMap& defaults, const std::string& name, const MemberSignature& candidate,
         std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
     bool CheckDefaultPair(MemberSignature& previous, const MemberSignature& candidate);
     void CheckExtensionDefaults(const InheritableDecl& decl, const std::vector<DataTy>& instTys,
         std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
+    bool CanRepeatExtension(const Decl& decl, const std::vector<DataTy>& instTys, const TypeSubst& mapping);
+    bool HasRecursiveArgument(const Generic& generic, const std::vector<DataTy>& instTys,
+        const TypeSubst& mapping, bool triggeredInside);
     void CheckInstanceAndExtensions(Decl& target, const std::vector<DataTy>& instTys);
     void CheckInstantiatedDecl(Decl& decl, const std::vector<DataTy>& instTys);
     /**
@@ -151,7 +154,7 @@ private:
      * Check whether the given decl instantiation info may cause infinite instantiation.
      */
     bool WillCauseInfiniteInstantiation(const Node& triggerNode, const Decl& decl,
-        const std::vector<DataTy>& instTys, ReferenceInstantiationInfo& referenceInfo);
+        const std::vector<DataTy>& instTys, ReferenceInstantiationInfo& referenceInfo, bool inOwnExtension);
     bool DiagnoseForInstantiatedMember(const MemberSignature& parent, const MemberSignature& child) const;
     void CheckInstantiatedOverloads(MemberMap& members, const TypeSubst& typeMapping,
         std::unordered_map<DataTy, DataTy>& cache, std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
@@ -208,6 +211,8 @@ private:
     /** Cached only for the current institutionMaps frame, saved and restored on recursion. */
     std::optional<bool> currentInstitutionMapHasCycle;
     bool infiniteInstantiationOccured{false};
+    // An extension signature may mention a different instantiation of its own target.
+    std::unordered_map<Ptr<const Decl>, Ptr<ExtendDecl>> activeExtensions;
 
     /**
      * Used for store & re-store context info for checking declaration status in instantiated status.
