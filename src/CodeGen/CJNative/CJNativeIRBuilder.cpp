@@ -149,12 +149,18 @@ llvm::Value* IRBuilder2::FixFuncArg(const CGValue& srcValue, const CGType& destT
             //   that should begin with TypeInfo*.
             // - we are in the scope of a struct instance method(without "$withTI" postfix),
             //   the "struct" mentioned above is the `this` parameter of the method.
-            auto size = GetLayoutSize_64(*srcDerefType);
-            if (IsTypeContainsRef(srcDerefCGType->GetLLVMType())) {
-                CallGCWriteAgg(
-                    srcDerefCGType->GetLayoutType(), {temp, payloadPtr, &srcRawVal, size}, payloadWriteKind);
+            if (!srcDerefCGType->GetSize()) {
+                // A generic struct whose layout is only known from its runtime TypeInfo cannot use
+                // the static aggregate barrier: its LLVM placeholder type carries no reference slots.
+                CallGCWriteGenericPayload({temp, &srcRawVal, GetLayoutSize_32(*srcDerefType)});
             } else {
-                CreateMemCpy(payloadPtr, llvm::MaybeAlign(), &srcRawVal, llvm::MaybeAlign(), size);
+                auto size = GetLayoutSize_64(*srcDerefType);
+                if (IsTypeContainsRef(srcDerefCGType->GetLLVMType())) {
+                    CallGCWriteAgg(
+                        srcDerefCGType->GetLayoutType(), {temp, payloadPtr, &srcRawVal, size}, payloadWriteKind);
+                } else {
+                    CreateMemCpy(payloadPtr, llvm::MaybeAlign(), &srcRawVal, llvm::MaybeAlign(), size);
+                }
             }
         } else {
             (void)CreateStore(srcValue,
@@ -2318,27 +2324,20 @@ llvm::Value* IRBuilder2::GetTypeInfoFromObject(llvm::Value* obj, bool mayBeLocal
 
 llvm::Value* IRBuilder2::BoxUnsizedStructThis(const CHIR::Type& type, llvm::Value* receiver, bool isLocal)
 {
+    CJC_ASSERT_WITH_MSG(type.IsStruct() && !CGType::GetOrCreate(cgMod, &type)->GetSize(),
+        "BoxUnsizedStructThis requires a struct whose layout is only known from its runtime TypeInfo");
     auto typeInfo = CreateTypeInfo(type);
     auto size = GetSizeFromTypeInfo(typeInfo);
     auto box = CallClassIntrinsicAlloc({typeInfo, size}, isLocal);
-    bool hasTypeInfo = GetInsertFunction()->hasFnAttribute(THIS_PARAM_HAS_TI_ATTR);
-    if (!isLocal) {
-        if (hasTypeInfo) {
-            CallGCReadGeneric({box, receiver, GetPayloadFromObject(receiver), size});
-        } else {
-            // The runtime uses the box's TypeInfo to find references in the raw payload.
-            CallGCWriteGenericPayload({box, receiver, size});
-        }
-        return box;
-    }
-
-    auto cgType = CGType::GetOrCreate(cgMod, &type);
-    auto src = hasTypeInfo ? GetPayloadFromObject(receiver) : receiver;
-    auto dst = GetPayloadFromObject(box);
-    if (IsTypeContainsRef(cgType->GetLLVMType())) {
-        CallGCWriteAgg(cgType->GetLayoutType(), {box, dst, src, size}, ModalWriteKind::MAYBE_LOCAL);
+    // The struct layout is only known from the box's runtime TypeInfo (the LLVM type is a
+    // placeholder), so the payload copy must go through the runtime barrier that walks that
+    // TypeInfo. The runtime selects the heap or maybe-local barrier from the destination object,
+    // so heap and local boxes share the same path.
+    if (GetInsertFunction()->hasFnAttribute(THIS_PARAM_HAS_TI_ATTR)) {
+        CallGCReadGeneric({box, receiver, GetPayloadFromObject(receiver), size});
     } else {
-        CreateMemCpy(dst, llvm::MaybeAlign(), src, llvm::MaybeAlign(), size);
+        // The runtime uses the box's TypeInfo to find references in the raw payload.
+        CallGCWriteGenericPayload({box, receiver, size});
     }
     return box;
 }
