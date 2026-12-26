@@ -415,7 +415,7 @@ void StructInheritanceChecker::CheckMembersWithInheritedDecls(const InheritableD
     RemoveMembersShouldNotInherit(interfaceMembers);
     checkingDecls.pop_back();
 
-    // Interface and extension origins are local to this check.
+    // Clear local merge state, but retain defaults hidden by stricter abstract signatures.
     for (auto& entry : interfaceMembers) {
         entry.second.isInheritedInterface = false;
         entry.second.extendDecl = nullptr;
@@ -479,11 +479,27 @@ MemberMap StructInheritanceChecker::GetInheritedSuperMembers(
             continue;
         }
         CheckMembersWithInheritedDecls(*extend);
-        if (auto extendIt = structInheritedMembers.find(extend); extendIt != structInheritedMembers.end()) {
-            auto allVisibleMember = extendIt->second;
-            RemoveInvisibleMember(allVisibleMember, curFile.curPackage->fullPackageName);
-            MergeInheritedMembers(members, allVisibleMember, baseTy.Ty());
+        auto extendIt = structInheritedMembers.find(extend);
+        if (extendIt == structInheritedMembers.end()) {
+            continue;
         }
+        auto allVisibleMember = extendIt->second;
+        RemoveInvisibleMember(allVisibleMember, curFile.curPackage->fullPackageName);
+        // Cached signatures omit extension origins. Restore them locally for matching interface properties.
+        bool applicable = typeManager.CheckExtendWithConstraint(*baseTy, extend);
+        Utils::EraseIf(allVisibleMember, [applicable](const auto& entry) {
+            return !applicable && Is<PropDecl>(entry.second.decl);
+        });
+        for (auto& entry : allVisibleMember) {
+            if (Is<PropDecl>(entry.second.decl)) {
+                entry.second.extendDecl = extend;
+            }
+        }
+        MergeInheritedMembers(members, allVisibleMember, baseTy.Ty());
+    }
+    // Extension origins are only needed when comparing extensions of the same type.
+    for (auto& entry : members) {
+        entry.second.extendDecl = nullptr;
     }
     return members;
 }
@@ -955,11 +971,13 @@ void StructInheritanceChecker::CheckInheritedInterfaces(
             continue;
         }
         if (interface.decl->astKind == ASTKind::PROP_DECL) {
-            if (CheckPropImplRelation(interface, child)) {
+            if (!CheckPropImplRelation(interface, child)) {
+                CheckInheritedPropOverload(interface, child);
+            } else if (child.conflictingProp) {
+                DiagnosePropertyMutabilityConflict(child, *checkingDecls.back());
+            } else {
                 CheckInheritanceForInterface(interface, child);
                 CheckPropertyInheritance(interface, child);
-            } else {
-                CheckInheritedPropOverload(interface, child);
             }
         } else if (interface.decl->IsFunc()) {
             if (CheckFuncImplRelation(interface, child)) {

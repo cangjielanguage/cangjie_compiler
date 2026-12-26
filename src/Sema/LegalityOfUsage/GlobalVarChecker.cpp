@@ -749,9 +749,10 @@ VisitAction GlobalVarChecker::CollectMember(const MemberAccess& ma,
         worklist.push(target);
     }
     CollectInMemberAccessExpr(ma);
-    // A member variable may hold a lambda. Analyze it on any reference, including reads which
+    // A package-qualified global variable (e.g. pkg.fn) is also a MemberAccess.
+    // A member or global/static variable may hold a lambda. Analyze it on any reference, including reads which
     // pass the function value elsewhere, since it may be called after escaping.
-    if (ma.target && IsMemberVar(*ma.target)) {
+    if (ma.target && (IsMemberVar(*ma.target) || IsGlobalOrStaticVar(*ma.target))) {
         CollectLambdasOfVar(*ma.target, worklist);
     }
     return VisitAction::WALK_CHILDREN;
