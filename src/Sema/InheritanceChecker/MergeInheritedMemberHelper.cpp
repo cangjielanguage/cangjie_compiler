@@ -152,6 +152,9 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
             result.conflictingProp = result.decl == first ? second : first;
         }
     }
+    result.hasInheritedDefault = inheritedInterfaces &&
+        (parent.hasInheritedDefault || parent.decl->TestAttr(Attribute::DEFAULT) || child.hasInheritedDefault ||
+            child.decl->TestAttr(Attribute::DEFAULT));
     result.replaceOther = true;
     if (inheritedInterfaces && parent.decl->IsFunc() && mergeBounds) {
         MergeUpperBounds(tyMgr, result, result.decl == parent.decl ? child : parent);
@@ -169,10 +172,15 @@ bool StructInheritanceChecker::RequiresExplicitImplementation(
     const MemberSignature& parent, const MemberSignature& child, bool isInheritedInterface) const
 {
     // An abstract requirement cannot resolve a conflict between inherited defaults.
+    // A stricter abstract signature may also have displaced a default before the next default is merged.
+    if (isInheritedInterface && (parent.shouldBeImplemented || child.shouldBeImplemented)) {
+        return true;
+    }
     if (child.decl->TestAttr(Attribute::ABSTRACT)) {
         return parent.shouldBeImplemented;
     }
-    if (!parent.decl->TestAttr(Attribute::DEFAULT) || !child.decl->TestAttr(Attribute::DEFAULT)) {
+    if ((!parent.hasInheritedDefault && !parent.decl->TestAttr(Attribute::DEFAULT)) ||
+        !child.decl->TestAttr(Attribute::DEFAULT)) {
         return false;
     }
     if (isInheritedInterface) {

@@ -44,6 +44,8 @@ struct MemberSignature {
      * True: if current member is implementing inherited interface decl.
      */
     bool isInheritedInterface = false;
+    // An abstract signature can represent a default that did not satisfy its constraints.
+    bool hasInheritedDefault = false;
     // An inherited property with the same type and receiver mode but opposite mutability to decl.
     Ptr<AST::PropDecl> conflictingProp = nullptr;
 };

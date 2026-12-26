@@ -419,6 +419,7 @@ void StructInheritanceChecker::CheckMembersWithInheritedDecls(const InheritableD
     for (auto& entry : interfaceMembers) {
         entry.second.isInheritedInterface = false;
         entry.second.extendDecl = nullptr;
+        entry.second.hasInheritedDefault = false;
     }
     structInheritedMembers.emplace(&decl, std::move(interfaceMembers));
 }
@@ -482,6 +483,16 @@ MemberMap StructInheritanceChecker::GetInheritedSuperMembers(
         if (auto extendIt = structInheritedMembers.find(extend); extendIt != structInheritedMembers.end()) {
             auto allVisibleMember = extendIt->second;
             RemoveInvisibleMember(allVisibleMember, curFile.curPackage->fullPackageName);
+            // Cached signatures omit extension origins. Restore them locally for matching interface properties.
+            bool applicable = typeManager.CheckExtendWithConstraint(*baseTy, extend);
+            Utils::EraseIf(allVisibleMember, [applicable](const auto& entry) {
+                return !applicable && Is<PropDecl>(entry.second.decl);
+            });
+            for (auto& entry : allVisibleMember) {
+                if (Is<PropDecl>(entry.second.decl)) {
+                    entry.second.extendDecl = extend;
+                }
+            }
             MergeInheritedMembers(members, allVisibleMember, baseTy.Ty());
         }
     }
