@@ -53,6 +53,12 @@ endif()
 list(APPEND FLATBUFFERS_COMPILE_OPTIONS
     -DFLATBUFFERS_BUILD_FLATC=${FLATBUFFERS_BUILD_FLATC})
 
+# Apply flatc options inside the target sub-build, after its toolchain is loaded.
+if(FLATBUFFERS_BUILD_FLATC)
+    list(APPEND FLATBUFFERS_COMPILE_OPTIONS
+        "-DCMAKE_PROJECT_FlatBuffers_INCLUDE:FILEPATH=${CMAKE_CURRENT_LIST_DIR}/FlatcLinkOptions.cmake")
+endif()
+
 # Statically link flatc only for Windows (MinGW) deliveries.
 # - Windows + llvm-mingw: the C++ runtime lives in DLLs such as libc++.dll /
 #   libunwind.dll, which are not part of the OS. The SDK places flatc.exe under
