@@ -42,6 +42,13 @@ using ConstructorDependencies = std::vector<ConstructorDependency>;
 Ptr<FuncBody> GetCalledBody(Expr& base)
 {
     auto expr = &UnwrapParenExpr(base);
+    std::unordered_set<Ptr<Decl>> aliases;
+    while (auto var = DynamicCast<VarDecl*>(expr->GetTarget())) {
+        if (var->isVar || !var->initializer || !aliases.emplace(var).second) {
+            return nullptr;
+        }
+        expr = &UnwrapParenExpr(*var->initializer);
+    }
     if (auto lambda = DynamicCast<LambdaExpr*>(expr)) {
         return lambda->funcBody.get();
     }
