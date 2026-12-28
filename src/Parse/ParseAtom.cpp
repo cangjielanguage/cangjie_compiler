@@ -524,7 +524,7 @@ OwnedPtr<Block> ParserImpl::ParseExprOrDeclsInMatchCase()
         if (DetectPrematureEnd()) {
             break;
         }
-        if (SeeingMacroCallDecl() || SeeingDecl() || SeeingExpr()) {
+        if (SeeingMacroCallDecl() || SeeingDecl() || SeeingExpr() || SeeingModalInfo()) {
             auto node = ParseExprOrDecl(ScopeKind::FUNC_BODY);
             // only set the begin of the block when parsing the first expr of the block
             if (exprOrDecls->body.empty()) {
@@ -966,7 +966,7 @@ OwnedPtr<ReturnExpr> ParserImpl::ParseReturnExpr()
     OwnedPtr<ReturnExpr> ret = MakeOwned<ReturnExpr>();
     ret->begin = lookahead.Begin();
     ret->returnPos = lookahead.Begin();
-    if ((SeeingDecl() && !SeeingContextualKeyword()) ||
+    if ((SeeingDecl() && !SeeingContextualKeyword()) || SeeingModalFuncDecl() ||
         SeeingAny({TokenKind::SEMI, TokenKind::COMMA, TokenKind::RPAREN, TokenKind::RSQUARE, TokenKind::RCURL,
             TokenKind::CASE, TokenKind::END, TokenKind::DOUBLE_ARROW}) ||
         SeeingCombinator(combinedDoubleArrow)) {
