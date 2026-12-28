@@ -460,14 +460,19 @@ struct ImportPackageWalker {
                 ret.extends.push_back(Sema::GetTypeRawMangleName(parent->GetTy()));
             }
         }
+        ret.instVarHash = decl.hash.instVar;
         for (auto member : GetMembers(decl)) {
             // some compiler-added decls do not have raw mangle name, skip them
             if (member->rawMangleName.empty()) {
                 continue;
             }
+            // The imported field name includes its resolved type, even when the source alias is unchanged.
+            if (member->astKind == ASTKind::VAR_DECL && IsInstance(*member)) {
+                auto fieldHash = Utils::SipHash::GetHashValue(member->rawMangleName);
+                ret.instVarHash = ASTHasher::CombineHash(ret.instVarHash, fieldHash);
+            }
             ret.members.push_back(VisitMember(*member));
         }
-        ret.instVarHash = decl.hash.instVar;
         ret.virtHash = decl.hash.virt;
         ret.sigHash = ASTHasher::ImportedDeclSigHash(decl);
         ret.srcUse = decl.hash.srcUse;
