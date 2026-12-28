@@ -8,7 +8,6 @@
 #define CANGJIE_CACHE_DATA_ASTDIFF_IMPL_H
 
 #include "cangjie/AST/Node.h"
-#include "cangjie/IncrementalCompilation/ASTCacheCalculator.h"
 #include "cangjie/IncrementalCompilation/IncrementalScopeAnalysis.h"
 #include "cangjie/IncrementalCompilation/Utils.h"
 #include "cangjie/IncrementalCompilation/IncrementalCompilationLogger.h"
@@ -196,7 +195,6 @@ struct ASTDiffArgs {
     const RawMangled2DeclMap& rawMangleName2DeclMap;
     const ASTCache& astCacheInfo;
     const FileMap& curFileMap;
-    const GlobalOptions& op;
 };
 struct ASTDiffResult {
     ModifiedDecls changedDecls;

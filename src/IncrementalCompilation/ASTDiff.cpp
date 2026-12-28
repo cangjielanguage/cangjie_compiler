@@ -50,10 +50,6 @@ private:
         std::unordered_set<RawMangledName> res;
         for (auto decl : mod.added) {
             CJC_NULLPTR_CHECK(decl);
-            // Raw mangle of direct extend not contain pakge name, so it's recorded decl maybe imported, skip it
-            if (IsImported(*decl)) {
-                continue;
-            }
             if (IsOOEAffectedDecl(*decl)) { // OOEAffectedDecl never has member decl
                 res.insert(decl->rawMangleName);
                 continue;
@@ -72,10 +68,6 @@ private:
         }
 
         for (auto& decl : mod.types) {
-            // Raw mangle of direct extend not contain pakge name, so it's recorded decl maybe imported, skip it
-            if (IsImported(*decl.first)) {
-                continue;
-            }
             for (auto member : GetMembers(*decl.first)) {
                 if (IsOOEAffectedDecl(*member)) {
                     res.insert(member->rawMangleName);
@@ -211,29 +203,23 @@ private:
 
 class ASTDiffImpl {
 public:
-    std::pair<bool, bool> srcInfo;
-    ModifiedDecls ret{};
-    RawMangled2DeclMap mangled2Decl;
-
-    explicit ASTDiffImpl(const std::pair<bool, bool>& srcInfo) : srcInfo{srcInfo}
+    explicit ASTDiffImpl(const ASTDiffArgs& args) : mangled2Decl{&args.rawMangleName2DeclMap}
     {
-    }
-
-    void CompareCurPkgASTCache(const ASTCache& cached, const ASTCache& cur, const CachedFileMap& cachedFileMap,
-        const FileMap& curFileMap)
-    {
-        CompareCommonDecls(cached, cur);
-        // const decls are to be recompiled even when no change
-        OrderDiffCompare cp{mangled2Decl, cachedFileMap, curFileMap, ret};
+        // Direct extensions of the same type share a mangled name across packages. Resolve each change
+        // against its own package before combining the lookup tables for dependency analysis.
+        CompareCommonDecls(args.prevCache.curPkgASTCache, args.astCacheInfo);
+        OrderDiffCompare cp{args.rawMangleName2DeclMap, args.prevCache.fileMap, args.curFileMap, ret};
         ret.orderChanges = std::move(cp.orderChanges);
+
+        mangled2Decl = &args.importedMangled2Decl;
+        CompareCommonDecls(args.prevCache.importedASTCache, args.curImports);
     }
 
-    void CompareImportedASTCache(const ASTCache& cached, const ASTCache& cur)
-    {
-        CompareCommonDecls(cached, cur);
-    }
+    ModifiedDecls ret{};
 
 private:
+    Ptr<const RawMangled2DeclMap> mangled2Decl;
+
     void CompareCommonDecls(const ASTCache& cached, const ASTCache& cur)
     {
         for (auto& [mangled, topDecl] : cached) {
@@ -247,19 +233,11 @@ private:
         }
         for (auto& [mangled, _] : cur) {
             if (auto cachedIt = cached.find(mangled); cachedIt == cached.end()) {
-                CJC_ASSERT(mangled2Decl.count(mangled) == 1);
-                CJC_NULLPTR_CHECK(mangled2Decl.at(mangled));
-                CollectAddedTopLevelDecl(*mangled2Decl.at(mangled));
+                CJC_ASSERT(mangled2Decl->count(mangled) == 1);
+                CJC_NULLPTR_CHECK(mangled2Decl->at(mangled));
+                CollectAddedTopLevelDecl(*mangled2Decl->at(mangled));
             }
         }
-    }
-
-    std::tuple<ASTCache, std::unordered_set<Ptr<const AST::Decl>>> CollectSourcePackage(const Package& p)
-    {
-        ASTCacheCalculator pc{p, srcInfo};
-        pc.Walk();
-        mangled2Decl = std::move(pc.mangled2Decl);
-        return {std::move(pc.ret), std::move(pc.duplicatedMangleNames)};
     }
 
     void CollectAddedTopLevelDecl(const AST::Decl& decl)
@@ -282,7 +260,7 @@ private:
     void CompareMemberDecl(TypeChange& typeChange, const MemberDeclCache& cached, const MemberDeclCache& cur)
     {
         CommonChange r{};
-        r.decl = mangled2Decl.at(cur.rawMangle);
+        r.decl = mangled2Decl->at(cur.rawMangle);
         r.srcUse = cached.srcUse != cur.srcUse;
         r.body = cached.bodyHash != cur.bodyHash;
         r.sig = cached.sigHash != cur.sigHash;
@@ -310,7 +288,7 @@ private:
                 continue;
             }
             if ((*cachedIt)->rawMangle > (*curIt)->rawMangle) {
-                typeChange.added.push_back(mangled2Decl.at((*curIt++)->rawMangle));
+                typeChange.added.push_back(mangled2Decl->at((*curIt++)->rawMangle));
                 continue;
             }
             CompareMemberDecl(typeChange, **cachedIt++, **curIt++);
@@ -324,7 +302,7 @@ private:
             ++cachedIt;
         }
         while (curIt != sortedCur.cend()) {
-            typeChange.added.push_back(mangled2Decl.at((*curIt++)->rawMangle));
+            typeChange.added.push_back(mangled2Decl->at((*curIt++)->rawMangle));
         }
     }
 
@@ -349,7 +327,7 @@ private:
     void CompareTopLevelDecl(
         const TopLevelDeclCache& cachedDecl, const TopLevelDeclCache curDecl, const RawMangledName& mangled)
     {
-        auto decl = mangled2Decl.at(mangled);
+        auto decl = mangled2Decl->at(mangled);
         switch (decl->astKind) {
             case ASTKind::TYPE_ALIAS_DECL:
                 if (cachedDecl.sigHash != curDecl.sigHash) {
@@ -385,19 +363,8 @@ std::ostream& operator<<(std::ostream& out, const GlobalVarIndex& id)
 namespace Cangjie::IncrementalCompilation {
 ASTDiffResult ASTDiff(ASTDiffArgs&& args)
 {
-    ASTDiffImpl impl{std::make_pair(args.op.enableCompileDebug, args.op.displayLineInfo)};
-    // Move source package mangled2Decl into imported package and use it.
-    for (std::move_iterator it{args.rawMangleName2DeclMap.begin()};
-        it != std::move_iterator{args.rawMangleName2DeclMap.end()}; ++it) {
-        (void)args.importedMangled2Decl.emplace(*it);
-    }
-    impl.mangled2Decl = std::move(args.importedMangled2Decl);
-
-    // compare source package
-    impl.CompareCurPkgASTCache(
-        args.prevCache.curPkgASTCache, args.astCacheInfo, args.prevCache.fileMap, args.curFileMap);
-    // compare imported packages
-    impl.CompareImportedASTCache(args.prevCache.importedASTCache, args.curImports);
-    return {std::move(impl.ret), std::move(impl.mangled2Decl)};
+    ASTDiffImpl impl{args};
+    args.importedMangled2Decl.insert(args.rawMangleName2DeclMap.begin(), args.rawMangleName2DeclMap.end());
+    return {std::move(impl.ret), std::move(args.importedMangled2Decl)};
 }
 }

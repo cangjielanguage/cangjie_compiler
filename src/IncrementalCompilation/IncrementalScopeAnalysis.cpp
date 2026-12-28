@@ -667,8 +667,8 @@ IncreResult Cangjie::IncrementalScopeAnalysis(IncrementalScopeAnalysisArgs&& arg
     importRelations.CollectCachedExtensionRelations(prevCompilationCache.curPkgASTCache);
 
     // Compare the previous compilation cache with the current AST (including the imported part)
-    auto [modifiedDecls, mangle2decl] = ASTDiff({prevCompilationCache,
-        importedASTCache, importedMangled2Decl, args.rawMangleName2DeclMap, args.astCacheInfo, args.fileMap, args.op});
+    auto [modifiedDecls, mangle2decl] = ASTDiff({prevCompilationCache, importedASTCache,
+        std::move(importedMangled2Decl), args.rawMangleName2DeclMap, args.astCacheInfo, args.fileMap});
     modifiedDecls.Dump();
 
     if (!modifiedDecls.aliases.empty()) {
