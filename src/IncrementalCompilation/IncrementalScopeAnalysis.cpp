@@ -449,6 +449,22 @@ struct ImportPackageWalker {
         return false;
     }
 
+    static uint64_t HashEnumPayloads(const EnumDecl& decl)
+    {
+        // The source layout hash is computed before type checking. Imported constructors expose resolved alias types.
+        auto hash = decl.hash.instVar;
+        for (const auto& ctor : decl.constructors) {
+            auto funcTy = DynamicCast<FuncTy>(ctor->DataTy());
+            if (!funcTy) {
+                continue;
+            }
+            for (const auto& paramTy : funcTy->paramTys) {
+                hash = ASTHasher::CombineHash(hash, Utils::SipHash::GetHashValue(paramTy.String()));
+            }
+        }
+        return hash;
+    }
+
     TopLevelDeclCache VisitTopLevel(AST::Decl& decl)
     {
         (void)map.emplace(decl.rawMangleName, &decl);
@@ -460,7 +476,8 @@ struct ImportPackageWalker {
                 ret.extends.push_back(Sema::GetTypeRawMangleName(parent->GetTy()));
             }
         }
-        ret.instVarHash = decl.hash.instVar;
+        auto enumDecl = DynamicCast<EnumDecl>(&decl);
+        ret.instVarHash = enumDecl ? HashEnumPayloads(*enumDecl) : decl.hash.instVar;
         for (auto member : GetMembers(decl)) {
             // some compiler-added decls do not have raw mangle name, skip them
             if (member->rawMangleName.empty()) {
