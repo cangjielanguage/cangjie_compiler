@@ -274,6 +274,9 @@ public:
     static PollutionResult Get(PollutionAnalyseArgs&& args);
 
 private:
+    using BodyUsers = std::set<Ptr<const AST::Decl>>;
+    BodyUsers GetDirectUsers(const AST::Decl& decl) const;
+    BodyUsers CollectConstructorDependencies(const AST::Decl& decl) const;
     void AddToPollutedDecls(const AST::Decl& decl);
 
     // Propagate pollution for added decl, which can be either:
@@ -306,6 +309,7 @@ private:
     // 2) a member VarDecl, FuncDecl, PropDecl. In this case, we assume the parent decl has been handled
     void PollutionForChangedNonTypeDecl(const CommonChange& c);
 
+    void PolluteExtendedType(const AST::ExtendDecl& decl);
     void PollutionForBodyChangedDecl(const AST::Decl& decl);
 
     void PollutionForSigChangedDecl(const AST::Decl& decl);

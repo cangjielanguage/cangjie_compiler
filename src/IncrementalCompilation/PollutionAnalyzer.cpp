@@ -16,9 +16,65 @@ using namespace Cangjie;
 using namespace Cangjie::AST;
 using namespace Cangjie::IncrementalCompilation;
 
-namespace {
+PollutionAnalyzer::BodyUsers PollutionAnalyzer::GetDirectUsers(const Decl& decl) const
+{
+    BodyUsers users;
+    for (auto index : {ChangePollutedMap::Idx::BODY, ChangePollutedMap::Idx::API}) {
+        const auto& uses = p.directUses[index];
+        auto found = uses.find(decl.rawMangleName);
+        if (found != uses.end()) {
+            users.insert(found->second.begin(), found->second.end());
+        }
+    }
+    return users;
+}
 
-} // namespace
+// Return true for a non-static variable declared in a nominal type, excluding enum constructors.
+static bool IsInstanceField(const Decl& decl)
+{
+    return decl.astKind == ASTKind::VAR_DECL && decl.outerDecl && decl.outerDecl->IsNominalDecl() &&
+        !decl.TestAnyAttr(Attribute::STATIC, Attribute::ENUM_CONSTRUCTOR);
+}
+
+// Walk up cached references from a changed factory, then keep only paths reached
+// from constructors or instance initializers. A body-only change need not invalidate
+// the API of a constructor or any unrelated caller.
+PollutionAnalyzer::BodyUsers PollutionAnalyzer::CollectConstructorDependencies(const Decl& decl) const
+{
+    if (!decl.IsFunc() || decl.rawMangleName.empty()) {
+        return {};
+    }
+    std::unordered_map<Ptr<const Decl>, BodyUsers> dependencies;
+    std::vector<Ptr<const Decl>> pending{&decl};
+    std::vector<Ptr<const Decl>> roots;
+    while (!pending.empty()) {
+        auto current = pending.back();
+        pending.pop_back();
+        for (auto user : GetDirectUsers(*current)) {
+            if (IsStaticInitializer(*user) || user->TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
+                continue;
+            }
+            if (IsInstanceConstructor(*user) || IsInstanceField(*user)) {
+                roots.push_back(user);
+            } else if (!user->IsFunc() || user->rawMangleName.empty()) {
+                continue;
+            } else if (!dependencies.count(user) && user != &decl) {
+                pending.push_back(user);
+            }
+            dependencies[user].insert(current);
+        }
+    }
+    BodyUsers affected;
+    while (!roots.empty()) {
+        auto user = roots.back();
+        roots.pop_back();
+        if (affected.insert(user).second) {
+            auto& callees = dependencies[user];
+            roots.insert(roots.end(), callees.begin(), callees.end());
+        }
+    }
+    return affected;
+}
 
 void TypeMap::CollectImportedDeclExtraRelation(const AST::Decl& decl)
 {
@@ -560,6 +616,28 @@ void PollutionAnalyzer::PollutionForChangedNonTypeDecl(const CommonChange& c)
     }
 }
 
+void PollutionAnalyzer::PolluteExtendedType(const ExtendDecl& decl)
+{
+    auto name = GetExtendedTypeRawMangleName(decl);
+    if (!name) {
+        return;
+    }
+    auto it = mangled2Decl.find(*name);
+    if (it != mangled2Decl.end()) {
+        if (auto type = DynamicCast<const InheritableDecl*>(it->second)) {
+            PollutionForBodyChangedDecl(*type);
+        }
+        return;
+    }
+    // Primitive and built-in types have no declaration. Recheck their extensions instead.
+    for (auto extend : t.GetAllExtendsOfType(*name)) {
+        auto found = mangled2Decl.find(extend);
+        if (found != mangled2Decl.end()) {
+            AddToPollutedDecls(*found->second);
+        }
+    }
+}
+
 void PollutionAnalyzer::PollutionForBodyChangedDecl(const Decl& decl)
 {
     if (auto type = DynamicCast<InheritableDecl*>(&decl)) {
@@ -570,27 +648,7 @@ void PollutionAnalyzer::PollutionForBodyChangedDecl(const Decl& decl)
 
         // propagate the extended type if the type changed is an ExtendDecl
         if (auto extendDecl = DynamicCast<const ExtendDecl*>(&decl)) {
-            if (auto extendedTypeRawMangleName = GetExtendedTypeRawMangleName(*extendDecl)) {
-                // Serveral cases here:
-                // 1) the extended type is a user-defined type which have proper raw mangle name, then
-                //    we can find the type decl in the `mangled2Decl` map and pollute it
-                // 2) the extended type is a primitive type (Int64, Boolean, etc) or built-in type (CPointer, CString),
-                //    which don't have a type decl. In this case, we manually find and pollute all other ExtendDecls
-                //    that extends this type
-                if (auto it = mangled2Decl.find(*extendedTypeRawMangleName); it != mangled2Decl.cend()) {
-                    if (auto inheritableDecl = DynamicCast<const InheritableDecl*>(it->second)) {
-                        PollutionForBodyChangedDecl(*inheritableDecl);
-                    }
-                } else {
-                    for (auto extend : t.GetAllExtendsOfType(*extendedTypeRawMangleName)) {
-                        if (auto itt = mangled2Decl.find(extend); itt != mangled2Decl.cend()) {
-                            auto extendOfBuiltinDecl = StaticCast<ExtendDecl*>(itt->second);
-                            AddToPollutedDecls(*extendOfBuiltinDecl);
-                        }
-                    }
-                }
-            }
-
+            PolluteExtendedType(*extendDecl);
             // Specially, for direct extends, since we merge them into one when calculating the raw mangle name and
             // hash, so we have to manually pollute all other same direct extends
             AdditionPollutionForBodyChangedExtendDecl(*extendDecl);
@@ -636,6 +694,13 @@ void PollutionAnalyzer::PollutionForBodyChangedDecl(const Decl& decl)
             PollutionForSrcUseChangedDecl(decl);
         }
         PolluteCHIROptAffectDecl(decl);
+
+        for (auto user : CollectConstructorDependencies(decl)) {
+            AddToPollutedDecls(*user);
+            if (IsInstanceField(*user)) {
+                PolluteToConstructors(*user->outerDecl);
+            }
+        }
 
         // propagate to constructors for member variables
         if (decl.outerDecl && !decl.TestAttr(Attribute::STATIC)) {

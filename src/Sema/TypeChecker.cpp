@@ -2305,6 +2305,9 @@ void TypeChecker::TypeCheckerImpl::TypeCheck(ASTContext& ctx, Package& pkg)
         TypeCheckImportedGenericMember(ctx);
     }
 
+    // A constructor can call a helper declared later, including in another file.
+    CheckPendingConstructorCalls();
+
     // For lsp, need to find the target of all macrocalls, include case: var a = call(@M(1)).
     std::function<VisitAction(Ptr<Node>)> visitMacrocall = [this, &visitMacrocall, &ctx](
                                                                Ptr<Node> curNode) -> VisitAction {
