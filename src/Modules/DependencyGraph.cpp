@@ -24,6 +24,48 @@
 using namespace Cangjie;
 using namespace AST;
 
+namespace {
+// Collect dependencies introduced by macro-package re-exports (issue #2106).
+void CollectReExportDependencies(CjoManager& cjoManager,
+    const std::unordered_map<std::string, std::unordered_set<std::string>>& pkgReExportMap,
+    const Ptr<AST::PackageDecl>& pkgDecl, std::vector<Ptr<AST::PackageDecl>>& packageDecls,
+    std::unordered_set<Ptr<AST::PackageDecl>>& collected, std::queue<Ptr<AST::PackageDecl>>& tmpQueue)
+{
+    // Re-export collection rules:
+    // 1. Only macro packages participate: when a macro package re-exports
+    //    another package via `public import`, the re-exported package's
+    //    declarations must also be collected for macro expansion.
+    // 2. If the re-export target is itself a macro package, it is pushed to
+    //    tmpQueue so its own re-exports are expanded transitively (BFS); if
+    //    it is a regular package, it is added to packageDecls once and not
+    //    queued.
+    // 3. `collected` deduplicates every package before enqueueing. Mutual
+    //    re-exports between macro packages (a re-exports b and b re-exports
+    //    a) would otherwise keep the queue growing forever and spin the
+    //    compiler without any diagnostic; with dedup each package is visited
+    //    exactly once.
+    auto iter = pkgReExportMap.find(pkgDecl->srcPackage->fullPackageName);
+    if (iter == pkgReExportMap.end()) {
+        return;
+    }
+    for (auto& reExportPackageName : iter->second) {
+        auto reExportPkgDecl = cjoManager.GetPackageDecl(reExportPackageName);
+        CJC_NULLPTR_CHECK(reExportPkgDecl);
+        if (!collected.emplace(reExportPkgDecl).second) {
+            // Drop packages seen before. Re-export cycles between macro packages
+            // (a re-exports b and b re-exports a) would otherwise keep the queue
+            // growing forever and spin the compiler without any diagnostic.
+            continue;
+        }
+        if (reExportPkgDecl->srcPackage->isMacroPackage) {
+            tmpQueue.push(reExportPkgDecl);
+        } else {
+            packageDecls.emplace_back(reExportPkgDecl);
+        }
+    }
+}
+} // namespace
+
 const std::vector<Ptr<AST::PackageDecl>>& ImportManager::DependencyGraph::GetDirectDependencyPackageDecls(
     const std::string& fullPackageName)
 {
@@ -47,19 +89,8 @@ const std::vector<Ptr<AST::PackageDecl>>& ImportManager::DependencyGraph::GetDir
         if (auto [_, succ] = collected.emplace(pkgDecl); succ) {
             packageDecls.emplace_back(pkgDecl);
         }
-        if (!pkgDecl->srcPackage->isMacroPackage) {
-            continue;
-        }
-        for (auto& reExportPackageName : pkgReExportMap[pkgDecl->srcPackage->fullPackageName]) {
-            auto reExportPkgDecl = cjoManager.GetPackageDecl(reExportPackageName);
-            CJC_NULLPTR_CHECK(reExportPkgDecl);
-            if (!reExportPkgDecl->srcPackage->isMacroPackage && collected.count(reExportPkgDecl) == 0) {
-                packageDecls.emplace_back(reExportPkgDecl);
-                collected.emplace(reExportPkgDecl);
-            } else if (reExportPkgDecl->srcPackage->isMacroPackage) {
-                tmpQueue.push(reExportPkgDecl);
-                collected.emplace(reExportPkgDecl);
-            }
+        if (pkgDecl->srcPackage->isMacroPackage) {
+            CollectReExportDependencies(cjoManager, pkgReExportMap, pkgDecl, packageDecls, collected, tmpQueue);
         }
     }
     auto [cacheIter1, _] = cacheDirectDependencyPackageDecls.emplace(fullPackageName, std::move(packageDecls));
