@@ -788,8 +788,9 @@ Ptr<FuncDecl> GIM::GenericInstantiationManagerImpl::FindImplFuncForAbstractFunc(
         typeManager.GetOverrideResolver().GetInstMemberFuncWithInstTy(ty.Ty(), fd.identifier);
     // The returned function list is matched only by identifier; functions in 'funcs' are not overrides
     // of each other, only possibly overloads.
+    const auto arity = GetGeneralDecl(fd)->GetGenericsCount();
     for (MemberFuncWithInstTys func : funcs) {
-        if (!func.first) {
+        if (!func.first || GetGeneralDecl(*func.first)->GetGenericsCount() != arity) {
             continue;
         }
         bool isInDiffDecl = func.first->outerDecl != GetGeneralDecl(*fd.outerDecl, true);

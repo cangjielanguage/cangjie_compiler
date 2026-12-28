@@ -69,18 +69,86 @@ private:
     bool FindRealResult(const Node& node, bool isSetter, std::vector<Ptr<Decl>>& results,
         std::multimap<Position, Ptr<Decl>>& resultsMap, bool isInDeclBody);
 
-    std::vector<std::pair<Ptr<Decl>, Ptr<InterfaceTy>>> resultsWithInstTyV;
+    struct InterfaceCandidate {
+        Ptr<Decl> decl;
+        Ptr<Ty> type;
+        bool inheritedDefault{false};
+    };
+    std::vector<InterfaceCandidate> interfaceCandidates;
+
+    // Each ancestor introduces its own formal parameters. Resolve them with the
+    // instantiated superclass, including reordered and nested type arguments.
+    TypeSubst GetReceiverSubst(DataTy declaredTy, DataTy actualTy)
+    {
+        auto subst = GenerateTypeMappingByTy(declaredTy, actualTy);
+        std::unordered_set<Ptr<Decl>> visited;
+        auto current = DynamicCast<ClassTy*>(declaredTy);
+        while (current && visited.emplace(current->decl).second) {
+            auto parent = current->GetSuperClassTy();
+            if (!parent || !parent->decl) {
+                break;
+            }
+            auto concrete = typeManager.GetInstantiatedTy(parent, subst);
+            auto mapping = GenerateTypeMappingByTy(parent->decl->DataTy(), concrete);
+            subst.insert(mapping.begin(), mapping.end());
+            current = parent;
+        }
+        return subst;
+    }
+
+    void MarkInheritedDefaults(DataTy declaredTy, DataTy actualTy)
+    {
+        if (interfaceCandidates.empty()) {
+            return;
+        }
+        // Compare existing implementations with new interface members using the actual type arguments.
+        auto subst = GetReceiverSubst(declaredTy, actualTy);
+        for (auto& candidate : interfaceCandidates) {
+            if (!candidate.decl || !candidate.decl->IsFuncOrProp() || candidate.decl->TestAttr(Attribute::ABSTRACT)) {
+                continue;
+            }
+            candidate.inheritedDefault = true;
+            if (!subst.empty()) {
+                candidate.type = typeManager.GetInstantiatedTy(candidate.type, subst);
+            }
+        }
+    }
+
+    bool ResolveCandidateType(size_t i, Ptr<Decl> inResult, Ptr<Decl> newDecl, Ptr<InterfaceTy> parentTy,
+        Ptr<Ty>& inResultOuter)
+    {
+        if (i < interfaceCandidates.size() && interfaceCandidates[i].decl == inResult) {
+            inResultOuter = interfaceCandidates[i].type;
+            // A method with a different number of type parameters remains an overload.
+            return interfaceCandidates[i].inheritedDefault &&
+                inResult->GetGenericsCount() == newDecl->GetGenericsCount();
+        }
+        if (inResult->outerDecl->astKind == ASTKind::EXTEND_DECL &&
+            !typeManager.IsSubtype(inResultOuter, parentTy)) {
+            // If the decl in results is from extend, we need to check whether the outer type of decl in results
+            // is subtype of parentTy. If not, we need to get the instantiated type of the outer type of decl in
+            // results.
+            auto extendTy = inResult->outerDecl->DataTy();
+            auto extendedDecl = Ty::GetDeclPtrOfTy(extendTy);
+            if (extendedDecl) {
+                auto mappingExtendWithDecl = GenerateTypeMappingByTy(extendTy, extendedDecl->DataTy());
+                inResultOuter = typeManager.GetInstantiatedTy(inResultOuter, mappingExtendWithDecl);
+            }
+        }
+        return false;
+    }
+
     void InsertResultsWithInstTy(size_t idx, Ptr<Decl> d, Ptr<InterfaceTy> interfaceTy)
     {
-        if (idx >= resultsWithInstTyV.size()) {
-            resultsWithInstTyV.resize(idx + 1);
+        if (idx >= interfaceCandidates.size()) {
+            interfaceCandidates.resize(idx + 1);
         }
-        resultsWithInstTyV[idx] = std::make_pair(d, interfaceTy);
+        interfaceCandidates[idx] = {d, interfaceTy};
     }
     void SwapResultsWithInstTy(size_t oldIdx, size_t newIdx, Ptr<Decl> d, Ptr<InterfaceTy> interfaceTy)
     {
-        if (oldIdx < resultsWithInstTyV.size()) {
-            resultsWithInstTyV.erase(resultsWithInstTyV.begin() + static_cast<long>(oldIdx));
+        if (oldIdx < interfaceCandidates.size()) {
+            interfaceCandidates.erase(interfaceCandidates.begin() + static_cast<long>(oldIdx));
         }
         InsertResultsWithInstTy(newIdx, d, interfaceTy);
     }
@@ -199,6 +267,16 @@ void LookUpImpl::FieldLookupExtend(
             }
         }
     }
+    // Only defaults already provided by the extended type take precedence. Defaults from
+    // distinct extensions must still compete with each other.
+    if (!orderExtends.empty() && !interfaceCandidates.empty()) {
+        auto receiver = info.baseTy.Ty();
+        if (!receiver || Ty::GetDeclPtrOfTy(receiver) != Ty::GetDeclPtrOfTy(ty)) {
+            receiver = ty;
+        }
+        MarkInheritedDefaults(ty, receiver);
+        ty = receiver;
+    }
     results.insert(results.end(), extendFuncs.begin(), extendFuncs.end());
     // For interface functions found in different extend's inherited interfaces, add them to results when:
     // 1. interface function is not shadowed by already found instance functions.
@@ -224,7 +302,7 @@ void LookUpImpl::FieldLookupExtend(
     }
 }
 
-void LookUpImpl::ResolveOverrideOrShadow(std::vector<Ptr<Decl>>& results, Decl& decl, Ptr<InterfaceTy> parentTy)
+static void RemoveOverriddenAbstractProperties(std::vector<Ptr<Decl>>& results, const Decl& decl)
 {
     if (decl.astKind == ASTKind::PROP_DECL && !decl.TestAttr(Attribute::ABSTRACT)) {
         // Only a same-modal prop replaces an abstract candidate; props with different modals are overloads.
@@ -237,6 +315,11 @@ void LookUpImpl::ResolveOverrideOrShadow(std::vector<Ptr<Decl>>& results, Decl& 
             return !pd || TypeManager::GetThisParamMode(*pd) == declMode;
         });
     }
+}
+
+void LookUpImpl::ResolveOverrideOrShadow(std::vector<Ptr<Decl>>& results, Decl& decl, Ptr<InterfaceTy> parentTy)
+{
+    RemoveOverriddenAbstractProperties(results, decl);
     for (size_t i = 0; i < results.size(); ++i) {
         // Caller guarantees 'decl' must be func or prop.
         if (results[i] == nullptr ||
@@ -248,21 +331,11 @@ void LookUpImpl::ResolveOverrideOrShadow(std::vector<Ptr<Decl>>& results, Decl& 
         auto inResult = RawStaticCast<Decl*>(results[i]);
         auto inResMode = TypeManager::HasThisParam(*inResult) ? TypeManager::GetThisParamMode(*inResult) : ModalInfo{};
         Ptr<Ty> inResultOuter = inResult->outerDecl->DataTy();
-        if (resultsWithInstTyV.size() > i && resultsWithInstTyV[i].second) {
-            inResultOuter = resultsWithInstTyV[i].second;
-        } else if (inResult->outerDecl->astKind == ASTKind::EXTEND_DECL &&
-            !typeManager.IsSubtype(inResultOuter, parentTy)) {
-            // If the decl in results is from extend, we need to check whether the outer type of decl in results
-            // is subtype of parentTy. If not, we need to get the instantiated type of the outer type of decl in
-            // results.
-            auto extendTy = inResult->outerDecl->DataTy();
-            auto extendedDecl = Ty::GetDeclPtrOfTy(extendTy);
-            if (extendedDecl) {
-                auto mappingExtendWithDecl = GenerateTypeMappingByTy(extendTy, extendedDecl->DataTy());
-                inResultOuter = typeManager.GetInstantiatedTy(inResultOuter, mappingExtendWithDecl);
-            }
+        // A second path to the same default must preserve its priority.
+        bool inheritedDefault = ResolveCandidateType(i, inResult, newDecl, parentTy, inResultOuter);
+        if (inheritedDefault && inResult == newDecl && inResultOuter == parentTy) {
+            return;
         }
-
         if (!typeManager.PairIsOverrideOrImpl(*inResult, *newDecl, inResultOuter, inResMode, parentTy, newDeclMode) &&
             !typeManager.PairIsOverrideOrImpl(*newDecl, *inResult, parentTy, newDeclMode, inResultOuter, inResMode)) {
             continue;
@@ -273,7 +346,7 @@ void LookUpImpl::ResolveOverrideOrShadow(std::vector<Ptr<Decl>>& results, Decl& 
             results.erase(results.begin() + static_cast<long>(i));
             SwapResultsWithInstTy(i, results.size(), &decl, parentTy);
             results.emplace_back(&decl);
-        } else if (typeManager.IsSubtype(inResultOuter, parentTy) ||
+        } else if (inheritedDefault || typeManager.IsSubtype(inResultOuter, parentTy) ||
             (newDecl->TestAttr(Attribute::ABSTRACT) && !inResult->TestAttr(Attribute::ABSTRACT))) {
             // Do nothing. Reserved inResult.
         } else {
@@ -455,6 +528,7 @@ std::vector<Ptr<Decl>> LookUpImpl::FieldLookup(Ptr<Decl> decl, const std::string
     if (!decl) {
         return results;
     }
+    interfaceCandidates.clear();
     // All method from common type are moved to specific one
     // So looking up method in specific type
     decl = GetSpecificDecl<Decl>(decl);
