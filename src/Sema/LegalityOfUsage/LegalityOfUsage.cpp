@@ -24,6 +24,89 @@ namespace Cangjie {
 using namespace AST;
 
 namespace {
+const ArrayLit* GetFinalVariadicPack(const Node& node)
+{
+    auto call = DynamicCast<const CallExpr*>(&node);
+    if (!call || call->callKind != CallKind::CALL_VARIADIC_FUNCTION || !call->GetTy().IsCorrect()) {
+        return nullptr;
+    }
+    auto expanded = DynamicCast<const CallExpr*>(call->desugarExpr.get());
+    if (!expanded || expanded->sourceExpr != call) {
+        return nullptr;
+    }
+    // A subsequent desugaring may have moved arguments out of this call.
+    const FuncArg* pack = nullptr;
+    for (const auto& arg : expanded->args) {
+        if (!arg || !arg->name.Empty()) {
+            break;
+        }
+        pack = arg.get();
+    }
+    return pack ? DynamicCast<const ArrayLit*>(pack->expr.get()) : nullptr;
+}
+
+const Generic* GetLexicalGeneric(const Node& node)
+{
+    if (auto body = DynamicCast<const FuncBody*>(&node)) {
+        return body->generic.get();
+    }
+    auto decl = DynamicCast<const Decl*>(&node);
+    return decl ? decl->generic.get() : nullptr;
+}
+
+bool HasUnboundEnumArgument(const Node& node, const std::vector<const Generic*>& scopes)
+{
+    auto expr = DynamicCast<const NameReferenceExpr*>(&node);
+    if (!expr || !expr->GetTy().IsCorrect() || !expr->GetTy()->IsEnum()) {
+        return false;
+    }
+    auto target = expr->GetTarget();
+    if (!target || !target->TestAttr(Attribute::ENUM_CONSTRUCTOR) || !target->GetGeneric()) {
+        return false;
+    }
+    for (auto ty : expr->GetTy()->GetGenericTyArgs()) {
+        auto generic = DynamicCast<GenericsTy*>(ty.Ty());
+        if (!generic || !generic->decl) {
+            continue;
+        }
+        auto binds = [generic](const Generic* scope) {
+            return std::any_of(scope->typeParameters.begin(), scope->typeParameters.end(),
+                [generic](const auto& param) { return param.get() == generic->decl; });
+        };
+        if (std::none_of(scopes.begin(), scopes.end(), binds)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CheckFinalVariadicEnumArguments(Package& pkg, DiagnosticEngine& diag)
+{
+    std::vector<const Generic*> scopes;
+    std::unordered_set<const Node*> packs;
+    size_t packDepth = 0;
+    Walker(&pkg, [&](Ptr<Node> node) {
+        if (auto scope = GetLexicalGeneric(*node)) {
+            scopes.emplace_back(scope);
+        }
+        if (auto pack = GetFinalVariadicPack(*node)) {
+            packs.insert(pack);
+        }
+        packDepth += packs.count(node.get());
+        if (packDepth != 0 && HasUnboundEnumArgument(*node, scopes)) {
+            diag.Diagnose(*node, DiagKind::sema_generic_type_without_type_argument);
+            return VisitAction::SKIP_CHILDREN;
+        }
+        return VisitAction::WALK_CHILDREN;
+    }, [&](Ptr<Node> node) {
+        packDepth -= packs.erase(node.get());
+        if (GetLexicalGeneric(*node)) {
+            scopes.pop_back();
+        }
+        return VisitAction::KEEP_DECISION;
+    }).Walk();
+}
+
 bool IsImplicitDefaultArgument(const Node& node)
 {
     return node.astKind == ASTKind::FUNC_ARG && node.TestAttr(Attribute::HAS_INITIAL);
@@ -144,6 +227,7 @@ void PropagateCaptures(Node& root)
 void TypeChecker::TypeCheckerImpl::CheckLegalityOfUsage(ASTContext& ctx, AST::Package& pkg)
 {
     Utils::ProfileRecorder recorder("Post TypeCheck", "CheckLegalityOfUsage");
+    CheckFinalVariadicEnumArguments(pkg, diag);
     // Check whether value type decl contains value type recursive dependency.
     {
         Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckValueTypeRecursive");
@@ -194,10 +278,8 @@ void TypeChecker::TypeCheckerImpl::CheckLegalityOfUsage(ASTContext& ctx, AST::Pa
         Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckAllInvocationHasImpl");
         CheckAllInvocationHasImpl(ctx, pkg);
     }
-    {
-        Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckSubscriptLegality");
-        CheckSubscriptLegality(pkg);
-    }
+    Utils::ProfileRecorder phase("CheckLegalityOfUsage", "CheckSubscriptLegality");
+    CheckSubscriptLegality(pkg);
 }
 
 void TypeChecker::TypeCheckerImpl::CheckStaticMemberWithGeneric(
