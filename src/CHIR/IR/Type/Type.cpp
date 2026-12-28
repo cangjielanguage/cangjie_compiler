@@ -25,6 +25,72 @@
 using namespace Cangjie::CHIR;
 
 namespace {
+// A null equality output requires an immediate match. Otherwise, keep conditions involving
+// unknown argument types so the caller can decide applicability in its own generic context.
+bool MatchTypePattern(const Type& pattern, const Type& actual,
+    std::unordered_map<const GenericType*, Type*>& mapping,
+    std::vector<std::pair<Type*, Type*>>* equalities = nullptr)
+{
+    if (auto generic = Cangjie::DynamicCast<const GenericType*>(&pattern)) {
+        auto [it, inserted] = mapping.emplace(generic, const_cast<Type*>(&actual));
+        if (inserted || it->second == &actual) {
+            return true;
+        }
+        if (equalities == nullptr || (!it->second->IsGenericRelated() && !actual.IsGenericRelated())) {
+            return false;
+        }
+        equalities->emplace_back(it->second, const_cast<Type*>(&actual));
+        return true;
+    }
+    if (&pattern == &actual) {
+        return true;
+    }
+    if (actual.IsGeneric()) {
+        if (equalities == nullptr) {
+            return false;
+        }
+        // Keep the source pattern: extracting its parameters is deferred until actual is known.
+        equalities->emplace_back(const_cast<Type*>(&actual), const_cast<Type*>(&pattern));
+        return true;
+    }
+    if (pattern.GetTypeKind() != actual.GetTypeKind() || !(pattern.GetModalInfo() == actual.GetModalInfo())) {
+        return false;
+    }
+    if (auto custom = Cangjie::DynamicCast<const CustomType*>(&pattern)) {
+        if (custom->GetCustomTypeDef() != Cangjie::StaticCast<const CustomType&>(actual).GetCustomTypeDef()) {
+            return false;
+        }
+    }
+    if (auto array = Cangjie::DynamicCast<const VArrayType*>(&pattern)) {
+        if (array->GetSize() != Cangjie::StaticCast<const VArrayType&>(actual).GetSize()) {
+            return false;
+        }
+    }
+    if (auto array = Cangjie::DynamicCast<const RawArrayType*>(&pattern)) {
+        if (array->GetDims() != Cangjie::StaticCast<const RawArrayType&>(actual).GetDims()) {
+            return false;
+        }
+    }
+    if (auto function = Cangjie::DynamicCast<const FuncType*>(&pattern)) {
+        auto& actualFunction = Cangjie::StaticCast<const FuncType&>(actual);
+        if (function->IsCFunc() != actualFunction.IsCFunc() ||
+            function->HasVarArg() != actualFunction.HasVarArg()) {
+            return false;
+        }
+    }
+    auto patternArgs = pattern.GetTypeArgs();
+    auto actualArgs = actual.GetTypeArgs();
+    if (patternArgs.size() != actualArgs.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < patternArgs.size(); ++i) {
+        if (!MatchTypePattern(*patternArgs[i], *actualArgs[i], mapping, equalities)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool IsCopyableInterfaceDef(ClassDef& def)
 {
     if (IsExpectedCustomType(*def.GetType(), Cangjie::CORE_PACKAGE_NAME, std::string(Cangjie::COPY_NAME))) {
@@ -55,12 +121,7 @@ bool MatchesCopyableExtension(const ExtendDef& extend, Type& type, CHIRBuilder& 
     }
     for (const auto& [param, arg] : typeArgs) {
         for (auto bound : param->GetUpperBounds()) {
-            auto boundType = bound->StripAllRefs();
-            if (IsExpectedCustomType(*boundType, Cangjie::CORE_PACKAGE_NAME, std::string(Cangjie::COPY_NAME))) {
-                if (!arg->IsCopyable(builder)) {
-                    return false;
-                }
-            } else if (!arg->IsEqualOrSubTypeOf(*ReplaceRawGenericArgType(*bound, typeArgs, builder), builder)) {
+            if (!arg->IsEqualOrSubTypeOf(*ReplaceRawGenericArgType(*bound, typeArgs, builder), builder)) {
                 return false;
             }
         }
@@ -228,7 +289,7 @@ bool Type::IsCopyable(CHIRBuilder& builder) const
     if (def->IsCopyable()) {
         return true;
     }
-    for (auto extend : def->GetExtends()) {
+    for (auto extend : def->GetDeclaredExtends()) {
         if (!ImplementsCopyable(*extend)) {
             continue;
         }
@@ -350,15 +411,98 @@ bool Type::operator==(const Type& other) const
     return kind == other.kind && argTys == other.argTys && modal == other.modal;
 }
 
-const std::vector<ExtendDef*>& Type::GetExtends(CHIRBuilder* builder) const
+bool ExtendInfo::IsApplicable(CHIRBuilder& builder,
+    std::set<std::pair<const Type*, const Type*>>* visited) const
 {
-#ifndef NDEBUG
-    (void)builder;
-    CJC_ABORT();
-#else
-    // just for release cjc, it's not expected to go here
-    return StaticCast<const BuiltinType*>(this)->GetExtends(builder);
-#endif
+    // GetCandidateExtends retains only equalities unresolved after generic substitution.
+    // All equalities and generic bounds must be proved to be applicable.
+    // False means "not proved applicable"; unresolved candidates may still match after instantiation.
+    if (!typeEqualities.empty()) {
+        return false;
+    }
+    for (const auto& [subject, bounds] : genericConstraints) {
+        for (auto bound : bounds) {
+            std::set<std::pair<const Type*, const Type*>> path = visited ? *visited :
+                std::set<std::pair<const Type*, const Type*>>{};
+            if (!subject->IsEqualOrSubTypeOf(*bound, builder, &path)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::vector<ExtendInfo> Type::GetCandidateExtends(CHIRBuilder& builder,
+    std::set<std::pair<const Type*, const Type*>>* visited) const
+{
+    std::vector<ExtendInfo> result;
+    auto actual = GetDataType(builder);
+    for (auto extend : GetDeclaredExtends(&builder)) {
+        ExtendInfo info;
+        info.extendDef = extend;
+        std::vector<std::pair<Type*, Type*>> pendingEqualities;
+        if (!MatchTypePattern(*extend->GetExtendedType(), *actual, info.genericTypeMap, &pendingEqualities)) {
+            continue;
+        }
+        bool impossible = false;
+        // Finish matching before substitution, since later arguments can complete the mapping.
+        for (const auto& [left, right] : pendingEqualities) {
+            auto actualLeft = ReplaceRawGenericArgType(*left, info.genericTypeMap, builder);
+            auto actualRight = ReplaceRawGenericArgType(*right, info.genericTypeMap, builder);
+            if (actualLeft == actualRight) {
+                continue;
+            }
+            if (!actualLeft->IsGenericRelated() && !actualRight->IsGenericRelated()) {
+                impossible = true;
+                break;
+            }
+            info.typeEqualities.emplace_back(actualLeft, actualRight);
+        }
+        for (auto parameter : extend->GetGenericTypeParams()) {
+            auto subject = ReplaceRawGenericArgType(*parameter, info.genericTypeMap, builder);
+            for (auto upper : parameter->GetUpperBounds()) {
+                auto bound = ReplaceRawGenericArgType(*upper, info.genericTypeMap, builder);
+                if (!subject->IsGenericRelated() && !bound->IsGenericRelated()) {
+                    std::set<std::pair<const Type*, const Type*>> path = visited ? *visited :
+                        std::set<std::pair<const Type*, const Type*>>{};
+                    if (!subject->IsEqualOrSubTypeOf(*bound, builder, &path)) {
+                        impossible = true;
+                        break;
+                    }
+                }
+                auto& bounds = info.genericConstraints[subject];
+                if (std::find(bounds.begin(), bounds.end(), bound) == bounds.end()) {
+                    bounds.emplace_back(bound);
+                }
+            }
+            if (impossible) {
+                break;
+            }
+        }
+        if (!impossible) {
+            result.emplace_back(std::move(info));
+        }
+    }
+    return result;
+}
+
+std::vector<ApplicableExtendInfo> Type::GetApplicableExtends(CHIRBuilder& builder,
+    std::set<std::pair<const Type*, const Type*>>* visited) const
+{
+    std::vector<ApplicableExtendInfo> result;
+    for (auto& info : GetCandidateExtends(builder, visited)) {
+        if (info.IsApplicable(builder, visited)) {
+            result.push_back({info.extendDef, std::move(info.genericTypeMap)});
+        }
+    }
+    return result;
+}
+
+const std::vector<ExtendDef*>& Type::GetDeclaredExtends([[maybe_unused]] CHIRBuilder* builder) const
+{
+    // Types with registered extensions override this accessor.
+    static const std::vector<ExtendDef*> noExtends;
+    return noExtends;
 }
 
 std::vector<ClassType*> Type::GetSuperTypesRecusively([[maybe_unused]] CHIRBuilder& builder,
@@ -536,9 +680,9 @@ std::vector<Type*> CustomType::GetGenericArgs() const
     return argTys;
 }
 
-const std::vector<ExtendDef*>& CustomType::GetExtends([[maybe_unused]]CHIRBuilder* builder) const
+const std::vector<ExtendDef*>& CustomType::GetDeclaredExtends([[maybe_unused]]CHIRBuilder* builder) const
 {
-    return GetCustomTypeDef()->GetExtends();
+    return GetCustomTypeDef()->GetDeclaredExtends();
 }
 
 std::pair<Type*, bool> CustomType::GetInstMemberTypeByPathCheckingReadOnly(
@@ -632,11 +776,8 @@ std::vector<Type*> CustomType::GetInstantiatedMemberTys(CHIRBuilder& builder)
 std::vector<Function*> CustomType::GetDeclareAndExtendMethods(CHIRBuilder& builder) const
 {
     auto allMethods = def->GetMethods();
-    for (auto extendDef : def->GetExtends()) {
-        if (!IsEqualOrInstantiatedTypeOf(*extendDef->GetExtendedType(), builder)) {
-            continue;
-        }
-        auto m = extendDef->GetMethods();
+    for (const auto& extend : GetApplicableExtends(builder)) {
+        auto m = extend.extendDef->GetMethods();
         allMethods.insert(allMethods.end(), m.begin(), m.end());
     }
     return allMethods;
@@ -739,76 +880,6 @@ bool ClassType::IsDirectSuperTypeOf(Type& subType, CHIRBuilder& builder) const
     return false;
 }
 
-static void CollectGenericReplaceTable(
-    Type& mayBeGeneric, Type& instType, std::unordered_map<const GenericType*, Type*>& replaceTable)
-{
-    if (auto genericType = Cangjie::DynamicCast<const GenericType*>(&mayBeGeneric)) {
-        replaceTable.emplace(genericType, &instType);
-    } else {
-        auto genericTypeArgs = mayBeGeneric.GetTypeArgs();
-        auto instTypeArgs = instType.GetTypeArgs();
-        if (genericTypeArgs.size() != instTypeArgs.size()) {
-            /*
-             * need to choose right extend type, not all extend is suitable
-             * example:
-             * a enum type:
-             *   public enum OP<T>
-             * with extends as follow:
-             *   extend<T> OP<OP<T>>
-             *   extend<T> OP<T> <: I2<T>
-             *
-             * if we have inst type OP<Int64>, when traverse to the first extend, the args size are not same.
-             */
-            return;
-        }
-        for (size_t i = 0; i < genericTypeArgs.size(); ++i) {
-            CollectGenericReplaceTable(*genericTypeArgs[i], *instTypeArgs[i], replaceTable);
-        }
-    }
-}
-
-// return false if `extendedType` and `instCustomType` are not matched
-static bool CollectReplaceTableForExtendedType(Type& extendedType, Type& instCustomType,
-    std::unordered_map<const GenericType*, Type*>& replaceTable)
-{
-    auto instTypeArgs = instCustomType.GetTypeArgs();
-    auto genericTypeArgs = extendedType.GetTypeArgs();
-    if (instTypeArgs.size() != genericTypeArgs.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < genericTypeArgs.size(); ++i) {
-        if (auto genericTy = Cangjie::DynamicCast<GenericType*>(genericTypeArgs[i])) {
-            auto res = replaceTable.emplace(genericTy, instTypeArgs[i]);
-            // if generic type has been stored, but instantiated types are different, this extend def isn't expected
-            if (!res.second && res.first->second != instTypeArgs[i]) {
-#ifdef NDEBUG
-                return false;
-#else
-                CJC_ABORT();
-#endif
-            }
-        } else {
-            auto genericArgTy = Cangjie::DynamicCast<CustomType*>(genericTypeArgs[i]);
-            auto instArgTy = Cangjie::DynamicCast<CustomType*>(instTypeArgs[i]);
-            if (genericArgTy != nullptr && instArgTy == nullptr) {
-                return false;
-            }
-            if (genericArgTy == nullptr && instArgTy != nullptr) {
-                return false;
-            }
-            if (genericArgTy != nullptr && instArgTy != nullptr &&
-                genericArgTy->GetCustomTypeDef() != instArgTy->GetCustomTypeDef()) {
-                return false;
-            }
-            auto match = CollectReplaceTableForExtendedType(*genericTypeArgs[i], *instTypeArgs[i], replaceTable);
-            if (!match) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 Function* CustomType::GetExpectedFunc(const std::string& funcName, FuncType& funcType, bool isStatic,
     std::vector<Type*>& funcInstTypeArgs, CHIR::CHIRBuilder& builder, bool checkAbstractMethod)
 {
@@ -835,13 +906,12 @@ Function* CustomType::GetExpectedFunc(const std::string& funcName, FuncType& fun
     }
 
     // extend def
-    for (auto ex : GetCustomTypeDef()->GetExtends()) {
-        auto match = CollectReplaceTableForExtendedType(*ex->GetExtendedType(), *this, replaceTable);
-        if (!match) {
-            continue;
-        }
-        auto func = ex->GetExpectedFunc(
-            funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);
+    auto extends = GetApplicableExtends(builder);
+    for (const auto& extend : extends) {
+        auto extendMap = replaceTable;
+        extendMap.insert(extend.genericTypeMap.begin(), extend.genericTypeMap.end());
+        auto func = extend.extendDef->GetExpectedFunc(
+            funcName, funcType, isStatic, extendMap, funcInstTypeArgs, builder, checkAbstractMethod);
         if (func != nullptr) {
             return func;
         }
@@ -868,9 +938,9 @@ Function* CustomType::GetExpectedFunc(const std::string& funcName, FuncType& fun
     }
 
     // extend def's super interface
-    for (auto ex : GetCustomTypeDef()->GetExtends()) {
-        for (auto ty : ex->GetImplementedInterfaceTys()) {
-            auto superInterfaceTy = ReplaceRawGenericArgType(*ty, replaceTable, builder);
+    for (const auto& extend : extends) {
+        for (auto ty : extend.extendDef->GetImplementedInterfaceTys()) {
+            auto superInterfaceTy = ReplaceRawGenericArgType(*ty, extend.genericTypeMap, builder);
             auto func = StaticCast<ClassType*>(superInterfaceTy)->GetExpectedFunc(
                 funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
             if (func != nullptr) {
@@ -907,14 +977,13 @@ Type* CustomType::GetExactParentType(
     }
 
     // extend def
-    for (auto ex : GetCustomTypeDef()->GetExtends()) {
-        auto match = CollectReplaceTableForExtendedType(*ex->GetExtendedType(), *this, replaceTable);
-        if (!match) {
-            continue;
-        }
-        if (ex->GetExpectedFunc(
-            funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod)) {
-            return ReplaceRawGenericArgType(*ex->GetExtendedType(), replaceTable, builder);
+    auto extends = GetApplicableExtends(builder);
+    for (const auto& extend : extends) {
+        auto extendMap = replaceTable;
+        extendMap.insert(extend.genericTypeMap.begin(), extend.genericTypeMap.end());
+        if (extend.extendDef->GetExpectedFunc(
+            funcName, funcType, isStatic, extendMap, funcInstTypeArgs, builder, checkAbstractMethod)) {
+            return ReplaceRawGenericArgType(*extend.extendDef->GetExtendedType(), extendMap, builder);
         }
     }
 
@@ -941,9 +1010,9 @@ Type* CustomType::GetExactParentType(
     }
 
     // extend def's super interface
-    for (auto ex : GetCustomTypeDef()->GetExtends()) {
-        for (auto ty : ex->GetImplementedInterfaceTys()) {
-            auto superInterfaceTy = ReplaceRawGenericArgType(*ty, replaceTable, builder);
+    for (const auto& extend : extends) {
+        for (auto ty : extend.extendDef->GetImplementedInterfaceTys()) {
+            auto superInterfaceTy = ReplaceRawGenericArgType(*ty, extend.genericTypeMap, builder);
             auto result = StaticCast<ClassType*>(superInterfaceTy)->GetExactParentType(
                 funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
             if (result != nullptr) {
@@ -973,14 +1042,9 @@ std::vector<VTableSearchRes> CustomType::GetFuncIndexInVTable(
         return result;
     }
 
-    for (auto ex : GetCustomTypeDef()->GetExtends()) {
-        replaceTable.clear();
-        auto extendedTyGenericArgs = ex->GetExtendedType()->GetTypeArgs();
-        CJC_ASSERT(classInstArgs.size() == extendedTyGenericArgs.size());
-        for (size_t i = 0; i < classInstArgs.size(); ++i) {
-            CollectGenericReplaceTable(*extendedTyGenericArgs[i], *classInstArgs[i], replaceTable);
-        }
-        result = ex->GetFuncIndexInVTable(funcCallType, replaceTable, builder);
+    for (const auto& extend : GetApplicableExtends(builder)) {
+        auto extendMap = extend.genericTypeMap;
+        result = extend.extendDef->GetFuncIndexInVTable(funcCallType, extendMap, builder);
         if (!result.empty()) {
             return result;
         }
@@ -992,18 +1056,9 @@ std::vector<ClassType*> CustomType::CalculateExtendImplementedInterfaceTys(CHIRB
     std::set<std::pair<const Type*, const Type*>>* visited) const
 {
     std::vector<ClassType*> allParents;
-    for (auto extendDef : def->GetExtends()) {
-        std::set<std::pair<const Type*, const Type*>> visited2;
-        if (visited != nullptr) {
-            visited2 = *visited;
-        }
-        if (!IsEqualOrInstantiatedTypeOf(*extendDef->GetExtendedType(), builder, &visited2)) {
-            continue;
-        }
-        auto res = extendDef->GetExtendedType()->CalculateGenericTyMapping(*this);
-        CJC_ASSERT(res.first);
-        for (auto p : extendDef->GetImplementedInterfaceTys()) {
-            auto instParent = StaticCast<ClassType*>(ReplaceRawGenericArgType(*p, res.second, builder));
+    for (const auto& extend : GetApplicableExtends(builder, visited)) {
+        for (auto p : extend.extendDef->GetImplementedInterfaceTys()) {
+            auto instParent = StaticCast<ClassType*>(ReplaceRawGenericArgType(*p, extend.genericTypeMap, builder));
             allParents.emplace_back(instParent);
         }
     }
@@ -1263,16 +1318,16 @@ bool VArrayType::operator==(const Type& other) const
     return it && modal == it->modal && argTys == it->argTys && (size == it->size);
 }
 
-const std::vector<ExtendDef*>& CPointerType::GetExtends(CHIRBuilder* builder) const
+const std::vector<ExtendDef*>& CPointerType::GetDeclaredExtends(CHIRBuilder* builder) const
 {
     if (!GetElementType()->IsUnit()) {
         CJC_NULLPTR_CHECK(builder);
-        return builder->GetType<CPointerType>(builder->GetUnitTy())->GetExtends(builder);
+        return builder->GetType<CPointerType>(builder->GetUnitTy())->GetDeclaredExtends(builder);
     } else {
         if (!IsModal()) {
             return extends;
         }
-        return GetDataType(*builder)->GetExtends(builder);
+        return GetDataType(*builder)->GetDeclaredExtends(builder);
     }
 }
 
@@ -1453,49 +1508,11 @@ Type* GetFieldOfType(Type& baseTy, uint64_t index, CHIRBuilder& builder)
     return type;
 }
 
-static bool CalculateGenericTyMappingImpl(
-    const Type& instType, const Type& genericType, std::unordered_map<const GenericType*, Type*>& replaceTable)
-{
-    if (genericType.IsGeneric()) {
-        auto& gType = StaticCast<const GenericType&>(genericType);
-        auto it = replaceTable.find(&gType);
-        if (it != replaceTable.end()) {
-            return it->second == &instType;
-        } else {
-            replaceTable.emplace(&gType, const_cast<Type*>(&instType));
-            return true;
-        }
-    }
-    if (&instType == &genericType) {
-        return true;
-    }
-    if (instType.GetTypeKind() != genericType.GetTypeKind()) {
-        return false;
-    }
-    if (auto instCustomType = Cangjie::DynamicCast<const CustomType*>(&instType)) {
-        if (instCustomType->GetCustomTypeDef() !=
-            Cangjie::StaticCast<const CustomType&>(genericType).GetCustomTypeDef()) {
-            return false;
-        }
-    }
-    auto instTypeArgs = instType.GetTypeArgs();
-    auto genericTypeArgs = genericType.GetTypeArgs();
-    if (instTypeArgs.size() != genericTypeArgs.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < instTypeArgs.size(); ++i) {
-        if (!CalculateGenericTyMappingImpl(*instTypeArgs[i], *genericTypeArgs[i], replaceTable)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 std::pair<bool, std::unordered_map<const GenericType*, Type*>> Type::CalculateGenericTyMapping(
     const Type& targetTy) const
 {
     std::unordered_map<const GenericType*, Type*> replaceTable;
-    auto res = CalculateGenericTyMappingImpl(targetTy, *this, replaceTable);
+    auto res = MatchTypePattern(*this, targetTy, replaceTable);
     return {res, replaceTable};
 }
 
@@ -1512,30 +1529,22 @@ std::vector<ClassType*> BuiltinType::GetSuperTypesRecusively(CHIRBuilder& builde
     std::set<std::pair<const Type*, const Type*>>* visited)
 {
     std::vector<ClassType*> inheritanceList;
-    for (auto extendDef : GetExtends(&builder)) {
-        std::set<std::pair<const Type*, const Type*>> visited2;
-        if (visited != nullptr) {
-            visited2 = *visited;
-        }
-        if (!IsEqualOrInstantiatedTypeOf(*extendDef->GetExtendedType(), builder, &visited2)) {
-            continue;
-        }
-        auto [matched, replaceTable] = extendDef->GetExtendedType()->CalculateGenericTyMapping(*this);
-        CJC_ASSERT(matched);
-        for (auto interface : extendDef->GetImplementedInterfaceTys()) {
-            auto instInterface = StaticCast<ClassType*>(ReplaceRawGenericArgType(*interface, replaceTable, builder));
-            GetAllInstantiatedParentType(*instInterface, builder, inheritanceList, visited);
+    for (const auto& extend : GetApplicableExtends(builder, visited)) {
+        for (auto interface : extend.extendDef->GetImplementedInterfaceTys()) {
+            auto instantiated = StaticCast<ClassType*>(
+                ReplaceRawGenericArgType(*interface, extend.genericTypeMap, builder));
+            GetAllInstantiatedParentType(*instantiated, builder, inheritanceList, visited);
         }
     }
     return inheritanceList;
 }
 
-const std::vector<ExtendDef*>& BuiltinType::GetExtends(CHIRBuilder* builder) const
+const std::vector<ExtendDef*>& BuiltinType::GetDeclaredExtends(CHIRBuilder* builder) const
 {
     if (!IsModal()) {
         return extends;
     }
-    return GetDataType(*builder)->GetExtends(builder);
+    return GetDataType(*builder)->GetDeclaredExtends(builder);
 }
 
 void BuiltinType::AddExtend(ExtendDef& extend)
@@ -1553,27 +1562,22 @@ std::vector<Function*> BuiltinType::GetExtendMethods() const
     return methods;
 }
 
-std::vector<Function*> BuiltinType::GetDeclareAndExtendMethods([[maybe_unused]] CHIRBuilder& builder) const
+std::vector<Function*> BuiltinType::GetDeclareAndExtendMethods(CHIRBuilder& builder) const
 {
-    return GetExtendMethods();
+    std::vector<Function*> methods;
+    for (const auto& extend : GetApplicableExtends(builder)) {
+        auto functions = extend.extendDef->GetMethods();
+        methods.insert(methods.end(), functions.begin(), functions.end());
+    }
+    return methods;
 }
 
 Function* BuiltinType::GetExpectedFunc(const std::string& funcName, FuncType& funcType, bool isStatic,
     std::vector<Type*>& funcInstTypeArgs, CHIRBuilder& builder, bool checkAbstractMethod)
 {
-    std::unordered_map<const GenericType*, Type*> replaceTable;
-    auto classInstArgs = GetTypeArgs();
-    for (auto ex : GetExtends(&builder)) {
-        auto classGenericArgs = ex->GetExtendedType()->GetTypeArgs();
-        CJC_ASSERT(classInstArgs.size() == classGenericArgs.size());
-        replaceTable.clear();
-        for (size_t i = 0; i < classInstArgs.size(); ++i) {
-            if (auto genericTy1 = DynamicCast<GenericType*>(classGenericArgs[i])) {
-                replaceTable.emplace(genericTy1, classInstArgs[i]);
-            }
-        }
-        auto func = ex->GetExpectedFunc(
-            funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);
+    for (const auto& extend : GetApplicableExtends(builder)) {
+        auto func = extend.extendDef->GetExpectedFunc(
+            funcName, funcType, isStatic, extend.genericTypeMap, funcInstTypeArgs, builder, checkAbstractMethod);
         if (func != nullptr && func->Get<WrappedRawMethod>() == nullptr) {
             return func;
         }
@@ -1584,12 +1588,10 @@ Function* BuiltinType::GetExpectedFunc(const std::string& funcName, FuncType& fu
 std::vector<ClassType*> BuiltinType::GetSuperTypes(CHIRBuilder& builder) const
 {
     std::vector<ClassType*> superTypes;
-    for (auto extend : GetExtends(&builder)) {
-        if (!IsEqualOrInstantiatedTypeOf(*extend->GetExtendedType(), builder)) {
-            continue;
-        }
-        for (auto interface : extend->GetImplementedInterfaceTys()) {
-            superTypes.emplace_back(interface);
+    for (const auto& extend : GetApplicableExtends(builder)) {
+        for (auto interface : extend.extendDef->GetImplementedInterfaceTys()) {
+            superTypes.emplace_back(StaticCast<ClassType*>(
+                ReplaceRawGenericArgType(*interface, extend.genericTypeMap, builder)));
         }
     }
     return superTypes;
@@ -1712,16 +1714,25 @@ bool Type::IsEqualOrSubTypeOf(const Type& parentType, CHIRBuilder& builder,
     if (thisDeref->IsInvalid() || parentDeref->IsInvalid() || parentDeref->IsGeneric()) {
         return false;
     }
-    if (parentDeref->IsCType()) {
-        return this->SatisfyCType();
-    }
     if (thisDeref->IsGeneric()) {
+        // Upper bounds form an intersection: any one bound can prove the requested supertype.
+        // With no bounds, no such relation is established (identity and Any were handled above).
         for (auto upperBound : StaticCast<GenericType*>(thisDeref)->GetUpperBounds()) {
-            if (!upperBound->StripAllRefs()->IsEqualOrSubTypeOf(*parentDeref, builder, visited)) {
-                return false;
+            // Failed or cyclic alternatives must not affect the proof through another bound.
+            auto path = *visited;
+            if (upperBound->StripAllRefs()->IsEqualOrSubTypeOf(*parentDeref, builder, &path)) {
+                return true;
             }
         }
-        return true;
+        return false;
+    }
+    if (parentDeref->IsCType()) {
+        // CType membership is structural for concrete types; generic bounds were checked above.
+        return this->SatisfyCType();
+    }
+    if (IsExpectedCustomType(*parentDeref, Cangjie::CORE_PACKAGE_NAME, std::string(Cangjie::COPY_NAME))) {
+        // Primitive and compound Copyable types need no nominal interface declaration.
+        return thisDeref->IsCopyable(builder);
     }
     if (thisDeref->IsTuple()) {
         if (!parentDeref->IsTuple()) {

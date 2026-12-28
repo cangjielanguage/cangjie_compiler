@@ -7,6 +7,7 @@
 #ifndef CANGJIE_CHIR_VTABLE_CREATOR_H
 #define CANGJIE_CHIR_VTABLE_CREATOR_H
 
+#include <unordered_set>
 #include <vector>
 
 #include "cangjie/CHIR/Utils/UserDefinedType.h"
@@ -25,8 +26,7 @@ public:
 
 private:
     void MergeVtable(ClassType& instParentTy, VTableInDef& vtable);
-    void CollectCurDefMethodsMayBeInVtable(const CustomTypeDef& def, std::vector<Function*>& publicFuncs);
-    std::vector<Function*> GetAllMethods(const CustomTypeDef& def);
+    void CollectCurDefMethodsMayBeInVtable(const Type& type, std::vector<Function*>& publicFuncs);
     std::vector<Function*> GetAllMethods(const Type& ty);
     VirtualMethodInfo CreateVirtualFuncInfo(
         Function& method, Type& originalParentType, const std::unordered_map<const GenericType*, Type*>& replaceTable);
@@ -39,9 +39,10 @@ private:
     std::vector<VirtualMethodInfo> CollectAllPublicAndProtectedMethods(const CustomTypeDef& curDef);
     std::unordered_map<const GenericType*, Type*> GetInstMapFromDefIncludeParents(
         const CustomTypeDef& def, const Type& curType);
-    std::vector<Function*> CollectMethodsIncludeParentsMayBeInVtable(const CustomTypeDef& curDef);
+    std::vector<Function*> CollectMethodsIncludeParentsMayBeInVtable(const CustomTypeDef& curDef, Type& curType,
+        const std::unordered_map<const GenericType*, Type*>& replaceTable);
     void CollectMethodsFromAncestorInterfaceMayBeInVTable(
-        const CustomTypeDef& curDef, std::vector<Function*>& methods);
+        ClassType& interface, std::vector<Function*>& methods, std::unordered_set<ClassType*>& visited);
 
 private:
     CHIRBuilder& builder;

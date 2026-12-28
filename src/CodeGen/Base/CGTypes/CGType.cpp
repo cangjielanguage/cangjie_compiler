@@ -6,6 +6,8 @@
 
 #include "Base/CGTypes/CGType.h"
 
+#include <unordered_set>
+
 #include "llvm/IR/Constant.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DerivedTypes.h"
@@ -729,10 +731,14 @@ llvm::Constant* CGType::GenMTableOfTypeInfo()
         if (chirType.GetTypeArgs().empty()) {
             flag = std::string(extendInterfaces.size(), '1');
         } else {
+            std::unordered_set<const CHIR::ExtendDef*> applicableExtends;
+            for (const auto& extend : chirType.GetApplicableExtends(cgCtx.GetCHIRBuilder())) {
+                applicableExtends.emplace(extend.extendDef);
+            }
             uint8_t idx = 0U;
             bool foundFirstCandidate = false;
             for (auto& it : extendInterfaces) {
-                if (it.second == nullptr || chirType.IsEqualOrInstantiatedTypeOf(*it.second, cgCtx.GetCHIRBuilder())) {
+                if (it.second == nullptr || applicableExtends.count(it.second) != 0) {
                     flag[idx] = '1';
                     foundFirstCandidate = true;
                 }

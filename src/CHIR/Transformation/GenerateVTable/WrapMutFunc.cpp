@@ -42,15 +42,10 @@ bool FindPathToTarget(ClassType& cur, ClassType& targetParent, CHIRBuilder& buil
         return false;
     };
 
-    for (auto ex : cur.GetCustomTypeDef()->GetExtends()) {
-        // maybe we can meet `extend<T> A<B<T>> {}`, and `curType` is A<Int32>, then ignore this def,
-        // so not need to check `res`
-        auto [res, extendTable] = ex->GetExtendedType()->CalculateGenericTyMapping(cur);
-        if (!res) {
-            continue;
-        }
-        for (auto interface : ex->GetImplementedInterfaceTys()) {
-            if (unwindAndRecord(*interface, extendTable)) {
+    auto instantiated = StaticCast<ClassType*>(ReplaceRawGenericArgType(cur, replaceTable, builder));
+    for (const auto& extend : instantiated->GetApplicableExtends(builder)) {
+        for (auto interface : extend.extendDef->GetImplementedInterfaceTys()) {
+            if (unwindAndRecord(*interface, extend.genericTypeMap)) {
                 onPath.erase(&cur);
                 return true;
             }

@@ -836,14 +836,12 @@ std::unordered_map<const GenericType*, Type*> GetInstMapFromCurDefToCurType(cons
     return replaceTable;
 }
 
-std::unordered_map<const GenericType*, Type*> GetInstMapFromCurDefAndExDefToCurType(const CustomType& curType)
+std::unordered_map<const GenericType*, Type*> GetInstMapFromCurDefAndExDefToCurType(
+    const CustomType& curType, CHIRBuilder& builder)
 {
     auto replaceTable = GetInstMapFromCurDefToCurType(curType);
-    for (auto extendDef : curType.GetCustomTypeDef()->GetExtends()) {
-        // maybe we can meet `extend<T> A<B<T>> {}`, and `curType` is A<Int32>, then ignore this def,
-        // so not need to check `res`
-        auto [res, tempTable] = extendDef->GetExtendedType()->CalculateGenericTyMapping(curType);
-        replaceTable.merge(tempTable);
+    for (const auto& extend : curType.GetApplicableExtends(builder)) {
+        replaceTable.insert(extend.genericTypeMap.begin(), extend.genericTypeMap.end());
     }
     return replaceTable;
 }
@@ -898,19 +896,14 @@ void GetAllInstantiatedParentType(ClassType& cur, CHIRBuilder& builder, std::vec
         return;
     }
 
-    for (auto ex : cur.GetCustomTypeDef()->GetExtends()) {
-        if (!cur.IsEqualOrInstantiatedTypeOf(*ex->GetExtendedType(), builder, visited)) {
-            continue;
-        }
-        // maybe we can meet `extend<T> A<B<T>> {}`, and `curType` is A<Int32>, then ignore this def,
-        // so not need to check `res`
-        auto [res, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(cur);
-        for (auto interface : ex->GetImplementedInterfaceTys()) {
+    for (const auto& extend : cur.GetApplicableExtends(builder, visited)) {
+        for (auto interface : extend.extendDef->GetImplementedInterfaceTys()) {
             std::vector<ClassType*> extendParents;
             GetAllInstantiatedParentType(*interface, builder, extendParents, visited);
             for (size_t i = 0; i < extendParents.size(); ++i) {
                 extendParents[i] =
-                    Cangjie::StaticCast<ClassType*>(ReplaceRawGenericArgType(*extendParents[i], replaceTable, builder));
+                    Cangjie::StaticCast<ClassType*>(
+                        ReplaceRawGenericArgType(*extendParents[i], extend.genericTypeMap, builder));
                 if (std::find(parents.begin(), parents.end(), extendParents[i]) == parents.end()) {
                     parents.emplace_back(extendParents[i]);
                 }
@@ -1163,7 +1156,7 @@ Type::TypeKind GetSelectorType(const EnumDef& def)
 std::vector<ClassDef*> GetExtendedInterfaceDefs(const CustomTypeDef& def)
 {
     std::vector<ClassDef*> defs;
-    for (auto extend : def.GetExtends()) {
+    for (auto extend : def.GetDeclaredExtends()) {
         auto extendInterface = extend->GetImplementedInterfaceDefs();
         defs.insert(defs.end(), extendInterface.begin(), extendInterface.end());
     }
@@ -1617,11 +1610,9 @@ std::vector<VTableSearchRes> GetFuncIndexInVTable(Type& root, const FuncCallType
     } else if (auto classTy = DynamicCast<CustomType*>(&root)) {
         result = classTy->GetFuncIndexInVTable(funcCallType, builder);
     } else {
-        std::unordered_map<const GenericType*, Type*> empty;
-        auto extendDefs = root.GetExtends(&builder);
-        CJC_ASSERT(!extendDefs.empty());
-        for (auto ex : extendDefs) {
-            result = ex->GetFuncIndexInVTable(funcCallType, empty, builder);
+        for (const auto& extend : root.GetApplicableExtends(builder)) {
+            auto replaceTable = extend.genericTypeMap;
+            result = extend.extendDef->GetFuncIndexInVTable(funcCallType, replaceTable, builder);
             if (!result.empty()) {
                 break;
             }

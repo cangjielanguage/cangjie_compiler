@@ -472,7 +472,8 @@ bool IsSuperOrThisCall(const AST::CallExpr& expr);
  */
 std::unordered_map<const GenericType*, Type*> GetInstMapFromCurDefToCurType(const CustomType& curType);
 
-std::unordered_map<const GenericType*, Type*> GetInstMapFromCurDefAndExDefToCurType(const CustomType& curType);
+std::unordered_map<const GenericType*, Type*> GetInstMapFromCurDefAndExDefToCurType(
+    const CustomType& curType, CHIRBuilder& builder);
 
 /**
  * @brief Build generic instantiation map from an ApplyBase call site.

@@ -911,7 +911,7 @@ void DIBuilder::CreateInheritedInterface(
         auto interfaceType = createInheritance(fwdDecl, interfaceDiType, 0u, 0u, llvm::DINode::FlagZero);
         elements.push_back(interfaceType);
     }
-    for (auto extendDef : customTy.GetCustomTypeDef()->GetExtends()) {
+    for (auto extendDef : customTy.GetCustomTypeDef()->GetDeclaredExtends()) {
         for (auto interfaceTy : extendDef->GetImplementedInterfaceTys()) {
             auto interfaceDiType = GetOrCreateType(*interfaceTy);
             auto interfaceType = createInheritance(fwdDecl, interfaceDiType, 0u, 0u, llvm::DINode::FlagZero);

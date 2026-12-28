@@ -39,6 +39,36 @@ class Function;
 class ClassType;
 class CHIRBuilder;
 class GenericType;
+class Type;
+
+/** An applicable extension, with the substitution needed to instantiate its interfaces and methods. */
+struct ApplicableExtendInfo {
+    ExtendDef* extendDef = nullptr;
+    std::unordered_map<const GenericType*, Type*> genericTypeMap;
+};
+
+/**
+ * A candidate extension of the queried type. All conditions in one result are conjunctive;
+ * different results retain their own substitutions and conditions.
+ *
+ * The substitution maps the original extension's parameters to types in the query's context.
+ * A parameter that cannot yet be extracted from an unknown type remains local to extendDef.
+ * Constraints never change the upper bounds of shared GenericType objects.
+ */
+struct ExtendInfo {
+    ExtendDef* extendDef = nullptr;
+    std::unordered_map<const GenericType*, Type*> genericTypeMap;
+    // Each entry means subject <: bound1 & bound2 & ... . Subjects may be compound types.
+    std::map<Type*, std::vector<Type*>> genericConstraints;
+    // Exact type equalities required by the pattern: U == V for A<R, R> matched against A<U, V>,
+    // or T == Box<R> for A<Box<R>> matched against A<T> whose argument has unknown shape.
+    // GetCandidateExtends returns only unresolved equalities after generic substitution.
+    std::vector<std::pair<Type*, Type*>> typeEqualities;
+
+    /** True only when all conditions can be proved in the current context. */
+    bool IsApplicable(CHIRBuilder& builder,
+        std::set<std::pair<const Type*, const Type*>>* visited = nullptr) const;
+};
 
 /** HashCombine is a function used to create hash with fewer collisions. */
 template <typename T> inline void HashCombine(size_t& hashVal, const T& val)
@@ -418,6 +448,8 @@ public:
      * @param targetTy: an instantiated type whose type structure is same with `this`
      * @return if `this` is not generic related, an empty map will return
      * if type structure between `this` and `targetTy` is different, `false` will return
+     * This is a strict pattern match: unresolved type equalities return false. Generic upper
+     * bounds are not checked here; use the constraint or extension applicability queries for them.
      */
     std::pair<bool, std::unordered_map<const GenericType*, Type*>> CalculateGenericTyMapping(
         const Type& targetTy) const;
@@ -451,7 +483,20 @@ public:
     virtual Function* GetExpectedFunc(const std::string& funcName, FuncType& funcType, bool isStatic,
         std::vector<Type*>& funcInstTypeArgs, CHIRBuilder& builder, bool checkAbstractMethod);
 
-    virtual const std::vector<ExtendDef*>& GetExtends(CHIRBuilder* builder = nullptr) const;
+    /**
+     * Return matching extension candidates, retaining conditions involving unknown generic types.
+     * This queries extensions of this type, excluding extensions of its ancestors. Consumers
+     * requiring an established type relation or method should use GetApplicableExtends.
+     */
+    std::vector<ExtendInfo> GetCandidateExtends(CHIRBuilder& builder,
+        std::set<std::pair<const Type*, const Type*>>* visited = nullptr) const;
+
+    /** Only extensions whose pattern and constraints are proved in the current context. */
+    std::vector<ApplicableExtendInfo> GetApplicableExtends(CHIRBuilder& builder,
+        std::set<std::pair<const Type*, const Type*>>* visited = nullptr) const;
+
+    /** Raw extension declarations, without matching type arguments or checking constraints. */
+    virtual const std::vector<ExtendDef*>& GetDeclaredExtends(CHIRBuilder* builder = nullptr) const;
 
     virtual std::vector<ClassType*> GetSuperTypesRecusively(CHIRBuilder& builder,
         std::set<std::pair<const Type*, const Type*>>* visited = nullptr);
@@ -518,7 +563,7 @@ public:
         std::set<std::pair<const Type*, const Type*>>* visited = nullptr) override;
     std::vector<ClassType*> GetSuperTypes(CHIRBuilder& builder) const;
 
-    const std::vector<ExtendDef*>& GetExtends(CHIRBuilder* builder = nullptr) const override;
+    const std::vector<ExtendDef*>& GetDeclaredExtends(CHIRBuilder* builder = nullptr) const override;
     void AddExtend(ExtendDef& extend);
 
     std::vector<Function*> GetExtendMethods() const;
@@ -801,7 +846,7 @@ public:
         hasSetInstMemberTy = false;
     }
 
-    const std::vector<ExtendDef*>& GetExtends(CHIRBuilder* builder = nullptr) const override;
+    const std::vector<ExtendDef*>& GetDeclaredExtends(CHIRBuilder* builder = nullptr) const override;
 
     std::string ToSrcCodeString() const override;
 
@@ -1118,7 +1163,7 @@ public:
         return argTys[0];
     }
 
-    const std::vector<ExtendDef*>& GetExtends(CHIRBuilder* builder = nullptr) const override;
+    const std::vector<ExtendDef*>& GetDeclaredExtends(CHIRBuilder* builder = nullptr) const override;
 
 private:
     explicit CPointerType(Type* elemTy, ModalInfo modal = ModalInfo{}) : BuiltinType(TypeKind::TYPE_CPOINTER, modal)

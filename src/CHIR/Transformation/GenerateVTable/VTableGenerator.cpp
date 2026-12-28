@@ -19,7 +19,7 @@ using namespace Cangjie::CHIR;
 namespace {
 // `key` is generic type param in def and def's extends
 // `value` is instantiated type args in current CustomType
-std::unordered_map<const GenericType*, Type*> GetInstMapFromDefAndExtends(const CustomType& type)
+std::unordered_map<const GenericType*, Type*> GetInstMapFromDefAndExtends(const CustomType& type, CHIRBuilder& builder)
 {
     std::unordered_map<const GenericType*, Type*> replaceTable;
     auto def = type.GetCustomTypeDef();
@@ -39,13 +39,8 @@ std::unordered_map<const GenericType*, Type*> GetInstMapFromDefAndExtends(const 
         replaceTable.emplace(genericParams[i], instantiatedArgs[i]);
     }
 
-    for (auto exDef : def->GetExtends()) {
-        // Recursively match the extended type, including arguments such as
-        // Box<Option<X>>, rather than inspecting only immediate GenericTypes.
-        auto [matched, mapping] = exDef->GetExtendedType()->CalculateGenericTyMapping(type);
-        if (matched) {
-            replaceTable.insert(mapping.begin(), mapping.end());
-        }
+    for (const auto& extend : type.GetApplicableExtends(builder)) {
+        replaceTable.insert(extend.genericTypeMap.begin(), extend.genericTypeMap.end());
     }
     return replaceTable;
 }
@@ -85,16 +80,13 @@ void UpdateInstanceAttr(VTableInDef& vtable)
 
 std::vector<CustomTypeDef*> CollectBrotherDefs(const ExtendDef& curExtend, CHIRBuilder& builder)
 {
-    auto extendDefs = curExtend.GetExtendedType()->GetExtends(&builder);
-    CJC_ASSERT(!extendDefs.empty());
-
+    auto extends = curExtend.GetExtendedType()->GetApplicableExtends(builder);
     std::vector<CustomTypeDef*> brotherDefs;
-    for (auto def : extendDefs) {
+    for (const auto& extend : extends) {
         // A sibling extension may supply methods only when its constraints are
         // guaranteed by the current extension's type arguments and bounds.
-        if (def != &curExtend && curExtend.GetExtendedType()->IsEqualOrInstantiatedTypeOf(
-            *def->GetExtendedType(), builder)) {
-            brotherDefs.emplace_back(def);
+        if (extend.extendDef != &curExtend) {
+            brotherDefs.emplace_back(extend.extendDef);
         }
     }
 
@@ -119,30 +111,18 @@ std::vector<Function*> VTableGenerator::GetAllMethods(const Type& ty)
         auto other = customTy->GetCustomTypeDef()->GetMethods();
         methods.insert(methods.end(), other.begin(), other.end());
     }
-    for (auto extendDef : ty.GetExtends(&builder)) {
-        auto m = extendDef->GetMethods();
+    // Only methods available throughout this type's current generic context may update its table.
+    for (const auto& extend : ty.GetApplicableExtends(builder)) {
+        auto m = extend.extendDef->GetMethods();
         methods.insert(methods.end(), m.begin(), m.end());
     }
 
     return methods;
 }
 
-std::vector<Function*> VTableGenerator::GetAllMethods(const CustomTypeDef& def)
+void VTableGenerator::CollectCurDefMethodsMayBeInVtable(const Type& type, std::vector<Function*>& publicFuncs)
 {
-    std::vector<Function*> allMethods;
-    if (auto extendDef = DynamicCast<const ExtendDef*>(&def)) {
-        if (auto ty = extendDef->GetExtendedType()) {
-            allMethods = GetAllMethods(*ty);
-        }
-    } else {
-        allMethods = GetAllMethods(*def.GetType());
-    }
-    return allMethods;
-}
-
-void VTableGenerator::CollectCurDefMethodsMayBeInVtable(const CustomTypeDef& def, std::vector<Function*>& publicFuncs)
-{
-    for (auto func : GetAllMethods(def)) {
+    for (auto func : GetAllMethods(type)) {
         if (FuncMayBeInVtable(*func)) {
             publicFuncs.emplace_back(func);
         }
@@ -212,6 +192,14 @@ bool VTableGenerator::UpdateVtable(VirtualMethodInfo& curFuncInfo, VTableInDef& 
     for (auto& vtableIt : vtable.GetModifiableTypeVTables()) {
         for (auto& funcInfo : vtableIt.GetModifiableVirtualMethods()) {
             if (IsSigTypeMatched(curFuncInfo, funcInfo)) {
+                auto parent = DynamicCast<ClassType*>(curFuncInfo.GetInstParentType());
+                auto existingParent = DynamicCast<ClassType*>(funcInfo.GetInstParentType());
+                // An ancestor interface's default must not replace a more specific implementation.
+                if (parent != nullptr && existingParent != nullptr && parent != existingParent &&
+                    parent->GetClassDef()->IsInterface() && existingParent->IsEqualOrSubTypeOf(*parent, builder)) {
+                    maybeAddNewItemToVtable = false;
+                    break;
+                }
                 funcInfo.UpdateMethodInfo(curFuncInfo);
                 // if a function declared in sub type updates its parent type's vtable, then don't need to
                 // add new item to vtable
@@ -250,15 +238,16 @@ bool VTableGenerator::UpdateVtable(VirtualMethodInfo& curFuncInfo, VTableInDef& 
 
 void VTableGenerator::MergeVtable(ClassType& instParentTy, VTableInDef& vtable)
 {
-    auto replaceTable = GetInstMapFromDefAndExtends(instParentTy);
-    auto parentDef = instParentTy.GetClassDef();
-    std::vector<Function*> funcsMayBeInVtable;
-    CollectCurDefMethodsMayBeInVtable(*parentDef, funcsMayBeInVtable);
+    auto replaceTable = GetInstMapFromDefAndExtends(instParentTy, builder);
+    auto funcsMayBeInVtable = GetAllMethods(instParentTy);
 
     // update vtable, visit all possible methods in vtable, including
     //   a. static and non-static methods
     //   b. methods in parent def and parent's extend def
     for (auto func : funcsMayBeInVtable) {
+        if (!FuncMayBeInVtable(*func)) {
+            continue;
+        }
         auto parentType = func->GetParentCustomTypeOrExtendedType();
         CJC_NULLPTR_CHECK(parentType);
         auto funcInfo = CreateVirtualFuncInfo(*func, *parentType, replaceTable);
@@ -315,56 +304,54 @@ void VTableGenerator::UpdateAbstractMethodInVtable(VTableInDef& vtable)
 std::unordered_map<const GenericType*, Type*> VTableGenerator::GetInstMapFromDefIncludeParents(
     const CustomTypeDef& def, const Type& curType)
 {
-    auto inheritanceList = def.GetSuperTypesRecusively(builder);
-
-    /* e.g.
-        interface I<T> { func foo(a: T) {} }
-        class A<T> {}
-        extend<U1> A<U1> <: I<U1> { func goo(a: U1) {} }
-
-        if input `def` is `extend<U1> A<U1>` and `curType` is A<Int32>, then
-        we need to get correct `replaceTable`
-    */
+    auto instMap = def.GetType()->CalculateGenericTyMapping(curType).second;
+    std::vector<ClassType*> inheritanceList;
+    // Expand ancestry again in the instantiated context: newly applicable extensions
+    // may introduce additional generic interfaces whose parameters need a mapping.
+    for (auto parent : def.GetSuperTypesRecusively(builder)) {
+        auto instantiatedParent = StaticCast<ClassType*>(ReplaceRawGenericArgType(*parent, instMap, builder));
+        GetAllInstantiatedParentType(*instantiatedParent, builder, inheritanceList);
+    }
     std::unordered_map<const GenericType*, Type*> replaceTable;
-    // 1. collect table from def's parent type, in this case, def is `extend<U1> A<U1>`
-    // its parent type is `I<U1>`, then replaceTable is {I::T -> U1}
     for (auto parent : inheritanceList) {
-        replaceTable.merge(GetInstMapFromDefAndExtends(*parent));
+        replaceTable.merge(GetInstMapFromDefAndExtends(*parent, builder));
     }
-    // 2. collect table from input def, then temp table is {U1 -> Int32}
-    // maybe we can meet `extend<T> A<B<T>> {}`, and `curType` is A<Int32>, then ignore this def,
-    // so not need to check `res`
-    auto [res, tmpTable] = def.GetType()->CalculateGenericTyMapping(curType);
-    // 3. update replaceTable with temp table, from {I::T -> U1} to {I::T -> Int32}
-    for (auto& it : replaceTable) {
-        it.second = ReplaceRawGenericArgType(*it.second, tmpTable, builder);
-    }
-    // 4. merge temp table to replaceTable, then result is {U1 -> Int32}, {I::T -> Int32}
-    replaceTable.merge(tmpTable);
+    replaceTable.merge(instMap);
 
     return replaceTable;
 }
 
 void VTableGenerator::CollectMethodsFromAncestorInterfaceMayBeInVTable(
-    const CustomTypeDef& curDef, std::vector<Function*>& methods)
+    ClassType& interface, std::vector<Function*>& methods, std::unordered_set<ClassType*>& visited)
 {
-    for (auto parent : curDef.GetImplementedInterfaceDefs()) {
-        CollectCurDefMethodsMayBeInVtable(*parent, methods);
-        CollectMethodsFromAncestorInterfaceMayBeInVTable(*parent, methods);
+    if (!visited.insert(&interface).second) {
+        return;
+    }
+    CollectCurDefMethodsMayBeInVtable(interface, methods);
+    for (auto parent : interface.GetImplementedInterfaceTys(&builder)) {
+        CollectMethodsFromAncestorInterfaceMayBeInVTable(*parent, methods, visited);
     }
 }
 
-std::vector<Function*> VTableGenerator::CollectMethodsIncludeParentsMayBeInVtable(const CustomTypeDef& curDef)
+std::vector<Function*> VTableGenerator::CollectMethodsIncludeParentsMayBeInVtable(const CustomTypeDef& curDef,
+    Type& curType, const std::unordered_map<const GenericType*, Type*>& replaceTable)
 {
     std::vector<Function*> methods;
-    // scan methods from all ancestors
-    CollectMethodsFromAncestorInterfaceMayBeInVTable(curDef, methods);
-    if (auto clsDef = DynamicCast<const ClassDef*>(&curDef)) {
-        auto super = clsDef->GetSuperClassDef();
+    std::unordered_set<ClassType*> visited;
+    // Current and sibling extensions are handled separately; start with this definition's parents.
+    for (auto parent : curDef.GetImplementedInterfaceTys()) {
+        auto instantiatedParent = StaticCast<ClassType*>(ReplaceRawGenericArgType(*parent, replaceTable, builder));
+        CollectMethodsFromAncestorInterfaceMayBeInVTable(*instantiatedParent, methods, visited);
+    }
+    if (auto classType = DynamicCast<ClassType*>(&curType); classType != nullptr && curDef.IsClass()) {
+        auto super = classType->GetSuperClassTy(&builder);
         while (super != nullptr) {
             CollectCurDefMethodsMayBeInVtable(*super, methods);
-            CollectMethodsFromAncestorInterfaceMayBeInVTable(*super, methods);
-            super = super->GetSuperClassDef();
+            // A parent's empty extension may inherit its implementation from an interface default.
+            for (auto parent : super->GetImplementedInterfaceTys(&builder)) {
+                CollectMethodsFromAncestorInterfaceMayBeInVTable(*parent, methods, visited);
+            }
+            super = super->GetSuperClassTy(&builder);
         }
     }
     for (auto func : curDef.GetMethods()) {
@@ -385,7 +372,8 @@ std::vector<VirtualMethodInfo> VTableGenerator::CollectAllPublicAndProtectedMeth
         for (auto brotherDef : brotherDefs) {
             auto replaceTable =
                 GetInstMapFromDefIncludeParents(*brotherDef, *extendDef->GetExtendedType());
-            auto publicFuncs = CollectMethodsIncludeParentsMayBeInVtable(*brotherDef);
+            auto publicFuncs =
+                CollectMethodsIncludeParentsMayBeInVtable(*brotherDef, *extendDef->GetExtendedType(), replaceTable);
             for (auto func : publicFuncs) {
                 auto parentType = func->GetParentCustomTypeOrExtendedType();
                 CJC_NULLPTR_CHECK(parentType);
