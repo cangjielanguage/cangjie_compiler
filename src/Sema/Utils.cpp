@@ -29,144 +29,185 @@ using namespace Sema;
 using namespace TypeCheckUtil;
 
 namespace {
-bool IsInitRef(const Node& node)
+struct ConstructorDependency {
+    Ptr<Node> site;
+    Ptr<FuncBody> callee;
+    bool fromField{false};
+};
+
+using ConstructorDependencies = std::vector<ConstructorDependency>;
+
+// Follow only calls whose implementation is known in this compilation. Reading a function
+// value (including a lambda stored in a field) does not execute its body.
+Ptr<FuncBody> GetCalledBody(Expr& base)
 {
-    const auto target = node.GetTarget();
-    return target && IsInstanceConstructor(*target);
+    auto expr = &UnwrapParenExpr(base);
+    if (auto lambda = DynamicCast<LambdaExpr*>(expr)) {
+        return lambda->funcBody.get();
+    }
+    auto func = DynamicCast<FuncDecl*>(expr->GetTarget());
+    if (!func || !func->funcBody || func->TestAttr(Attribute::IMPORTED) || func->IsOpen()) {
+        return nullptr;
+    }
+    return func->funcBody.get();
 }
 
-std::vector<Ptr<Node>> CollectInitRefsInVar(const std::vector<OwnedPtr<Decl>>& decls)
+// A factory can select different constructors for different inputs. For indirect cycles,
+// follow the condition or selector itself, but do not assume a particular branch runs.
+bool IsConditionalCallSite(Node& node, std::unordered_set<Ptr<Node>>& conditional)
 {
-    std::vector<Ptr<Node>> initRefsInVar;
-    for (auto& decl : decls) {
-        CJC_NULLPTR_CHECK(decl);
-        // Constructors don't depend on static variables.
-        if (auto vd = DynamicCast<const VarDeclAbstract*>(decl.get()); vd && !vd->TestAttr(Attribute::STATIC)) {
-            Walker(vd->initializer.get(), [&initRefsInVar](auto node) {
-                if (node->astKind == ASTKind::LAMBDA_EXPR) {
-                    return VisitAction::SKIP_CHILDREN;
-                }
-                if (IsInitRef(*node)) {
-                    (void)initRefsInVar.emplace_back(node);
-                }
-                return VisitAction::WALK_CHILDREN;
-            }).Walk();
+    if (conditional.erase(&node) || node.astKind == ASTKind::MATCH_CASE || node.astKind == ASTKind::MATCH_CASE_OTHER) {
+        return true;
+    }
+    if (auto branch = DynamicCast<IfExpr*>(&node)) {
+        conditional.emplace(branch->thenBody.get());
+        conditional.emplace(branch->elseBody.get());
+    } else if (auto loop = DynamicCast<WhileExpr*>(&node)) {
+        conditional.emplace(loop->body.get());
+    } else if (auto forIn = DynamicCast<ForInExpr*>(&node)) {
+        conditional.emplace(forIn->patternGuard.get());
+        conditional.emplace(forIn->body.get());
+    } else if (auto binary = DynamicCast<BinaryExpr*>(&node)) {
+        if (binary->op == TokenKind::AND || binary->op == TokenKind::OR || binary->op == TokenKind::COALESCING) {
+            conditional.emplace(binary->rightExpr.get());
         }
     }
-    return initRefsInVar;
+    return false;
 }
 
-std::vector<Ptr<Node>> CollectInitRefsInVar(const Decl& typeDecl)
+void CollectConstructorCalls(Node& root, ConstructorDependencies& calls, bool fromField)
 {
-    if (typeDecl.astKind == ASTKind::STRUCT_DECL) {
-        const auto& sd = StaticCast<const StructDecl&>(typeDecl);
-        CJC_NULLPTR_CHECK(sd.body);
-        return CollectInitRefsInVar(sd.body->decls);
-    } else if (typeDecl.astKind == ASTKind::CLASS_DECL) {
-        const auto& cd = StaticCast<const ClassDecl&>(typeDecl);
-        CJC_NULLPTR_CHECK(cd.body);
-        return CollectInitRefsInVar(cd.body->decls);
-    } else {
-        return {};
-    }
+    std::unordered_set<Ptr<Node>> conditional;
+    Walker(&root, [&](Ptr<Node> node) {
+        if (IsConditionalCallSite(*node, conditional)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (node->astKind == ASTKind::LAMBDA_EXPR || node->astKind == ASTKind::FUNC_DECL ||
+            node->astKind == ASTKind::ANNOTATION) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (auto call = DynamicCast<CallExpr*>(node); call && call->baseFunc) {
+            auto& base = UnwrapParenExpr(*call->baseFunc);
+            if (auto callee = GetCalledBody(base)) {
+                calls.push_back({&base, callee, fromField});
+            }
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+}
+
+bool IsConstructorBody(const FuncBody& body)
+{
+    return body.funcDecl && IsInstanceConstructor(*body.funcDecl);
 }
 
 struct RecursiveCtorCtx {
-    std::unordered_set<Ptr<const Node>> finished;
-    std::unordered_set<Ptr<const Node>> visited;
-    std::unordered_set<Ptr<const Node>> ignored;
-    // A map from struct/class declaration to its dependencies.
-    std::unordered_map<Ptr<const Decl>, std::vector<Ptr<Node>>> typeDeclToInitRefsInVar;
-    std::vector<Ptr<const Node>> path; // A stack to keep track of the cycle.
-    bool foundCycle = false;
+    std::unordered_map<Ptr<FuncBody>, ConstructorDependencies> dependencies;
+    std::unordered_map<Ptr<Decl>, ConstructorDependencies> fields;
+    std::unordered_set<Ptr<FuncBody>> finished;
 
-    const std::vector<Ptr<Node>>& GetDependencies(const Decl& init)
+    const ConstructorDependencies& GetFieldCalls(Decl& type)
     {
-        auto typeDecl = init.outerDecl;
-        CJC_NULLPTR_CHECK(typeDecl);
-        auto iter = typeDeclToInitRefsInVar.find(typeDecl);
-        if (iter == typeDeclToInitRefsInVar.cend()) {
-            iter = typeDeclToInitRefsInVar.emplace(typeDecl, CollectInitRefsInVar(*typeDecl)).first;
+        auto [it, inserted] = fields.try_emplace(&type);
+        if (inserted) {
+            for (auto& member : type.GetMemberDecls()) {
+                auto var = DynamicCast<VarDecl*>(member.get());
+                if (var && !var->TestAttr(Attribute::STATIC) && var->initializer) {
+                    CollectConstructorCalls(*var->initializer, it->second, true);
+                }
+            }
         }
-        return iter->second;
+        return it->second;
+    }
+
+    const ConstructorDependencies& GetCalls(FuncBody& body)
+    {
+        auto [it, inserted] = dependencies.try_emplace(&body);
+        if (!inserted) {
+            return it->second;
+        }
+        if (IsConstructorBody(body) && body.funcDecl->outerDecl) {
+            it->second = GetFieldCalls(*body.funcDecl->outerDecl);
+        }
+        // Constructor parameter defaults can themselves call a constructor.
+        if (IsConstructorBody(body)) {
+            CollectConstructorCalls(body, it->second, false);
+        } else if (body.body) {
+            CollectConstructorCalls(*body.body, it->second, false);
+        }
+        return it->second;
     }
 };
 
-VisitAction VisitRecursiveCtorCtx(RecursiveCtorCtx& ctx, const Node& node)
+struct ConstructorFrame {
+    Ptr<FuncBody> body;
+    const ConstructorDependencies& calls;
+    size_t next{0};
+};
+
+// A recursive helper is legal unless the cycle itself contains a constructor.
+std::vector<Ptr<const Node>> GetConstructorCycle(const std::vector<ConstructorFrame>& stack, size_t start)
 {
-    ctx.path.emplace_back(&node);
-    if (Utils::In(&node, ctx.finished)) {
-        return VisitAction::SKIP_CHILDREN;
+    std::vector<Ptr<const Node>> path;
+    bool hasConstructor = false;
+    for (size_t i = start; i < stack.size(); ++i) {
+        const auto& frame = stack[i];
+        if (IsConstructorBody(*frame.body)) {
+            hasConstructor = true;
+            path.emplace_back(frame.body->funcDecl);
+        }
+        path.emplace_back(frame.calls[frame.next - 1].site);
     }
-    if (Utils::In(&node, ctx.visited)) {
-        ctx.foundCycle = true;
-        return VisitAction::STOP_NOW;
+    if (!hasConstructor) {
+        return {};
     }
-    (void)ctx.visited.emplace(&node);
-    return VisitAction::WALK_CHILDREN;
+    // Preserve the diagnostic location of a field initializer preceding its constructor.
+    const auto& first = stack[start];
+    const auto& edge = first.calls[first.next - 1];
+    if (IsConstructorBody(*first.body) && edge.fromField &&
+        (first.body->funcDecl->TestAttr(Attribute::COMPILER_ADD) || edge.site->begin < first.body->funcDecl->begin)) {
+        std::rotate(path.begin(), path.begin() + 1, path.end());
+    }
+    path.push_back(path.front());
+    return path;
 }
 
-// Use DFS to detect cycle for constructor calls.
-// The dependency graph is embedded in the AST so we don't have to build the graph explicitly.
-// There are two kinds of vertices in the dependency graph:
-// 1. Constructor declarations, judged by `IsInstanceConstructor`.
-// 2. Constructor references, judged by `IsInitRef`.
-// We use these two predicates to skip irrelevant nodes in the AST.
-bool CheckRecursiveCtorFoundCycle(RecursiveCtorCtx& ctx, Node& decl)
+std::vector<Ptr<const Node>> FindConstructorCycle(RecursiveCtorCtx& ctx, FuncBody& root)
 {
-    auto postVisit = [&ctx](const auto node) {
-        if (IsInstanceConstructor(*node) || IsInitRef(*node)) {
-            ctx.path.pop_back();
-            (void)ctx.finished.emplace(node);
-        }
-        return VisitAction::SKIP_CHILDREN;
+    std::unordered_map<Ptr<FuncBody>, size_t> active;
+    std::unordered_set<Ptr<FuncBody>> visited;
+    std::vector<ConstructorFrame> stack;
+    auto enter = [&active, &stack, &visited, &ctx](FuncBody& body) {
+        active.emplace(&body, stack.size());
+        visited.emplace(&body);
+        stack.push_back({&body, ctx.GetCalls(body)});
     };
-    auto preVisit = [&ctx](const auto node) {
-        if (node->astKind == ASTKind::LAMBDA_EXPR || Utils::In<Ptr<const Node>>(node, ctx.ignored)) {
-            return VisitAction::SKIP_CHILDREN;
+    enter(root);
+    bool recursiveHelper = false;
+    while (!stack.empty()) {
+        auto& frame = stack.back();
+        if (frame.next == frame.calls.size()) {
+            active.erase(frame.body);
+            if (!recursiveHelper) {
+                ctx.finished.emplace(frame.body);
+            }
+            stack.pop_back();
+            continue;
         }
-        if (auto d = DynamicCast<const Decl*>(node); d && d->annotationsArray) {
-            // Annotations are not dependencies.
-            (void)ctx.ignored.emplace(d->annotationsArray.get());
-            for (auto& anno : d->annotations) {
-                (void)ctx.ignored.emplace(anno.get());
+        auto next = frame.calls[frame.next++].callee;
+        if (auto it = active.find(next); it != active.end()) {
+            auto cycle = GetConstructorCycle(stack, it->second);
+            if (!cycle.empty()) {
+                ctx.finished.insert(visited.begin(), visited.end());
+                return cycle;
             }
+            // A later constructor may enter the same recursive group at a different member.
+            recursiveHelper = true;
+        } else if (!ctx.finished.count(next) && !visited.count(next)) {
+            enter(*next);
         }
-        if (IsInstanceConstructor(*node)) {
-            const Decl& init = StaticCast<const Decl&>(*node);
-            // There must be syntax error if `decl.outerDecl` is null.
-            if (init.outerDecl == nullptr) {
-                return VisitAction::STOP_NOW;
-            }
-            auto action = VisitRecursiveCtorCtx(ctx, init);
-            if (action != VisitAction::WALK_CHILDREN) {
-                return action;
-            }
-            // Member variables are initialized before constructor call. So for each constructor declaration,
-            // there is an arc from the declaration to the initializer in the dependency graph.
-            for (Ptr<Node> ref : ctx.GetDependencies(init)) {
-                if (CheckRecursiveCtorFoundCycle(ctx, *ref)) {
-                    return VisitAction::STOP_NOW;
-                }
-            }
-        } else if (IsInitRef(*node)) {
-            auto action = VisitRecursiveCtorCtx(ctx, *node);
-            if (action != VisitAction::WALK_CHILDREN) {
-                return action;
-            }
-            // Reference expressions depend on the constructor declarations.
-            // So there is an arc from the reference to the target.
-            Ptr<Node> target = node->GetTarget();
-            CJC_NULLPTR_CHECK(target);
-            if (CheckRecursiveCtorFoundCycle(ctx, *target)) {
-                return VisitAction::STOP_NOW;
-            }
-        }
-        // There may be more arcs in the children.
-        return VisitAction::WALK_CHILDREN;
-    };
-    Walker(&decl, preVisit, postVisit).Walk();
-    return ctx.foundCycle;
+    }
+    return {};
 }
 
 Range MakeRangeForRecursiveConstructorCall(const Node& node)
@@ -500,19 +541,16 @@ void TypeChecker::TypeCheckerImpl::GetTypeArgsOfType(Ptr<Type> type, std::vector
 
 void TypeChecker::TypeCheckerImpl::CheckRecursiveConstructorCall(const std::vector<OwnedPtr<Decl>>& decls)
 {
-    if (decls.empty()) {
-        return;
-    }
-    CJC_NULLPTR_CHECK(decls.front()->outerDecl);
     RecursiveCtorCtx ctx;
-    for (auto& decl : decls) {
-        CJC_NULLPTR_CHECK(decl);
-        if ((decl->astKind == ASTKind::VAR_DECL && !decl->TestAttr(Attribute::STATIC)) ||
-            IsInstanceConstructor(*decl)) {
-            if (CheckRecursiveCtorFoundCycle(ctx, *decl)) {
-                DiagRecursiveConstructorCall(diag, ctx.path);
-                return;
-            }
+    for (auto& member : decls) {
+        auto init = DynamicCast<FuncDecl*>(member.get());
+        if (!init || !IsInstanceConstructor(*init) || !init->funcBody) {
+            continue;
+        }
+        auto cycle = FindConstructorCycle(ctx, *init->funcBody);
+        if (!cycle.empty()) {
+            DiagRecursiveConstructorCall(diag, cycle);
+            return;
         }
     }
 }
