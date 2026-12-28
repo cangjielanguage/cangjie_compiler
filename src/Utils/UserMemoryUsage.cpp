@@ -106,18 +106,12 @@ float UserMemoryUsage::Sampling()
     // `residentSetSize` means page size (usually 4 KB one page on x86 and x86_64 systems)
     return static_cast<float>(residentSetSize) * PAGE_SIZE / KILOBYTE;
 #elif defined(_WIN32) && defined(__MINGW64__)
-    HANDLE hProcess;
-    PROCESS_MEMORY_COUNTERS pmc;
-    auto curPid = GetCurrentProcessId();
-    // obtain the process handle.
-    hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, curPid);
-    CJC_ASSERT(hProcess && "Get process handle failed");
-    if (GetProcessMemoryInfo(hProcess, &pmc, sizeof(pmc))) {
-        return float(pmc.WorkingSetSize) / KILOBYTE / KILOBYTE;
-    } else {
-        CJC_ASSERT(false && "Get process memory info failed.");
+    PROCESS_MEMORY_COUNTERS pmc{};
+    // The current process pseudo handle does not need to be closed.
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<float>(pmc.WorkingSetSize) / KILOBYTE / KILOBYTE;
     }
-    CloseHandle(hProcess);
+    CJC_ASSERT(false && "Get process memory info failed.");
     return 0.0f;
 #elif defined(__APPLE__)
     task_basic_info_data_t info;
