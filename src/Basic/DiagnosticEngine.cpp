@@ -23,7 +23,6 @@
 #include "cangjie/Basic/DiagnosticJsonFormatter.h"
 #include "cangjie/Basic/Print.h"
 #include "cangjie/Utils/CheckUtils.h"
-#include "cangjie/Utils/Unicode.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -241,9 +240,6 @@ Range MakeRange(const Position& begin, Position end)
 
 Range MakeRange(const Position& identifierPos, const std::string& identifier)
 {
-    for (auto ch : identifier) {
-        CJC_ASSERT(Unicode::IsASCII(static_cast<unsigned char>(ch)));
-    }
     return MakeRange(identifierPos, identifierPos + identifier.size());
 }
 
