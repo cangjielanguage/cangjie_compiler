@@ -202,18 +202,33 @@ static size_t SkipBracketedTokens(const TokenVector& tokens, size_t idx,
     return idx;
 }
 
-// Skip the annotation's own tokens: @AnnotationName[args] and trailing newlines.
-// This is needed when re-evaluating a custom annotation to avoid scanning the
-// annotation itself (which would cause duplicate tokens in RefreshMacroCallArgs).
-// Example: For "@BeanMeta[args]\n@Bean@Pointcut", returns index pointing to "@Bean"
+// Skip the annotation's own tokens. Needed when re-evaluating a custom
+// annotation to avoid scanning the annotation itself (which would cause
+// duplicate tokens in RefreshMacroCallArgs, see issue #1715).
 static size_t SkipAnnotationTokens(const TokenVector& tokens)
 {
+    // Skip rule, in token order:
+    // 1. `@` (optional);
+    // 2. qualified name: identifier followed by (DOT identifier)*, so both
+    //    `@MyAnno`, `@p.MyAnno` and multi-segment `@a.b.c.MyAnno` are skipped
+    //    as a whole. This shape matches the annotation header rebuilt by
+    //    RefreshMacroCallArgs from macroCallDiagInfo.fullName, which
+    //    ParseMacro assembles by joining name segments with DOT;
+    // 3. optional bracketed arguments `[...]`;
+    // 4. trailing newlines.
+    // Example: For "@BeanMeta[args]\n@Bean@Pointcut", returns index pointing
+    // to "@Bean"; for "@a.b.c.MyAnno @M1 class C {}", returns index of "@M1".
+    constexpr size_t QUALIFIED_NAME_STEP = 2;
     size_t idx = 0;
     if (idx < tokens.size() && tokens[idx].Value() == "@") {
         idx++;
     }
     if (idx < tokens.size() && IsIdentifierOrContextualKeyword(tokens[idx].kind)) {
         idx++;
+        while (idx + 1 < tokens.size() && tokens[idx].kind == TokenKind::DOT &&
+            IsIdentifierOrContextualKeyword(tokens[idx + 1].kind)) {
+            idx += QUALIFIED_NAME_STEP;
+        }
     }
     idx = SkipBracketedTokens(tokens, idx, TokenKind::LSQUARE, TokenKind::RSQUARE);
     while (idx < tokens.size() && tokens[idx].kind == TokenKind::NL) {
