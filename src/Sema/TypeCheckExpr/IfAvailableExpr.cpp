@@ -6,6 +6,7 @@
 
 #include "Desugar/DesugarInTypeCheck.h"
 #include "Diags.h"
+#include "TypeCheckUtil.h"
 #include "TypeCheckerImpl.h"
 #include "../Plugin/APILevelVersion.h"
 
@@ -55,14 +56,8 @@ bool IsLiteralLevelCondition(const Expr& condExpr)
 
 bool ChkIfImportDeviceInfo(DiagnosticEngine& diag, const ImportManager& im, const IfAvailableExpr& iae)
 {
-    if (iae.GetFullPackageName() == PKG_NAME_DEVICE_INFO_AT) {
+    if (TypeCheckUtil::HasExpressionImport(im, iae, PKG_NAME_DEVICE_INFO_AT, {"DeviceInfo", "apiAvailable"})) {
         return true;
-    }
-    auto importedPkgs = im.GetAllImportedPackages();
-    for (auto& importedPkg : importedPkgs) {
-        if (importedPkg->srcPackage && importedPkg->srcPackage->fullPackageName == PKG_NAME_DEVICE_INFO_AT) {
-            return true;
-        }
     }
     auto builder = diag.DiagnoseRefactor(
         DiagKindRefactor::sema_use_expr_without_import, iae, PKG_NAME_DEVICE_INFO_AT, "IfAvailable");
@@ -72,14 +67,8 @@ bool ChkIfImportDeviceInfo(DiagnosticEngine& diag, const ImportManager& im, cons
 
 bool ChkIfImportBase(DiagnosticEngine& diag, const ImportManager& im, const IfAvailableExpr& iae)
 {
-    if (iae.GetFullPackageName() == PKG_NAME_CANIUSE_AT) {
+    if (TypeCheckUtil::HasExpressionImport(im, iae, PKG_NAME_CANIUSE_AT, {"canIUse"})) {
         return true;
-    }
-    auto importedPkgs = im.GetAllImportedPackages();
-    for (auto& importedPkg : importedPkgs) {
-        if (importedPkg->srcPackage && importedPkg->srcPackage->fullPackageName == PKG_NAME_CANIUSE_AT) {
-            return true;
-        }
     }
     auto builder =
         diag.DiagnoseRefactor(DiagKindRefactor::sema_use_expr_without_import, iae, PKG_NAME_CANIUSE_AT, "IfAvailable");
