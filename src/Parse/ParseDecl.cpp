@@ -2514,6 +2514,10 @@ OwnedPtr<ThisParam> ParserImpl::ParseThisParam()
     ret->thisPos = lastToken.Begin();
     ret->modal = ParseModalInfo();
     ret->end = lastToken.End();
+    // ParseModalInfo already diagnoses an explicit mode when local mode is disabled.
+    if (!ret->modal && !IsLocalModeEnabled()) {
+        DiagLocalModeDisabled(MakeRange(ret->begin, ret->end));
+    }
     return ret;
 }
 
@@ -2665,8 +2669,8 @@ OwnedPtr<FuncParamList> ParserImpl::ParseParameterList(ScopeKind scopeKind)
     ChainScope cs(*this, ret.get());
     ret->begin = lastToken.Begin();
     ret->leftParenPos = lastToken.Begin();
-    if (IsLocalModeEnabled() && scopeKind != ScopeKind::PROP_MEMBER_GETTER_BODY &&
-        scopeKind != ScopeKind::PROP_MEMBER_SETTER_BODY && Seeing(TokenKind::THIS)) {
+    if (scopeKind != ScopeKind::PROP_MEMBER_GETTER_BODY && scopeKind != ScopeKind::PROP_MEMBER_SETTER_BODY &&
+        Seeing(TokenKind::THIS)) {
         ret->thisParam = ParseThisParam();
         if (Skip(TokenKind::COMMA)) {
             ret->thisParam->commaPos = lastToken.Begin();
