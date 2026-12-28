@@ -13,6 +13,7 @@
 #ifndef CANGJIE_SEMA_TYPECHECKUTIL_H
 #define CANGJIE_SEMA_TYPECHECKUTIL_H
 
+#include <initializer_list>
 #include <string_view>
 #include <unordered_set>
 
@@ -33,6 +34,10 @@ using MemSigSet = std::unordered_set<AST::MemSig, AST::MemSigHash>;
 // If left > right, return GT.
 // If left == right, return EQ.
 enum class ComparisonRes { LT, GT, EQ };
+
+/// Check the package dependency of a desugared expression in its source scope.
+bool HasExpressionImport(const ImportManager& im, const AST::Expr& expr, const std::string& packageName,
+    std::initializer_list<std::string> memberNames);
 
 /// Return the underlying value expression without changing its type, scope or source AST.
 AST::Expr& UnwrapParenExpr(AST::Expr& expr);
