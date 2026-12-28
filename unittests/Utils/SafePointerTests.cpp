@@ -89,6 +89,33 @@ TEST(SafePointerTest, ResetDestroysThePreviousObject)
     EXPECT_TRUE(owned == nullptr);
 }
 
+TEST(SafePointerTest, SelfResetPreservesOwnership)
+{
+    Base::destroyed = 0;
+    {
+        auto owned = MakeOwned<Base>(7);
+        Base* raw = owned.get();
+        owned.reset(raw);
+        EXPECT_EQ(owned.get(), raw);
+        EXPECT_EQ(Base::destroyed, 0);
+    }
+    EXPECT_EQ(Base::destroyed, 1);
+}
+
+TEST(SafePointerTest, SelfMovePreservesOwnership)
+{
+    Base::destroyed = 0;
+    {
+        auto owned = MakeOwned<Base>(7);
+        auto original = owned.get();
+        auto& alias = owned;
+        owned = std::move(alias);
+        EXPECT_EQ(owned.get(), original);
+        EXPECT_EQ(Base::destroyed, 0);
+    }
+    EXPECT_EQ(Base::destroyed, 1);
+}
+
 TEST(SafePointerTest, SwapAndMoveTransferOwnership)
 {
     Base::destroyed = 0;
@@ -105,9 +132,25 @@ TEST(SafePointerTest, SwapAndMoveTransferOwnership)
         EXPECT_TRUE(lhs == nullptr);
 
         // Move-assignment must destroy whatever the target held.
-        moved = std::move(rhs);
+        auto& result = (moved = std::move(rhs));
+        EXPECT_EQ(&result, &moved);
+        EXPECT_TRUE(rhs == nullptr);
         EXPECT_EQ(Base::destroyed, 1);
         EXPECT_EQ(moved->value, 1);
+    }
+    EXPECT_EQ(Base::destroyed, 2);
+}
+
+TEST(SafePointerTest, DerivedToBaseMoveAssignmentTransfersOwnership)
+{
+    Base::destroyed = 0;
+    {
+        auto base = MakeOwned<Base>(1);
+        auto derived = MakeOwned<Derived>(5);
+        base = std::move(derived);
+        EXPECT_TRUE(derived == nullptr);
+        EXPECT_EQ(Base::destroyed, 1);
+        EXPECT_EQ(base->Get(), 10);
     }
     EXPECT_EQ(Base::destroyed, 2);
 }
