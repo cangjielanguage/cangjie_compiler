@@ -360,6 +360,32 @@ TEST(EngineTest, StashEmitsOnlyInnerWarning)
     EXPECT_EQ(diag.GetStoredDiags().front().rKind, DiagKindRefactor::sema_unreachable_pattern);
 }
 
+TEST(EngineTest, LegacyChirDiagnosticCategory)
+{
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::chir_diag_begin), DiagCategory::OTHER);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::chir_diag_end), DiagCategory::OTHER);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::chir_var_might_circular_dependency), DiagCategory::CHIR);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::interp_unsupported), DiagCategory::CHIR);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::const_eval_unsupported), DiagCategory::CHIR);
+}
+
+TEST(EngineTest, LegacyChirDiagnosticEmission)
+{
+    DiagnosticEngine diag;
+    diag.SetIsEmitter(true);
+    auto handler = std::make_unique<CompilerDiagnosticHandler>(diag);
+    handler->SetOutToStringStream();
+    diag.RegisterHandler(std::move(handler));
+
+    diag.Diagnose(Position{1, 1, 1}, DiagKind::const_eval_exception);
+    EXPECT_EQ(diag.GetErrorPrintCount(), 0);
+    EXPECT_EQ(diag.GetCategoryDiagnostic(DiagCategory::CHIR).size(), 1);
+    diag.Diagnose(DiagKind::chir_used_before_initialization, "x");
+    EXPECT_EQ(diag.GetErrorPrintCount(), 1);
+    diag.EmitCategoryDiagnostics(DiagCategory::CHIR);
+    EXPECT_EQ(diag.GetErrorPrintCount(), 2);
+}
+
 TEST(EngineTest, ConvertedDiagnosticsKeepOriginalKinds)
 {
     DiagnosticEngine diag;

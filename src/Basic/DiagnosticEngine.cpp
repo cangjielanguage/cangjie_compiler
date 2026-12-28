@@ -257,10 +257,11 @@ DiagCategory Diagnostic::GetDiagnoseCategory(DiagKind diagKind)
     DiagCategory dc = DiagCategory::OTHER;
 #define GET_CATE(kind, KIND)                                                                                           \
     do {                                                                                                               \
-        if (diagKind > DiagKind::kind##_diag_begin && diagKind <= DiagKind::kind##_diag_end) {                         \
+        if (diagKind > DiagKind::kind##_diag_begin && diagKind < DiagKind::kind##_diag_end) {                          \
             dc = DiagCategory::KIND;                                                                                   \
         }                                                                                                              \
     } while (0)
+    GET_CATE(chir, CHIR);
     GET_CATE(macro_expand, MACRO_EXPAND);
     GET_CATE(sema, SEMA);
 #undef GET_CATE
@@ -1064,8 +1065,9 @@ void CompilerDiagnosticHandler::HandleDiagnose(Diagnostic& d)
     // The lex, chir and parse is doing in parallel. So there is data race if we emit it immediately.
     // For lex, chir and parse diagnostic category: collect and emit at the same time.
     // other category: emit immediately.
+    // CHIR errors without a source range bypass SaveDiagnostics and must also be emitted immediately.
     if (d.diagCategory == DiagCategory::LEX || d.diagCategory == DiagCategory::PARSE ||
-        d.diagCategory == DiagCategory::CHIR) {
+        (d.diagCategory == DiagCategory::CHIR && !d.mainHint.range.IsDefault())) {
         return;
     }
     EmitDiagnose(d);
