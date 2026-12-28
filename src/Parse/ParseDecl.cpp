@@ -564,7 +564,7 @@ void ParserImpl::CheckAnnotationAnno(PtrVector<Annotation>& annos, std::set<Modi
 void ParserImpl::CheckOverflowAnno(PtrVector<Annotation>& annos, ScopeKind scopeKind)
 {
     if (SeeingAny({TokenKind::FUNC, TokenKind::MAIN, TokenKind::INIT, TokenKind::AT_EXCL}) || SeeingMacroCall() ||
-        annos.empty() || SeeingModalFuncDecl()) {
+        annos.empty() || SeeingModalFuncDecl() || SeeingFinalizer()) {
         return;
     }
     // Primary Constructor
