@@ -179,6 +179,22 @@ bool IsConditionalCallSite(Node& node, std::unordered_set<Ptr<Node>>& conditiona
     return false;
 }
 
+// Skip a static call when its receiver is a type parameter (T.hook()), or when an
+// unqualified hook() in an open type can resolve to a subtype's redefinition.
+// A call qualified by a concrete type (Base.hook()) keeps its declared target.
+bool HasUncertainStaticTarget(const Node& site, Ptr<Decl> owner)
+{
+    auto target = site.GetTarget();
+    if (!target || !target->TestAttr(Attribute::STATIC)) {
+        return false;
+    }
+    if (auto access = DynamicCast<const MemberAccess*>(&site)) {
+        auto base = access->baseExpr->GetTy();
+        return base && base->IsGeneric();
+    }
+    return owner && owner->IsOpen() && target->outerDecl && target->outerDecl->IsOpen();
+}
+
 bool CallsParameter(FuncBody& body, const FuncParam& param)
 {
     bool called = false;
@@ -229,11 +245,25 @@ void CollectCallDependencies(ConstructorDependencies& calls, const ConstructorDe
     }
 }
 
+Ptr<FuncBody> GetPropertyDependency(Node& site, Ptr<Decl> owner)
+{
+    auto prop = DynamicCast<PropDecl*>(site.GetTarget());
+    if (!prop || prop->TestAttr(Attribute::IMPORTED) || HasUncertainStaticTarget(site, owner)) {
+        return nullptr;
+    }
+    // An overridable property may dispatch to a different implementation at runtime.
+    if (prop->IsOpen()) {
+        return nullptr;
+    }
+    auto accessor = GetUsableAccessorForProperty(*prop, !site.TestAttr(Attribute::LEFT_VALUE));
+    return accessor ? accessor->funcBody.get() : nullptr;
+}
+
 void CollectConstructorCalls(Node& root, ConstructorDependencies& calls, bool fromField, bool directOnly,
-    Ptr<FuncParam> param = nullptr)
+    Ptr<FuncParam> param = nullptr, Ptr<Decl> owner = nullptr)
 {
     std::unordered_set<Ptr<Node>> conditional;
-    Walker(&root, [&](Ptr<Node> node) {
+    auto visit = [directOnly, &conditional, &calls, fromField, param, owner](Ptr<Node> node) {
         if (!directOnly && IsConditionalCallSite(*node, conditional)) {
             return VisitAction::SKIP_CHILDREN;
         }
@@ -243,13 +273,16 @@ void CollectConstructorCalls(Node& root, ConstructorDependencies& calls, bool fr
         }
         if (auto call = DynamicCast<CallExpr*>(node); call && call->baseFunc) {
             auto& base = UnwrapParenExpr(*call->baseFunc);
-            if (auto callee = GetCalledBody(base)) {
+            if (auto callee = GetCalledBody(base); callee && !HasUncertainStaticTarget(base, owner)) {
                 ConstructorDependency edge{&base, callee, fromField, call, param};
                 CollectCallDependencies(calls, edge, directOnly);
             }
+        } else if (auto accessor = GetPropertyDependency(*node, owner)) {
+            calls.push_back({node, accessor, fromField, nullptr, param});
         }
         return VisitAction::WALK_CHILDREN;
-    }).Walk();
+    };
+    Walker(&root, visit).Walk();
 }
 
 bool IsConstructorBody(const FuncBody& body)
@@ -281,7 +314,8 @@ void CollectHelperDefaults(ConstructorDependencies& calls)
                 !expanded.emplace(param.get(), edge.defaultParam).second) {
                 continue;
             }
-            CollectConstructorCalls(*param->assignment, calls, edge.fromField, false, edge.defaultParam);
+            CollectConstructorCalls(*param->assignment, calls, edge.fromField, false, edge.defaultParam,
+                body.funcDecl ? body.funcDecl->outerDecl : nullptr);
         }
     }
 }
@@ -300,7 +334,7 @@ struct RecursiveCtorCtx {
             for (auto& member : type.GetMemberDecls()) {
                 auto var = DynamicCast<VarDecl*>(member.get());
                 if (var && !var->TestAttr(Attribute::STATIC) && var->initializer) {
-                    CollectConstructorCalls(*var->initializer, it->second, true, directOnly);
+                    CollectConstructorCalls(*var->initializer, it->second, true, directOnly, nullptr, &type);
                 }
             }
         }
@@ -312,7 +346,8 @@ struct RecursiveCtorCtx {
         for (auto& list : body.paramLists) {
             for (auto& param : list->params) {
                 if (param->assignment) {
-                    CollectConstructorCalls(*param->assignment, calls, false, directOnly, param.get());
+                    CollectConstructorCalls(*param->assignment, calls, false, directOnly, param.get(),
+                        body.funcDecl ? body.funcDecl->outerDecl : nullptr);
                 }
             }
         }
@@ -332,7 +367,8 @@ struct RecursiveCtorCtx {
         if (directOnly && IsConstructorBody(body)) {
             CollectConstructorCalls(body, it->second, false, directOnly);
         } else if (body.body) {
-            CollectConstructorCalls(*body.body, it->second, false, directOnly);
+            CollectConstructorCalls(*body.body, it->second, false, directOnly, nullptr,
+                body.funcDecl ? body.funcDecl->outerDecl : nullptr);
             if (IsConstructorBody(body)) {
                 CollectDefaultCalls(body, it->second);
             }
