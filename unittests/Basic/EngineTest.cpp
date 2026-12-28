@@ -313,6 +313,30 @@ TEST(EngineTest, ShowColorTest)
 }
 #endif
 
+TEST(EngineTest, ConvertedDiagnosticsKeepOriginalKinds)
+{
+    DiagnosticEngine diag;
+    diag.Diagnose(Position{1, 1, 1}, DiagKind::sema_not_a_type, "value");
+    diag.Diagnose(Position{1, 2, 1}, DiagKind::sema_redefinition, "value");
+
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 2);
+    for (const auto& diagnostic : diagnostics) {
+        EXPECT_EQ(diagnostic.GetDiagKind(), static_cast<int>(diagnostic.kind));
+    }
+    EXPECT_NE(diagnostics.front().GetDiagKind(), diagnostics.back().GetDiagKind());
+}
+
+TEST(EngineTest, DiagnosticKindIsIndependentOfPosition)
+{
+    Diagnostic legacy{INVALID_POSITION, INVALID_POSITION, DiagKind::sema_not_a_type};
+    EXPECT_EQ(legacy.GetDiagKind(), static_cast<int>(DiagKind::sema_not_a_type));
+
+    auto kind = DiagKindRefactor::sema_invalid_node_after_check;
+    Diagnostic refactored{true, MakeRange(INVALID_POSITION, INVALID_POSITION), kind};
+    EXPECT_EQ(refactored.GetDiagKind(), static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(kind));
+}
+
 TEST(EngineTest, OldDiagKindDefGuard)
 {
     // Note: The diagnostic engine has been refactored. This case is mainly used to ensure that no new

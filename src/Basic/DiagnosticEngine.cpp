@@ -345,12 +345,11 @@ DiagCategory Diagnostic::GetDiagCategory() const
 
 int Diagnostic::GetDiagKind() const
 {
-    if (!start.IsZero()) {
-        return static_cast<int>(kind);
+    if (isRefactor && !isConvertedToRefactor) {
+        // Offset refactored diagnostic codes by the last legacy diagnostic kind.
+        return static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(rKind);
     }
-    // Sema diag end is last position in normal diag kind.
-    // In order to make diagKind is unique, we only need to add rKind on it.
-    return static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(rKind);
+    return static_cast<int>(kind);
 }
 
 std::string Diagnostic::InsertArguments(std::string_view message, const std::vector<std::string>& arguments)
