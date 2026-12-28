@@ -70,21 +70,21 @@ std::vector<std::string> Utils::SplitLines(const std::string& str)
 
 std::vector<std::string> Utils::SplitString(const std::string& str, const std::string& delimiter)
 {
-    std::vector<std::string> res;
-    if (!str.empty()) {
-        size_t pos = 0;
-        size_t foundPos = str.find(delimiter);
-        while (foundPos != std::string::npos) {
-            res.emplace_back(str.substr(pos, foundPos - pos));
-            pos = foundPos + 1;
-            foundPos = str.find(delimiter, pos);
-        }
-        if (pos < str.size()) {
-            res.emplace_back(str.substr(pos));
-        } else if (pos == str.size()) {
-            res.emplace_back("");
-        }
+    if (str.empty()) {
+        return {};
     }
+    if (delimiter.empty()) {
+        return {str};
+    }
+    std::vector<std::string> res;
+    size_t pos = 0;
+    auto foundPos = str.find(delimiter);
+    while (foundPos != std::string::npos) {
+        res.emplace_back(str, pos, foundPos - pos);
+        pos = foundPos + delimiter.size();
+        foundPos = str.find(delimiter, pos);
+    }
+    res.emplace_back(str, pos);
     return res;
 }
 

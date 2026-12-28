@@ -52,6 +52,21 @@ TEST(UtilsTest, StringSplitTest)
     }
 }
 
+TEST(UtilsTest, SplitStringMultiCharacterDelimiter)
+{
+    EXPECT_EQ(Utils::SplitString("org::pkg::sub", "::"), (std::vector<std::string>{"org", "pkg", "sub"}));
+    EXPECT_EQ(Utils::SplitString("a:::", "::"), (std::vector<std::string>{"a", ":"}));
+    EXPECT_EQ(Utils::SplitString("::a::::", "::"), (std::vector<std::string>{"", "a", "", ""}));
+    EXPECT_EQ(Utils::SplitString("a\r\nb", "\r\n"), (std::vector<std::string>{"a", "b"}));
+}
+
+TEST(UtilsTest, SplitStringEmptyDelimiterOrInput)
+{
+    EXPECT_EQ(Utils::SplitString("abc", ""), std::vector<std::string>{"abc"});
+    EXPECT_TRUE(Utils::SplitString("", "").empty());
+    EXPECT_TRUE(Utils::SplitString("", "::").empty());
+}
+
 TEST(UtilsTest, SplitLinesTest0)
 {
     std::vector<std::string> res = {"", "", "", ""};
