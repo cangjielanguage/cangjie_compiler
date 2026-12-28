@@ -43,6 +43,9 @@ std::vector<Ptr<Node>> CollectInitRefsInVar(const std::vector<OwnedPtr<Decl>>& d
         // Constructors don't depend on static variables.
         if (auto vd = DynamicCast<const VarDeclAbstract*>(decl.get()); vd && !vd->TestAttr(Attribute::STATIC)) {
             Walker(vd->initializer.get(), [&initRefsInVar](auto node) {
+                if (node->astKind == ASTKind::LAMBDA_EXPR) {
+                    return VisitAction::SKIP_CHILDREN;
+                }
                 if (IsInitRef(*node)) {
                     (void)initRefsInVar.emplace_back(node);
                 }
@@ -119,7 +122,7 @@ bool CheckRecursiveCtorFoundCycle(RecursiveCtorCtx& ctx, Node& decl)
         return VisitAction::SKIP_CHILDREN;
     };
     auto preVisit = [&ctx](const auto node) {
-        if (Utils::In<Ptr<const Node>>(node, ctx.ignored)) {
+        if (node->astKind == ASTKind::LAMBDA_EXPR || Utils::In<Ptr<const Node>>(node, ctx.ignored)) {
             return VisitAction::SKIP_CHILDREN;
         }
         if (auto d = DynamicCast<const Decl*>(node); d && d->annotationsArray) {
