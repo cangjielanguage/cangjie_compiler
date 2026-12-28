@@ -66,6 +66,18 @@ const Expr& UnwrapParenExpr(const Expr& expr)
     return UnwrapParenExprImpl(expr);
 }
 
+const Type& UnwrapParenType(const Type& type)
+{
+    auto inner = &type;
+    while (auto paren = DynamicCast<ParenType>(inner)) {
+        if (!paren->type) {
+            break;
+        }
+        inner = paren->type.get();
+    }
+    return *inner;
+}
+
 bool FuncSigCmp::operator()(const FuncSig& lhs, const FuncSig& rhs) const
 {
     if (lhs.identifier != rhs.identifier) {
@@ -531,7 +543,7 @@ Ptr<Decl> GetRealTarget(Ptr<Decl> decl)
     auto target = decl;
     if (auto aliasDecl = DynamicCast<TypeAliasDecl*>(target);
         aliasDecl && !target->TestAttr(Attribute::IN_REFERENCE_CYCLE) && aliasDecl->type) {
-        auto realTarget = aliasDecl->type->GetTarget();
+        auto realTarget = UnwrapParenType(*aliasDecl->type).GetTarget();
         // It is possible that existing empty realTarget, eg: typealias of primitive type.
         // And it's also possible to existing typealias of another aliasdecl.
         target = realTarget ? GetRealTarget(realTarget) : target;
@@ -1248,7 +1260,7 @@ Ptr<AST::TypeAliasDecl> GetLastTypeAliasTargetVisit(
         visited.emplace(target);
     }
     if (auto aliasDecl = DynamicCast<AST::TypeAliasDecl*>(target); aliasDecl && aliasDecl->type) {
-        auto realTarget = aliasDecl->type->GetTarget();
+        auto realTarget = UnwrapParenType(*aliasDecl->type).GetTarget();
         if (auto innerAlias = DynamicCast<TypeAliasDecl*>(realTarget); innerAlias && innerAlias->type) {
             target = GetLastTypeAliasTargetVisit(*innerAlias, visited);
         }
@@ -1778,16 +1790,15 @@ Ptr<FuncDecl> GenerateIsSubtypeTypesIntrinsic(Package& pkg, TypeManager& typeMan
 bool SearchTargetDeclForProtectMember(const Node& curComposite, const Decl& outerDeclOfTarget, TypeManager& typeManager)
 {
     auto typeDecl = &curComposite;
-    // For protected members, need check the extended type.
-    if (curComposite.astKind == ASTKind::EXTEND_DECL) {
-        auto outerED = RawStaticCast<const ExtendDecl*>(&curComposite);
-        auto decl = Ty::GetDeclPtrOfTy(outerED->extendedType->GetTy());
-        if (decl == &outerDeclOfTarget) {
-            return true;
+    // Across modules, an extension can use the subclass's access to its ancestors, but it is
+    // not a subclass of the extended type itself.
+    if (auto ed = DynamicCast<ExtendDecl>(&curComposite)) {
+        auto cd = DynamicCast<ClassDecl>(Ty::GetDeclPtrOfTy(ed->extendedType->GetTy()));
+        auto superClass = cd ? cd->GetSuperClassDecl() : nullptr;
+        if (!superClass) {
+            return false;
         }
-        if (decl) {
-            typeDecl = decl; // Let the BFS search start from the extended declaration.
-        }
+        typeDecl = superClass;
     }
     // For protected members, need check superclass.
     if (typeDecl->IsClassLikeDecl()) {

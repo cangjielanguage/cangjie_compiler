@@ -37,6 +37,7 @@ enum class ComparisonRes { LT, GT, EQ };
 /// Return the underlying value expression without changing its type, scope or source AST.
 AST::Expr& UnwrapParenExpr(AST::Expr& expr);
 const AST::Expr& UnwrapParenExpr(const AST::Expr& expr);
+const AST::Type& UnwrapParenType(const AST::Type& type);
 
 /*
  * Questable nodes need to allow QuestTy in target type and

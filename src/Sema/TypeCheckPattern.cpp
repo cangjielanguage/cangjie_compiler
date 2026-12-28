@@ -397,12 +397,13 @@ bool TypeChecker::TypeCheckerImpl::ChkEnumPattern(ASTContext& ctx, ModalTy targe
     } else if (target->IsPlaceholder()) {
         // in case the select has placeholder ty var, only try to find target from pattern
         FindEnumPatternTarget(ctx, nullptr, p);
-        auto enumTy = Is<FuncTy>(p.constructor->DataTy())
-            ? p.constructor->GetTy()->typeArgs[1].Ty() : p.constructor->DataTy();
-        auto placeholderEnumTy = typeManager.ConstrainByCtor(StaticCast<GenericsTy>(*target), *enumTy);
-        if (placeholderEnumTy.IsCorrect()) {
-            SetTyForEnumPatternConstructor(typeManager, *StaticCast<EnumTy>(placeholderEnumTy.Ty()), p);
-            mayMatch = true;
+        auto funcTy = DynamicCast<FuncTy>(p.constructor->DataTy());
+        if (auto enumTy = DynamicCast<EnumTy>(funcTy ? funcTy->retTy.Ty() : p.constructor->DataTy())) {
+            auto inferred = typeManager.ConstrainByCtor(StaticCast<GenericsTy>(*target), *enumTy);
+            if (auto inferredEnum = DynamicCast<EnumTy>(inferred.Ty())) {
+                SetTyForEnumPatternConstructor(typeManager, *inferredEnum, p);
+                mayMatch = true;
+            }
         }
     }
     if (mayMatch) {

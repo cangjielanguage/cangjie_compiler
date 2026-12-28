@@ -740,10 +740,11 @@ void TypeChecker::TypeCheckerImpl::SubstituteTypeArguments(
     if (!typeArguments.empty() && typeArguments[0]->TestAttr(Attribute::COMPILER_ADD)) {
         return;
     }
-    if (auto rt = DynamicCast<AST::RefType*>(tad.type.get())) {
+    const auto& body = TypeCheckUtil::UnwrapParenType(*tad.type);
+    if (auto rt = DynamicCast<RefType>(&body)) {
         SubstituteTypeArguments(typeArguments, *rt, typeMapping);
     }
-    if (auto qt = DynamicCast<AST::QualifiedType*>(tad.type.get())) {
+    if (auto qt = DynamicCast<QualifiedType>(&body)) {
         SubstituteTypeArguments(typeArguments, *qt, typeMapping);
     }
 }
@@ -2565,48 +2566,13 @@ void CollectGenericParam(const FuncDecl& funcDecl, Ptr<FuncDecl> desugared)
     if (!funcDecl.funcBody || !funcDecl.funcBody->generic || funcDecl.funcBody->generic->typeParameters.empty()) {
         return;
     }
-    OwnedPtr<Generic> generic = MakeOwnedNode<Generic>();
-    int typeParamIdx = 0;
-    // Rename the type param decl: <T, P> ===> <T$0, P$1>.
-    std::map<std::string, std::string> orig2New;
-    for (auto& param : std::as_const(funcDecl.funcBody->generic->typeParameters)) {
-        OwnedPtr<GenericParamDecl> tp = MakeOwnedNode<GenericParamDecl>();
-        tp->identifier = param->identifier + "$" + std::to_string(typeParamIdx++);
-        tp->outerDecl = desugared;
-        // If the generic parameter name same as outerDecl's, the outerDecl's will be shadowed.
-        orig2New.emplace(param->identifier, tp->identifier);
-        generic->typeParameters.emplace_back(std::move(tp));
-    }
-    for (auto& constraint : std::as_const(funcDecl.funcBody->generic->genericConstraints)) {
-        auto gc = MakeOwnedNode<GenericConstraint>();
-        CopyBasicInfo(constraint.get(), gc.get());
-        auto& constraintType = constraint->type;
-        auto rt = MakeOwnedNode<RefType>();
-        rt->ref.identifier = orig2New[constraintType->ref.identifier];
-        gc->type = std::move(rt);
-        for (auto& upperBound : std::as_const(constraint->upperBounds)) {
-            auto ub = ASTCloner::Clone(upperBound.get());
-            gc->upperBounds.emplace_back(std::move(ub));
-        }
-        generic->genericConstraints.emplace_back(std::move(gc));
+    // The default argument function has its own scope. Keep names intact so nested declarations
+    // can shadow type parameters during normal name resolution.
+    auto generic = CloneGeneric(*funcDecl.funcBody->generic);
+    for (auto& param : generic->typeParameters) {
+        param->outerDecl = desugared;
     }
     desugared->funcBody->generic = std::move(generic);
-    auto replacesTypeParams = [&orig2New](Ptr<Node> node) {
-        // Replaces the name of all generic declaration references, which can only be refer node.
-        if (auto rt = DynamicCast<RefType>(node)) {
-            auto found = orig2New.find(rt->ref.identifier);
-            if (found != orig2New.end()) {
-                rt->ref.identifier = found->second;
-            }
-        } else if (auto re = DynamicCast<RefExpr>(node)) {
-            auto found = orig2New.find(re->ref.identifier);
-            if (found != orig2New.end()) {
-                re->ref.identifier = found->second;
-            }
-        }
-        return VisitAction::WALK_CHILDREN;
-    };
-    Walker(desugared, replacesTypeParams).Walk();
     desugared->EnableAttr(Attribute::GENERIC);
 }
 #endif
@@ -2620,7 +2586,7 @@ void CollectGenericParam(const FuncDecl& funcDecl, Ptr<FuncDecl> desugared)
  * class A<T> {
  *     // chir will generic apply for 'b' when call 'foo', like 'foo<Int64>(a, b.0<Int64>(a))'
  *     func foo<R>(a: T, b: T) {}
- *     func b.1<R$0>(a: T) {
+ *     func b.1<R>(a: T) {
  *         return a
  *     }
  * }
@@ -2832,13 +2798,16 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetExtendDupSuperInterface(const Node& t
         return nullptr;
     }
     auto extends = typeManager.GetDeclExtends(decl);
+    if (extends.empty()) {
+        return nullptr;
+    }
+    // A partial extension can have fewer parameters than the receiver. Match it against the actual arguments.
+    auto typeArgs = typeManager.GetInstantiatedTy(decl.DataTy(), instantiateMap)->TyArgs();
     for (auto& extend : extends) {
-        // Generate typeMapping from extend decl's generic type to original decl type.
-        TypeSubst extendInstMap = GenerateTypeMapping(*extend, decl.GetTy()->TyArgs());
-        if (extendInstMap.size() != instantiateMap.size()) {
+        if (!typeManager.CheckGenericDeclInstantiation(extend, typeArgs)) {
             continue;
         }
-        extendInstMap.insert(instantiateMap.begin(), instantiateMap.end());
+        auto extendInstMap = GenerateTypeMapping(*extend, typeArgs);
         for (auto& interfaceType : extend->inheritedTypes) {
             if (!interfaceType->GetTy().IsCorrect()) {
                 continue;

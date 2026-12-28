@@ -195,7 +195,7 @@ void TypeChecker::TypeCheckerImpl::HandleAliasForRefType(RefType& rt, Ptr<Decl>&
         return;
     }
     auto innerTypeAliasTarget = GetLastTypeAliasTarget(*aliasDecl);
-    if (auto realTarget = innerTypeAliasTarget->type->GetTarget(); realTarget) {
+    if (auto realTarget = UnwrapParenType(*innerTypeAliasTarget->type).GetTarget(); realTarget) {
         target = realTarget;
         auto typeMapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, rt);
         SubstituteTypeArguments(*innerTypeAliasTarget, rt.typeArguments, typeMapping);
@@ -303,17 +303,21 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncType(const Type& type)
     if (args.size() != 1) {
         return;
     }
-    if (auto signature = DynamicCast<FuncType>(args[0])) {
-        CheckCFuncSignature(*signature);
-    }
+    CheckCFuncSignature(*args[0]);
 }
 
-void TypeChecker::TypeCheckerImpl::CheckCFuncSignature(const FuncType& type)
+void TypeChecker::TypeCheckerImpl::CheckCFuncSignature(const Type& type)
 {
-    for (const auto& param : type.paramTypes) {
-        CheckCFuncParamType(*param);
+    auto func = DynamicCast<FuncTy>(type.DataTy());
+    if (!func) {
+        return;
     }
-    CheckCFuncReturnType(*type.retType);
+    // An aliased signature has no parameter nodes at the use site. Check its instantiated types.
+    auto signature = DynamicCast<FuncType>(&UnwrapParenType(type));
+    for (size_t i = 0; i < func->paramTys.size(); ++i) {
+        CheckCFuncParamType(signature ? *signature->paramTypes[i] : type, func->paramTys[i]);
+    }
+    CheckCFuncReturnType(signature ? *signature->retType : type, func->retTy);
 }
 
 bool TypeChecker::TypeCheckerImpl::CheckRefExprCheckTyArgs(const RefType& rt, [[maybe_unused]] const Decl& target)
@@ -363,19 +367,19 @@ void TypeChecker::TypeCheckerImpl::CheckFuncType(ASTContext& ctx, FuncType& ft)
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckCFuncReturnType(const Type& type)
+void TypeChecker::TypeCheckerImpl::CheckCFuncReturnType(const Type& type, ModalTy ty)
 {
-    if (!type.GetTy().IsCorrect()) {
+    if (!ty.IsCorrect()) {
         return;
     }
-    if (type.GetTy().IsLocalType()) {
+    if (ty.IsLocalType()) {
         DiagExpectedDataType(type);
         return;
     }
-    if (!type.GetTy()->IsMetCType()) {
+    if (!ty->IsMetCType()) {
         auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_invalid_cfunc_return_type, type);
-        builder.AddNote("return type is " + type.GetTy().String());
-    } else if (Is<VArrayTy>(type.DataTy())) {
+        builder.AddNote("return type is " + ty.String());
+    } else if (Is<VArrayTy>(ty.Ty())) {
         diag.DiagnoseRefactor(DiagKindRefactor::sema_varray_in_cfunc, type);
     }
 }

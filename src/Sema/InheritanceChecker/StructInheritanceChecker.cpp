@@ -188,6 +188,22 @@ bool NeedRecheck(InheritableDecl& id)
         std::any_of(extendDecls.cbegin(), extendDecls.cend(), checkCommon);
 }
 
+void CheckImmutableStructExtension(DiagnosticEngine& diag, const ExtendDecl& ed)
+{
+    auto ty = ed.GetTy();
+    if (!ty->IsStruct() || !ty->IsImmutableType()) {
+        return;
+    }
+    for (const auto& member : ed.members) {
+        if (!member->IsFunc() || !member->TestAttr(Attribute::MUT) || member->TestAttr(Attribute::INTERFACE_IMPL)) {
+            continue;
+        }
+        if (auto modifier = FindModifier(*member, TokenKind::MUT)) {
+            diag.DiagnoseRefactor(DiagKindRefactor::sema_invalid_mut_modifier_extend_of_struct, *modifier, ty.String());
+        }
+    }
+}
+
 // Check whether inheritance rules need to be checked.
 bool NeedCheck(Node& node)
 {
@@ -319,6 +335,7 @@ void StructInheritanceChecker::Check()
         }
         return VisitAction::SKIP_CHILDREN;
     }).Walk();
+    const auto localExtendCount = extendDecls.size();
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
     auto sortedExtends = GetAllNeedCheckExtended();
     // Optimized: filter and reserve space before inserting to avoid reallocation.
@@ -341,6 +358,10 @@ void StructInheritanceChecker::Check()
     }
     for (auto decl : extendDecls) {
         CheckMembersWithInheritedDecls(*decl);
+    }
+    // Another extension may supply the interface, so wait until all implementations are marked.
+    for (size_t i = 0; i < localExtendCount; ++i) {
+        CheckImmutableStructExtension(diag, *extendDecls[i]);
     }
     Utils::ProfileRecorder::Stop("Inheritance", "CheckMembers");
     // Check generic upper bounds member confliction.

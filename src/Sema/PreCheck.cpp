@@ -199,6 +199,31 @@ void CreateGenericConstraints(Generic& generic)
     }
 }
 
+// Type parameters and direct members share a scope level even though the collector uses separate scopes.
+void CheckGenericMemberNames(DiagnosticEngine& diag, const InheritableDecl& decl)
+{
+    auto generic = decl.GetGeneric();
+    if (!generic) {
+        return;
+    }
+    auto checkMember = [&](const OwnedPtr<Decl>& member) {
+        for (const auto& param : generic->typeParameters) {
+            if (member->identifier == param->identifier && param->identifier != WILDCARD_CHAR) {
+                DiagRedefinitionWithFoundNode(diag, *member, *param);
+                break;
+            }
+        }
+    };
+    for (const auto& member : decl.GetMemberDecls()) {
+        checkMember(member);
+    }
+    if (auto ed = DynamicCast<const EnumDecl*>(&decl)) {
+        for (const auto& ctor : ed->constructors) {
+            checkMember(ctor);
+        }
+    }
+}
+
 inline std::string GetNormalizedName(const Symbol& sym)
 {
     // Deserialized `static init()` identifier is "static.init".
@@ -212,7 +237,10 @@ void TypeChecker::TypeCheckerImpl::CheckRedefinition(ASTContext& ctx)
 {
     std::vector<Symbol*> syms;
     auto enableMacroInLSP = ci->invocation.globalOptions.enableMacroInLSP;
-    std::function<VisitAction(Ptr<Node>)> collector = [&syms, &collector, &enableMacroInLSP](auto node) {
+    std::function<VisitAction(Ptr<Node>)> collector = [this, &ctx, &syms, &collector, &enableMacroInLSP](auto node) {
+        if (auto type = DynamicCast<InheritableDecl>(node); type && !ctx.curPackage->TestAttr(Attribute::TOOL_ADD)) {
+            CheckGenericMemberNames(diag, *type);
+        }
         // Collect all decls with symbol, except decls that do not have name.
         static std::vector<ASTKind> ignoredKinds = {
             ASTKind::PRIMARY_CTOR_DECL, ASTKind::EXTEND_DECL, ASTKind::VAR_WITH_PATTERN_DECL};
@@ -479,21 +507,40 @@ ModalTy TypeChecker::TypeCheckerImpl::GetTyFromASTCFuncType(ASTContext& ctx, con
             DiagKindRefactor::sema_generic_argument_no_match, type, MakeRange(type.GetBegin(), type.GetEnd()));
         return {TypeManager::GetInvalidTy()};
     }
-    auto funcType = DynamicCast<FuncType>(typeArgs[0]);
-    if (!funcType) {
-        diag.Diagnose(typeArgs[0]->GetBegin(), typeArgs[0]->GetEnd(), DiagKind::sema_cfunc_type);
+    return ResolveCFuncSignature(ctx, *typeArgs[0]).With(type.modal.ToModalInfo());
+}
+
+ModalTy TypeChecker::TypeCheckerImpl::ResolveCFuncAliases(ASTContext& ctx, ModalTy ty)
+{
+    // Resolve the alias body before substituting arguments. This allows Id<Id<Signature>>
+    // while still detecting cycles in forward references before the alias substitution pass.
+    while (auto alias = DynamicCast<TypeAliasTy>(ty.Ty())) {
+        auto decl = alias->declPtr;
+        if (!decl || !decl->type || decl->checkFlag == InheritanceVisitStatus::VISITING ||
+            decl->TestAttr(Attribute::IN_REFERENCE_CYCLE)) {
+            return {TypeManager::GetInvalidTy()};
+        }
+        auto previous = decl->checkFlag;
+        decl->checkFlag = InheritanceVisitStatus::VISITING;
+        if (Ty::IsInitialTy(decl->DataTy())) {
+            SetDeclTy(*decl);
+        }
+        auto body = ResolveCFuncAliases(ctx, GetTyFromASTType(ctx, decl->type.get()));
+        decl->checkFlag = previous;
+        ty = typeManager.GetInstantiatedTy(body, GenerateTypeMapping(*decl, alias->TyArgs()));
+    }
+    return ty;
+}
+
+ModalTy TypeChecker::TypeCheckerImpl::ResolveCFuncSignature(ASTContext& ctx, Type& signature)
+{
+    auto ty = ResolveCFuncAliases(ctx, GetTyFromASTType(ctx, &signature));
+    auto func = DynamicCast<FuncTy>(ty.Ty());
+    if (!func || func->isC) {
+        diag.Diagnose(signature.GetBegin(), signature.GetEnd(), DiagKind::sema_cfunc_type);
         return {TypeManager::GetInvalidTy()};
     }
-    std::vector<ModalTy> paramTys;
-    for (size_t i{0}; i < funcType->paramTypes.size(); ++i) {
-        auto& param = funcType->paramTypes[i];
-        param->SetTy(GetTyFromASTType(ctx, &*param));
-        paramTys.push_back(param->GetTy());
-    }
-    funcType->retType->SetTy(GetTyFromASTType(ctx, funcType->retType.get()));
-    ModalTy retTy = funcType->retType->GetTy();
-    funcType->SetTy(GetTyFromASTType(ctx, funcType));
-    return {typeManager.GetFunctionTy(std::move(paramTys), retTy, {.isC = true}), type.modal.ToModalInfo()};
+    return {typeManager.GetFunctionTy(func->paramTys, func->retTy, {.isC = true})};
 }
 
 ModalTy TypeChecker::TypeCheckerImpl::GetTyFromASTType(ASTContext& ctx, QualifiedType& qt)

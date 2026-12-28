@@ -728,12 +728,9 @@ void TypeChecker::TypeCheckerImpl::GetRevTypeMapping(
         return;
     }
     for (size_t i = 0; i < args.size(); ++i) {
-        if (!args[i]) {
-            continue;
-        } else if (args[i].Kind() == TypeKind::TYPE_GENERICS) {
-            revTyMap[StaticCast<GenericsTy*>(args[i].Ty())].emplace(params[i].Ty());
-        } else if (auto decl = Ty::GetDeclPtrOfTy(args[i].Ty()); decl && decl->GetTy().IsCorrect()) {
-            GetRevTypeMapping(decl->DataTy()->typeArgs, args[i]->typeArgs, revTyMap);
+        // Only direct type arguments inherit constraints from the extended type.
+        if (auto generic = DynamicCast<GenericsTy>(args[i].Ty())) {
+            revTyMap[generic].emplace(params[i].Ty());
         }
     }
 }

@@ -771,7 +771,7 @@ void TypeChecker::TypeCheckerImpl::CheckAccessLegalityOfRefExpr(const ASTContext
     // issue.
     // NOTE: some desugared expressions only have 're.ref.target' with no targets, so checking with <= 1.
     if (re.ref.targets.size() <= 1) {
-        (void)IsLegalAccessFromStaticFunc(ctx, re, *decl);
+        CheckLegalAccessFromStaticFunc(ctx, re, *decl);
     }
     // When isAlone is false, refExpr is part of a rvalue expression, which can be callExpr or memberAccess (the
     // value of isAlone is set when checking these nodes). Since a composite type cannot appear alone as an rvalue,

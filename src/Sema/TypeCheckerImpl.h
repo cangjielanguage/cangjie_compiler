@@ -259,6 +259,8 @@ private:
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, Ptr<AST::Node> type);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::RefType& rt);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::QualifiedType& qt);
+    AST::ModalTy ResolveCFuncAliases(ASTContext& ctx, AST::ModalTy ty);
+    AST::ModalTy ResolveCFuncSignature(ASTContext& ctx, AST::Type& signature);
     AST::ModalTy GetTyFromASTCFuncType(ASTContext& ctx, const AST::Type& type);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::VArrayType& varrayType);
     AST::ModalTy GetTyFromASTType(ASTContext& ctx, AST::TupleType& tupleType);
@@ -1324,7 +1326,12 @@ private:
     /// Filter func ref by this mode.
     void FilterFuncRefByThisMode(
         const ASTContext& ctx, const AST::NameReferenceExpr& expr, std::vector<Ptr<AST::Decl>>& targets);
-    bool IsLegalAccessFromStaticFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& decl);
+    /**
+     * Check whether a static function or lambda can refer to @p decl without an explicit receiver.
+     * @return false if @p re implicitly accesses a non-static member of the enclosing type, true otherwise.
+     * On failure, emit a diagnostic at @p re and leave its resolved target and type unchanged.
+     */
+    bool CheckLegalAccessFromStaticFunc(const ASTContext& ctx, const AST::RefExpr& re, const AST::Decl& decl);
     /** Filter targets of reference @p re . */
     void FilterCandidatesForRef(const ASTContext& ctx, const AST::RefExpr& re, std::vector<Ptr<AST::Decl>>& targets);
     /** Filter valid function targets of reference @p re when @p candidates are all functions. */
@@ -1429,7 +1436,7 @@ private:
     void CheckReferenceTypeLegality(ASTContext& ctx, AST::Type& t);
     void CheckRefType(ASTContext& ctx, AST::RefType& rt);
     void CheckCFuncType(const AST::Type& type);
-    void CheckCFuncSignature(const AST::FuncType& type);
+    void CheckCFuncSignature(const AST::Type& type);
     void CheckTupleType(ASTContext& ctx, AST::TupleType& tt);
     void CheckFuncType(ASTContext& ctx, AST::FuncType& ft);
     void CheckOptionType(ASTContext& ctx, const AST::OptionType& ot);
@@ -1604,8 +1611,6 @@ private:
      * Check whether the @p pkg exists value type recursive.
      */
     void CheckValueTypeRecursive(const AST::Package& pkg);
-    void CheckValueTypeRecursiveDFS(Ptr<AST::Decl> root, std::deque<Ptr<AST::Decl>> path = {});
-    void CheckValueTypeRecursiveDFSSwitch(Ptr<AST::Decl> root, const std::deque<Ptr<AST::Decl>>& path);
     void CheckRecursiveConstructorCall(const std::vector<OwnedPtr<AST::Decl>>& decls);
 
     /** ======== Generic assumption related functions implemented in src/Sema/Assumption.cpp. ======== */
@@ -1729,7 +1734,7 @@ private:
         for (auto& it : usage.GetTypeArgs()) {
             typeArgs.push_back(it->DataTy());
         }
-        auto target = tad.type->GetTarget();
+        auto target = TypeCheckUtil::UnwrapParenType(*tad.type).GetTarget();
         if (!target || target->astKind != AST::ASTKind::TYPE_ALIAS_DECL) {
             return TypeCheckUtil::GenerateTypeMapping(tad, typeArgs);
         }
@@ -1861,8 +1866,8 @@ private:
 
     // C FFI Sema Check.
     void CheckCFuncParam(const AST::FuncParam& fp);
-    void CheckCFuncParamType(const AST::Type& type);
-    void CheckCFuncReturnType(const AST::Type& type);
+    void CheckCFuncParamType(const AST::Type& type, AST::ModalTy ty);
+    void CheckCFuncReturnType(const AST::Type& type, AST::ModalTy ty);
     void UnsafeCheck(const AST::FuncBody& fb);
     void CheckCTypeMember(const AST::Decl& decl);
     bool IsInCFunc(const ASTContext& ctx, const AST::Node& node) const;

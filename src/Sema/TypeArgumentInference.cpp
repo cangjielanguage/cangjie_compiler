@@ -507,7 +507,10 @@ ErrOrSubst TypeChecker::TypeCheckerImpl::PrepareTyArgsSynthesis(
             .ub = retTyUB,
             .style = BlameStyle::RETURN};
         argPack = {stat.tyVarsToSolve, validArgTys, paramTys,
-            MakeArgBlames(stat, ce, validArgTys, paramTys, typeManager), funcRetTy, stat.retTarget, retBlame, true};
+            MakeArgBlames(stat, ce, validArgTys, paramTys, typeManager), {}, retBlame, true};
+        if (funcRetTy.IsCorrect() && funcRetTy->HasGeneric() && stat.retTarget.IsCorrect()) {
+            argPack.resultConstraints.emplace_back(funcRetTy, stat.retTarget);
+        }
         auto synCtx = LocalTypeArgumentSynthesis(typeManager, argPack, ctx.gcBlames, false);
         stat.solution = synCtx.SynthesizeTypeArguments(true);
         size_t newUnsolvedCount = stat.solution ? synCtx.CountUnsolvedTyVars(*stat.solution) : 0;

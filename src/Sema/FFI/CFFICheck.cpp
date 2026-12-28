@@ -589,18 +589,18 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncParam(const AST::FuncParam& fp)
     }
 }
 
-void TypeChecker::TypeCheckerImpl::CheckCFuncParamType(const AST::Type& type)
+void TypeChecker::TypeCheckerImpl::CheckCFuncParamType(const AST::Type& type, AST::ModalTy ty)
 {
-    if (!type.GetTy().IsCorrect()) {
+    if (!ty.IsCorrect()) {
         return;
     }
-    if (type.GetTy().IsLocalType()) {
+    if (ty.IsLocalType()) {
         DiagExpectedDataType(type);
         return;
     }
-    if (type.GetTy()->IsUnit()) {
+    if (ty->IsUnit()) {
         diag.Diagnose(type.begin, type.end, DiagKind::sema_cfunc_cannot_have_unit_args);
-    } else if (!type.GetTy()->IsMetCType()) {
+    } else if (!ty->IsMetCType()) {
         diag.Diagnose(type.begin, type.end, DiagKind::sema_invalid_cfunc_arg_type);
     }
 }

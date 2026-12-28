@@ -2946,11 +2946,14 @@ ModalTy TypeManager::SubstituteTypeArgs(ModalTy baseTy, std::vector<DataTy>& typ
 ModalTy TypeManager::ObtainsAliasTypeOfRefType(Ptr<const RefType> rt)
 {
     if (rt->GetTy()->IsCFunc()) {
-        CJC_ASSERT(rt->typeArguments.size() == 1);
-        auto funcType = DynamicCast<FuncType>(rt->typeArguments[0].get());
-        CJC_NULLPTR_CHECK(funcType);
-        funcType->isC = true;
-        return ObtainsAliasType(funcType);
+        if (rt->typeArguments.size() != 1) {
+            return rt->GetTy();
+        }
+        auto signature = ObtainsAliasType(rt->typeArguments[0].get());
+        if (auto func = DynamicCast<FuncTy>(signature.Ty())) {
+            return {GetFunctionTy(func->paramTys, func->retTy, {.isC = true}), rt->TyMode()};
+        }
+        return rt->GetTy();
     }
     // 'This' type cannot use alias types. And typeArguments always be empty for 'This' type.
     if (DynamicCast<ClassThisTy>(rt->DataTy())) {

@@ -489,14 +489,13 @@ bool TypeChecker::TypeCheckerImpl::IsIrrefutablePattern(const Pattern& pattern)
                 [this](const OwnedPtr<Pattern>& p) { return IsIrrefutablePattern(*p); });
         }
         case AST::ASTKind::ENUM_PATTERN: {
-            if (!pattern.DataTy() || !pattern.GetTy()->IsEnum()) {
+            auto enumTy = DynamicCast<EnumTy>(pattern.DataTy());
+            if (!enumTy || !enumTy->declPtr || enumTy->IsNonExhaustive() || enumTy->declPtr->constructors.size() != 1) {
                 return false;
             }
-            auto& enumPattern = static_cast<const EnumPattern&>(pattern);
-            auto enumTy = RawStaticCast<EnumTy*>(pattern.DataTy());
-            return enumTy && enumTy->declPtr && enumTy->declPtr->constructors.size() == 1 &&
-                std::all_of(enumPattern.patterns.cbegin(), enumPattern.patterns.cend(),
-                    [this](const OwnedPtr<Pattern>& p) { return IsIrrefutablePattern(*p); });
+            auto& enumPattern = StaticCast<EnumPattern>(pattern);
+            return std::all_of(enumPattern.patterns.cbegin(), enumPattern.patterns.cend(),
+                [this](const OwnedPtr<Pattern>& p) { return IsIrrefutablePattern(*p); });
         }
         default:
             CJC_ABORT();
