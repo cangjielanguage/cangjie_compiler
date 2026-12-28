@@ -2665,8 +2665,8 @@ OwnedPtr<FuncParamList> ParserImpl::ParseParameterList(ScopeKind scopeKind)
     ChainScope cs(*this, ret.get());
     ret->begin = lastToken.Begin();
     ret->leftParenPos = lastToken.Begin();
-    if (scopeKind != ScopeKind::PROP_MEMBER_GETTER_BODY && scopeKind != ScopeKind::PROP_MEMBER_SETTER_BODY &&
-        Seeing(TokenKind::THIS)) {
+    if (IsLocalModeEnabled() && scopeKind != ScopeKind::PROP_MEMBER_GETTER_BODY &&
+        scopeKind != ScopeKind::PROP_MEMBER_SETTER_BODY && Seeing(TokenKind::THIS)) {
         ret->thisParam = ParseThisParam();
         if (Skip(TokenKind::COMMA)) {
             ret->thisParam->commaPos = lastToken.Begin();
