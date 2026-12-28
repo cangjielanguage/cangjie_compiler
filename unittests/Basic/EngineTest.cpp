@@ -4,26 +4,30 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-#include "cangjie/AST/PrintNode.h"
-#include "cangjie/Basic/DiagnosticEmitter.h"
-#include "cangjie/Basic/DiagnosticEngine.h"
-#include "cangjie/Basic/Match.h"
-#include "cangjie/Basic/Print.h"
-#include "cangjie/Parse/Parser.h"
-#include "cangjie/Utils/CheckUtils.h"
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 
-#include <cstdlib>
-#include <fstream>
-#include <iostream>
-#include <string>
-#include <thread>
-#include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "cangjie/AST/Node.h"
+#include "cangjie/Basic/DiagnosticEmitter.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/Position.h"
+#include "cangjie/Basic/Print.h"
+#include "cangjie/Basic/SourceManager.h"
+#include "cangjie/Basic/Utils.h"
+#include "cangjie/Lex/Token.h"
+#include "cangjie/Parse/Parser.h"
+#include "cangjie/Utils/FileUtil.h"
+#include "cangjie/Utils/ICEUtil.h"
+#include "cangjie/Utils/SafePointer.h"
+#include "DiagSuppressor.h"
 
 using namespace Cangjie;
 using namespace AST;
@@ -312,6 +316,49 @@ TEST(EngineTest, ShowColorTest)
     }
 }
 #endif
+
+TEST(EngineTest, EmptyStashKeepsOuterDiagnosticsSuppressed)
+{
+    DiagnosticEngine diag;
+    {
+        DiagSuppressor suppressor{diag};
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_unreachable_pattern, Position{1, 1, 1});
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, Position{1, 2, 1}, "value");
+        auto depth = diag.GetDisableDiagDeep();
+        {
+            auto stash = diag.AutoStashDisableDiagnoseStatus(true);
+            EXPECT_TRUE(diag.GetStoredDiags().empty());
+        }
+        EXPECT_FALSE(diag.GetEnableDiagnose());
+        EXPECT_EQ(diag.GetDisableDiagDeep(), depth);
+        ASSERT_EQ(diag.GetStoredDiags().size(), 2);
+        EXPECT_EQ(diag.GetStoredDiags().front().rKind, DiagKindRefactor::sema_unreachable_pattern);
+        EXPECT_EQ(diag.GetStoredDiags().back().rKind, DiagKindRefactor::sema_undeclared_identifier);
+    }
+    EXPECT_TRUE(diag.GetStoredDiags().empty());
+    EXPECT_EQ(diag.GetWarningCount(), 0);
+    EXPECT_EQ(diag.GetWarningPrintCount(), 0);
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+}
+
+TEST(EngineTest, StashEmitsOnlyInnerWarning)
+{
+    DiagnosticEngine diag;
+    DiagSuppressor suppressor{diag};
+    diag.DiagnoseRefactor(DiagKindRefactor::sema_unreachable_pattern, Position{1, 1, 1});
+    {
+        auto stash = diag.AutoStashDisableDiagnoseStatus(true);
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_spawn_arg_no_effect, Position{1, 2, 1});
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, Position{1, 3, 1}, "value");
+    }
+    EXPECT_EQ(diag.GetWarningCount(), 1);
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+    auto emitted = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(emitted.size(), 1);
+    EXPECT_EQ(emitted.front().rKind, DiagKindRefactor::sema_spawn_arg_no_effect);
+    ASSERT_EQ(diag.GetStoredDiags().size(), 1);
+    EXPECT_EQ(diag.GetStoredDiags().front().rKind, DiagKindRefactor::sema_unreachable_pattern);
+}
 
 TEST(EngineTest, ConvertedDiagnosticsKeepOriginalKinds)
 {
