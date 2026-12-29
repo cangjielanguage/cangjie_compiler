@@ -14,6 +14,7 @@
 #define CANGJIE_BASIC_MATCH_H
 
 #include <functional>
+#include <type_traits>
 
 namespace Cangjie::Meta {
 // The generic Signature falls back on the Signature of the call operator if present.
@@ -84,6 +85,7 @@ private:
     template <typename Lambda>
     auto Invoke0(Lambda& lambda) -> std::enable_if_t<Signature<Lambda>::numArgs == 1, RetT<Lambda>>
     {
+        static_assert(std::is_void_v<RetT<Lambda>>, "A non-void match requires a default case.");
         using TargetT = std::remove_reference_t<typename Signature<Lambda>::template Argument<0>>;
         // Add const if Type has const.
         if (auto* p = dynamic_cast<TargetT*>(&node)) {
@@ -122,7 +124,7 @@ private:
  * The match is a dsl for AST Node pattern match. There are some constraint of the usage:
  * 1. All return types need to be same.
  * 2. The match case must have one argument.
- * 3. The defualt case(0 argument) must at the last of the match, it is optional.
+ * 3. The default case (zero arguments) must come last and is optional only for void matches.
  * @param node The Node reference.
  * ```
  * match(*n)(

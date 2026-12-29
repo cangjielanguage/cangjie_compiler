@@ -7,10 +7,31 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "cangjie/Basic/Match.h"
 #include "cangjie/Basic/Utils.h"
 
 #include "gtest/gtest.h"
 using namespace Cangjie;
+
+TEST(UtilsTest, MatchDefaultCase)
+{
+    struct Base {
+        virtual ~Base() = default;
+    };
+    struct Derived : Base {};
+    Base node;
+    bool called = false;
+    Meta::match(node)([&called](Derived&) { called = true; });
+    EXPECT_FALSE(called);
+
+    auto matchValue = [](Base& value) {
+        return Meta::match(value)([](Derived&) { return std::string("derived"); },
+            []() { return std::string("default"); });
+    };
+    EXPECT_EQ(matchValue(node), "default");
+    Derived derived;
+    EXPECT_EQ(matchValue(derived), "derived");
+}
 
 TEST(UtilsTest, GetHashTest)
 {
