@@ -48,6 +48,8 @@ struct MemberSignature {
     bool hasInheritedDefault = false;
     // An inherited property with the same type and receiver mode but opposite mutability to decl.
     Ptr<AST::PropDecl> conflictingProp = nullptr;
+    // Keep the opposite mut requirement without splitting a single default-method signature.
+    Ptr<AST::Decl> conflictingMutFunc = nullptr;
 };
 
 using MemberMap = std::multimap<std::string, MemberSignature>;

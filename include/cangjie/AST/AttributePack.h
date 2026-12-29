@@ -796,6 +796,9 @@ enum class Attribute {
      */
     EXPERIMENT_ONLY,
 
+    // Persist receiver-derived inout use when the function body is omitted from the CJO.
+    RECEIVER_INOUT,
+
     AST_ATTR_END,
 };
 

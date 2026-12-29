@@ -1384,3 +1384,169 @@ main() {}
         EXPECT_EQ(diagnostic.kind, DiagKind::sema_illegal_capture_this);
     }
 }
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, InheritedExtensionPropertyRequiresSatisfiedConstraints)
+{
+    instance->code = R"(
+interface Marker {}
+interface HasValue { prop value: Int64 }
+open class Base<T> {}
+extend<T> Base<T> where T <: Marker {
+    public prop value: Int64 { get() { 1 } }
+}
+class Valid<T> <: Base<T> & HasValue where T <: Marker {}
+class Invalid<T> <: Base<T> & HasValue {}
+main() {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 1U);
+    auto& error = diagnostics.front();
+    EXPECT_EQ(error.rKind, DiagKindRefactor::sema_class_need_abstract_modifier_or_func_need_impl);
+    ASSERT_FALSE(error.subDiags.empty());
+    auto prop = DynamicCast<const PropDecl*>(error.subDiags.front().GetNodeSubDiagAt());
+    ASSERT_NE(prop, nullptr);
+    EXPECT_EQ(prop->identifier.Val(), "value");
+}
+#endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, MergedInterfaceBoundsDoNotTightenImplementationConstraint)
+{
+    instance->code = R"(
+interface Bound { func f(): Int64 }
+interface I1 { func foo<T>(x: T): Int64 }
+interface I2 { func foo<T>(x: T): Int64 where T <: Bound }
+class Invalid <: I1 & I2 {
+    public func foo<T>(x: T): Int64 where T <: Bound { 0 }
+}
+class Valid <: I1 & I2 {
+    public func foo<T>(x: T): Int64 { 0 }
+}
+main() {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 1U);
+    EXPECT_EQ(diagnostics.front().rKind, DiagKindRefactor::sema_generic_constraint_not_looser);
+}
+#endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, ParenthesizedReceiverDoesNotBypassStructMutabilityChecks)
+{
+    instance->code = R"(
+struct Inner {
+    public var x: Int64 = 1
+    public mut func inc(): Unit { x += 1 }
+}
+struct OuterA {
+    public var inner: Inner = Inner()
+    public func bad(): Unit { (inner).inc() }
+}
+struct OuterB {
+    public var n: Int64 = 10
+    public mut func badMut(): Unit { n += 1 }
+    public func bad(): Unit { (this).badMut() }
+}
+struct S {
+    public var x: Int64 = 1
+    public mut prop p: Int64 {
+        get() { x }
+        set(v) { x = v }
+    }
+}
+struct OuterC {
+    public var s: S = S()
+    public func bad(): Unit { (s).p++ }
+}
+main(): Unit {}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 3U);
+    size_t cannotModify = 0;
+    size_t immutableFunc = 0;
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.kind == DiagKind::sema_cannot_modify_var) {
+            ++cannotModify;
+        } else if (diagnostic.kind == DiagKind::sema_immutable_function_cannot_access_mutable_function) {
+            ++immutableFunc;
+        }
+    }
+    EXPECT_EQ(cannotModify, 2U);
+    EXPECT_EQ(immutableFunc, 1U);
+}
+#endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(TypeCheckerTest, CFuncInoutRejectsGenericAndCStringArguments)
+{
+    instance->code = R"(
+@C
+func f(p: CPointer<CString>): Unit {
+    unsafe { println(p.isNull()) }
+}
+func runInout<T>(cb: CFunc<(CPointer<T>) -> Unit>, v: T): T where T <: CType {
+    var x = v
+    unsafe { cb(inout x) }
+    return x
+}
+main() {
+    unsafe {
+        var cs = LibC.mallocCString("abc")
+        let fp: CFunc<(CPointer<CString>) -> Unit> = f
+        fp(inout cs)
+        LibC.free(cs)
+    }
+    let inc: CFunc<(CPointer<Int64>) -> Unit> = { p => unsafe { p.write(p.read() + 1) } }
+    println(runInout<Int64>(inc, 41))
+}
+    )";
+    instance->Compile(CompileStage::SEMA);
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 3U);
+    size_t invalidCFunc = 0;
+    size_t nonCType = 0;
+    size_t cstr = 0;
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.kind == DiagKind::sema_invalid_cfunc_arg_type) {
+            ++invalidCFunc;
+        } else if (diagnostic.rKind == DiagKindRefactor::sema_inout_modify_non_ctype) {
+            ++nonCType;
+        } else if (diagnostic.rKind == DiagKindRefactor::sema_inout_modify_cstring_or_zerosized) {
+            ++cstr;
+        }
+    }
+    EXPECT_EQ(invalidCFunc, 1U);
+    EXPECT_EQ(nonCType, 1U);
+    EXPECT_EQ(cstr, 1U);
+}
+#endif
+
+TEST_F(TypeCheckerTest, RestoreGenericFunctionTypePreservesCallingConvention)
+{
+    GenericParamDecl cloned;
+    GenericParamDecl original;
+    cloned.identifier = "Cloned";
+    original.identifier = "Original";
+    TypeManager types;
+    auto from = types.GetGenericsTy(cloned);
+    auto to = types.GetGenericsTy(original);
+    TypeSubst mapping{{from, to}};
+    for (auto cfg : {FuncTy::Config{true, false, false}, FuncTy::Config{true, false, true},
+             FuncTy::Config{false, true, false}}) {
+        DataTy param = from;
+        DataTy input = types.GetFunctionTy({param}, param, cfg);
+        auto restored = TypeCheckUtil::GetOriginalTy(input, mapping, types);
+        auto func = DynamicCast<FuncTy*>(restored.Ty());
+        ASSERT_NE(func, nullptr);
+        ASSERT_EQ(func->paramTys.size(), 1u);
+        EXPECT_EQ(func->paramTys.front().Ty(), DataTy(to));
+        EXPECT_EQ(func->retTy.Ty(), DataTy(to));
+        EXPECT_EQ(func->isC, cfg.isC);
+        EXPECT_EQ(func->isClosureTy, cfg.isClosureTy);
+        EXPECT_EQ(func->hasVariableLenArg, cfg.hasVariableLenArg);
+    }
+}

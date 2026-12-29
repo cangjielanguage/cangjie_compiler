@@ -888,7 +888,7 @@ void TypeChecker::TypeCheckerImpl::DesugarForInExpr(ASTContext& ctx, ForInExpr& 
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
 static bool IsCallRangeConstructor(const CallExpr& call)
 {
-    if (call.callKind != CallKind::CALL_OBJECT_CREATION) {
+    if (call.callKind != CallKind::CALL_OBJECT_CREATION || !call.GetTy()->IsRange()) {
         return false;
     }
     auto callee = DynamicCast<RefExpr>(&*call.baseFunc);

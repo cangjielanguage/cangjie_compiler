@@ -241,19 +241,21 @@ namespace Cangjie {
 bool AreChildBoundsLooser(const std::unordered_set<DataTy>& parentUppers,
     const std::unordered_set<DataTy>& childUppers, TypeManager& typeManager)
 {
-    for (auto upper : childUppers) {
-        // At least one parent upperBounds is the subtype of child upperBound.
-        if (!std::any_of(parentUppers.begin(), parentUppers.end(),
-            [&typeManager, &upper](auto it) { return typeManager.IsSubtype(it, upper); })) {
-            return false;
-        }
+    if (childUppers.empty()) {
+        // An unconstrained child accepts every type allowed by any parent bound.
+        return true;
     }
-    for (auto upper : parentUppers) {
-        // Cannot exist any child upperBound that is the subtype of parent upperBound.
-        if (std::any_of(childUppers.begin(), childUppers.end(), [&typeManager, &upper](auto it) {
-            return !typeManager.IsTyEqual(it, upper) && typeManager.IsSubtype(it, upper);
-        })) {
-            return false;
+    if (parentUppers.empty()) {
+        // An unconstrained parent may pass any type, so a constrained child is stricter.
+        return false;
+    }
+    // Every bound inherited from any parent must be a subtype of every child bound, otherwise the child
+    // requires more than that parent guarantees (or is unrelated to an incomparable parent bound).
+    for (auto childUpper : childUppers) {
+        for (auto parentUpper : parentUppers) {
+            if (!typeManager.IsSubtype(parentUpper, childUpper)) {
+                return false;
+            }
         }
     }
     return true;
@@ -595,10 +597,10 @@ void StructInheritanceChecker::CollectExtendByInterfaceInherit(const std::set<Pt
         }
         // In the following scenarios, need to check whether to skip extension based on the inheritance relationship.
         // 1.both extensions are from the same package
-        // 2.both extensions are from different packages, but both are visible in current package
+        // 2.both extensions are from different packages, but both are visible in the same source file
         // If the two expansions are from different packages and ed is accessible in curDecl's package, need to collect.
         bool areAllFromOtherPkg = ed->fullPackageName != pkg.fullPackageName &&
-            curDecl.fullPackageName != pkg.fullPackageName && IsExtendVisibleInCurpkg(*ed);
+            curDecl.fullPackageName != pkg.fullPackageName && IsExtendVisibleInCurpkg(*ed, &curDecl);
         if (ed->fullPackageName != curDecl.fullPackageName && !areAllFromOtherPkg) {
             if (importManager.IsExtendAccessible(*curDecl.curFile, *ed)) {
                 ordered.emplace(ed);
@@ -980,8 +982,23 @@ void StructInheritanceChecker::CheckIncompleteOverrideOrImplOfExtend(
 }
 #endif
 
+void StructInheritanceChecker::DiagnoseSuperPropertyConflict(const MemberSignature& member)
+{
+    DiagnosePropertyMutabilityConflict(member, *checkingDecls.back());
+    auto decl = DynamicCast<const ClassDecl*>(checkingDecls.back());
+    if (!decl) {
+        return;
+    }
+    for (const auto& base : decl->inheritedTypes) {
+        if (base && base->GetTy().IsCorrect() && base->GetTy()->IsClass()) {
+            reportedSuperPropConflicts.emplace(base.get(), member.decl->identifier.Val());
+            return;
+        }
+    }
+}
+
 void StructInheritanceChecker::CheckInheritedInterfaces(
-    const MemberSignature& interface, const MemberMap& implDecls) const
+    const MemberSignature& interface, const MemberMap& implDecls)
 {
     auto identifier = interface.decl->identifier;
     auto foundMembers = implDecls.equal_range(identifier);
@@ -995,7 +1012,7 @@ void StructInheritanceChecker::CheckInheritedInterfaces(
             if (!CheckPropImplRelation(interface, child)) {
                 CheckInheritedPropOverload(interface, child);
             } else if (child.conflictingProp) {
-                DiagnosePropertyMutabilityConflict(child, *checkingDecls.back());
+                DiagnoseSuperPropertyConflict(child);
             } else {
                 CheckInheritanceForInterface(interface, child);
                 CheckPropertyInheritance(interface, child);
@@ -1573,6 +1590,9 @@ void StructInheritanceChecker::CheckMutModifierCompatible(const MemberSignature&
         return;
     }
 
+    if (parent.conflictingMutFunc && parentDecl->TestAttr(Attribute::MUT) == child.TestAttr(Attribute::MUT)) {
+        parentDecl = parent.conflictingMutFunc;
+    }
     if (parentDecl->TestAttr(Attribute::MUT) != child.TestAttr(Attribute::MUT)) {
         auto& decl = child.outerDecl == checkingDecls[0] ? child : *checkingDecls[0];
         diag.Diagnose(decl, DiagKind::sema_incompatible_mut_modifier_between_struct_and_interface,

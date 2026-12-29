@@ -139,7 +139,44 @@ void ClearInstTysIsNeeded(Node& node)
     }
 }
 
-ModalTy GetOriginalTy(ModalTy ty, const TypeSubst& g2gTyMap, TypeManager& typeManager)
+ModalTy RestoreTypeArguments(ModalTy ty, const TypeSubst& g2gTyMap, TypeManager& typeManager)
+{
+    auto& raw = *ty;
+    std::vector<DataTy> dataTyArgs;
+    dataTyArgs.reserve(raw.typeArgs.size());
+    for (auto tyArg : raw.typeArgs) {
+        dataTyArgs.push_back(GetOriginalTy(tyArg, g2gTyMap, typeManager).Ty());
+    }
+    if (raw.IsTuple()) {
+        auto& tupleTy = StaticCast<TupleTy>(raw);
+        return {typeManager.GetTupleTy(dataTyArgs, tupleTy.isClosureTy), ty.Mode()};
+    }
+    auto decl = Ty::GetDeclPtrOfTy(ty);
+    if (!decl) {
+        return ty;
+    }
+    if (raw.IsClass()) {
+        auto& classTy = StaticCast<ClassTy&>(raw);
+        auto cd = StaticCast<ClassDecl>(decl);
+        if (Is<ClassThisTy>(classTy)) {
+            return {typeManager.GetClassThisTy(*cd, dataTyArgs), ty.Mode()};
+        }
+        return {typeManager.GetClassTy(*cd, dataTyArgs), ty.Mode()};
+    }
+    if (raw.IsInterface()) {
+        return {typeManager.GetInterfaceTy(*StaticCast<InterfaceDecl>(decl), dataTyArgs), ty.Mode()};
+    }
+    if (raw.IsEnum()) {
+        return {typeManager.GetEnumTy(*StaticCast<EnumDecl>(decl), dataTyArgs), ty.Mode()};
+    }
+    if (raw.IsStruct()) {
+        return {typeManager.GetStructTy(*StaticCast<StructDecl>(decl), dataTyArgs), ty.Mode()};
+    }
+    return ty;
+}
+} // namespace
+
+ModalTy TypeCheckUtil::GetOriginalTy(ModalTy ty, const TypeSubst& g2gTyMap, TypeManager& typeManager)
 {
     if (!ty) {
         return ty;
@@ -154,37 +191,7 @@ ModalTy GetOriginalTy(ModalTy ty, const TypeSubst& g2gTyMap, TypeManager& typeMa
         }
     }
     if (!raw.IsFunc()) {
-        std::vector<DataTy> dataTyArgs;
-        dataTyArgs.reserve(raw.typeArgs.size());
-        for (auto tyArg : raw.typeArgs) {
-            dataTyArgs.push_back(GetOriginalTy(tyArg, g2gTyMap, typeManager).Ty());
-        }
-        if (raw.IsTuple()) {
-            auto& tupleTy = StaticCast<TupleTy>(raw);
-            return {typeManager.GetTupleTy(dataTyArgs, tupleTy.isClosureTy), ty.Mode()};
-        }
-        auto decl = Ty::GetDeclPtrOfTy(ty);
-        if (!decl) {
-            return ty;
-        }
-        if (raw.IsClass()) {
-            auto& classTy = StaticCast<ClassTy&>(raw);
-            auto cd = StaticCast<ClassDecl>(decl);
-            if (Is<ClassThisTy>(classTy)) {
-                return {typeManager.GetClassThisTy(*cd, dataTyArgs), ty.Mode()};
-            }
-            return {typeManager.GetClassTy(*cd, dataTyArgs), ty.Mode()};
-        }
-        if (raw.IsInterface()) {
-            return {typeManager.GetInterfaceTy(*StaticCast<InterfaceDecl>(decl), dataTyArgs), ty.Mode()};
-        }
-        if (raw.IsEnum()) {
-            return {typeManager.GetEnumTy(*StaticCast<EnumDecl>(decl), dataTyArgs), ty.Mode()};
-        }
-        if (raw.IsStruct()) {
-            return {typeManager.GetStructTy(*StaticCast<StructDecl>(decl), dataTyArgs), ty.Mode()};
-        }
-        return ty;
+        return RestoreTypeArguments(ty, g2gTyMap, typeManager);
     }
     auto& funcTy = StaticCast<FuncTy&>(raw);
     std::vector<ModalTy> paramTys;
@@ -192,9 +199,11 @@ ModalTy GetOriginalTy(ModalTy ty, const TypeSubst& g2gTyMap, TypeManager& typeMa
     for (auto paramTy : funcTy.paramTys) {
         paramTys.emplace_back(GetOriginalTy(paramTy, g2gTyMap, typeManager));
     }
-    return {typeManager.GetFunctionTy(paramTys, GetOriginalTy(funcTy.retTy, g2gTyMap, typeManager)), ty.Mode()};
+    return {typeManager.GetFunctionTy(paramTys, GetOriginalTy(funcTy.retTy, g2gTyMap, typeManager),
+        {funcTy.isC, funcTy.isClosureTy, funcTy.hasVariableLenArg}), ty.Mode()};
 }
 
+namespace {
 inline bool IsGenericFuncWithDefaultParam(const Decl& decl)
 {
     if (auto fd = DynamicCast<FuncDecl>(&decl);

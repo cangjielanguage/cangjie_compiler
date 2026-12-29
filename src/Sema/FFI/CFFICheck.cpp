@@ -115,18 +115,21 @@ AnnoCheckMap& GetAnnoCheckMap()
 
 bool IsZeroSizedTy(DataTy ty)
 {
-    std::unordered_set<DataTy> traversesCache;
-    std::function<bool(DataTy ty)> isZeroSizedTy = [&isZeroSizedTy, &traversesCache](DataTy ty) {
+    std::unordered_map<DataTy, bool> cache;
+    std::function<bool(DataTy)> isZeroSizedTy = [&](DataTy ty) {
         if (ty->IsUnitOrNothing()) {
             return true;
+        }
+        if (auto array = DynamicCast<VArrayTy*>(ty)) {
+            return array->size == 0 || isZeroSizedTy(array->typeArgs[0].Ty());
         }
         if (!ty->IsStruct()) {
             return false;
         }
-        if (traversesCache.find(ty) != traversesCache.end()) {
-            return false;
+        // Treat an active recursion as non-empty, but reuse the completed result for sibling fields.
+        if (auto [it, inserted] = cache.emplace(ty, false); !inserted) {
+            return it->second;
         }
-        traversesCache.insert(ty);
         auto decl = Ty::GetDeclPtrOfTy(ty);
         CJC_ASSERT(decl != nullptr && decl->astKind == ASTKind::STRUCT_DECL);
         auto sd = StaticCast<StructDecl*>(decl);
@@ -141,6 +144,7 @@ bool IsZeroSizedTy(DataTy ty)
                 return false;
             }
         }
+        cache[ty] = true;
         return true;
     };
     return isZeroSizedTy(ty);
@@ -554,7 +558,7 @@ void TypeChecker::TypeCheckerImpl::UnsafeCheck(const FuncBody& fb)
             DiagExpectedDataType(*fb.retType);
             return;
         }
-        if (!fb.retType->GetTy()->IsMetCType()) {
+        if (!fb.retType->GetTy()->IsMetCType() || fb.retType->GetTy()->HasGeneric()) {
             auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_invalid_cfunc_return_type, *fb.retType,
                 GetFuncBodyRange(fb, *fb.retType));
             builder.AddNote("return type is " + fb.retType->GetTy().String());
@@ -584,7 +588,7 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncParam(const AST::FuncParam& fp)
     }
     if (fp.GetTy()->IsUnit()) {
         diag.Diagnose(fp.identifier.Begin(), fp.type->end, DiagKind::sema_cfunc_cannot_have_unit_args);
-    } else if (!fp.GetTy()->IsMetCType()) {
+    } else if (!fp.GetTy()->IsMetCType() || fp.GetTy()->HasGeneric()) {
         diag.Diagnose(fp.identifier.Begin(), fp.type->end, DiagKind::sema_invalid_cfunc_arg_type);
     }
 }
@@ -600,7 +604,7 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncParamType(const AST::Type& type, AS
     }
     if (ty->IsUnit()) {
         diag.Diagnose(type.begin, type.end, DiagKind::sema_cfunc_cannot_have_unit_args);
-    } else if (!ty->IsMetCType()) {
+    } else if (!ty->IsMetCType() || ty->HasGeneric()) {
         diag.Diagnose(type.begin, type.end, DiagKind::sema_invalid_cfunc_arg_type);
     }
 }

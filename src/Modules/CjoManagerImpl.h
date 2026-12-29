@@ -25,7 +25,17 @@ public:
         Ptr<AST::Package> pkg;
         OwnedPtr<AST::PackageDecl> pkgDecl;
         std::unordered_map<std::string, Ptr<AST::Decl>> exportIDDeclMap;
-        std::map<std::string, AST::OrderedDeclSet> declMap;
+        using DeclMap = std::map<std::string, AST::OrderedDeclSet>;
+        // Direct declarations and public re-exports are shared by all importers.
+        DeclMap declMap;
+        std::map<AST::AccessLevel, DeclMap> restrictedViews;
+
+        const DeclMap& GetMembers(AST::AccessLevel minimum) const
+        {
+            auto it = restrictedViews.lower_bound(minimum);
+            return it == restrictedViews.end() ? declMap : it->second;
+        }
+
         std::map<std::string, AST::OrderedDeclSet> implicitDeclMap;
         std::string cjoPath;
         bool onlyUsedByMacro{false};
@@ -146,7 +156,7 @@ public:
         visitedPkgs.emplace(fullPackageName);
     }
     void AddImportsToMap(const AST::ImportSpec& import, const std::string& importedPackage,
-        std::map<std::string, AST::OrderedDeclSet>& declMap) const;
+        const std::string& sourcePackage, PackageInfo::DeclMap& declMap) const;
     void ClearCjoCache()
     {
         cjoFileCacheMap.clear();

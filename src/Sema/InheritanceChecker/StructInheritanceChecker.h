@@ -73,7 +73,8 @@ private:
         MemberMap& members, const MemberMap& otherMembers, DataTy structTy, bool inheritedInterfaces = false);
     void DiagnoseForOverriddenMember(const MemberSignature& child) const;
     void CheckInheritedMember(const MemberSignature& parent, const MemberSignature& child) const;
-    void CheckInheritedInterfaces(const MemberSignature& interface, const MemberMap& implDecls) const;
+    void DiagnoseSuperPropertyConflict(const MemberSignature& member);
+    void CheckInheritedInterfaces(const MemberSignature& interface, const MemberMap& implDecls);
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
     void CheckIncompleteOverrideOrImplOfExtend(const MemberSignature& interface, const MemberSignature& child) const;
 #endif
@@ -132,8 +133,17 @@ private:
      * there conflict members existing in instantiated nominal decls.
      */
     void CheckInstDupFuncsInNominalDecls();
-    VisitAction CheckInstDupFuncsRecursively(Node& node);
+    VisitAction CheckInstDupFuncsRecursively(Node& node, Ptr<const Decl> extensionTarget = nullptr);
     void CheckInstMemberSignatures(const InheritableDecl& decl, const std::vector<DataTy>& instTys);
+    void CheckDefaultConflicts(const MemberMap& defaults, const std::string& name, const MemberSignature& candidate,
+        std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
+    bool CheckDefaultPair(MemberSignature& previous, const MemberSignature& candidate);
+    void CheckExtensionDefaults(const InheritableDecl& decl, const std::vector<DataTy>& instTys,
+        std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
+    bool CanRepeatExtension(const Decl& decl, const std::vector<DataTy>& instTys, const TypeSubst& mapping);
+    bool HasRecursiveArgument(const Generic& generic, const std::vector<DataTy>& instTys,
+        const TypeSubst& mapping, bool triggeredInside);
+    void CheckInstanceAndExtensions(Decl& target, const std::vector<DataTy>& instTys);
     void CheckInstantiatedDecl(Decl& decl, const std::vector<DataTy>& instTys);
     /**
      * Get visible extend decls in stable order for given @p decl with @p instTys .
@@ -144,8 +154,10 @@ private:
      * Check whether the given decl instantiation info may cause infinite instantiation.
      */
     bool WillCauseInfiniteInstantiation(const Node& triggerNode, const Decl& decl,
-        const std::vector<DataTy>& instTys, ReferenceInstantiationInfo& referenceInfo);
+        const std::vector<DataTy>& instTys, ReferenceInstantiationInfo& referenceInfo, bool inOwnExtension);
     bool DiagnoseForInstantiatedMember(const MemberSignature& parent, const MemberSignature& child) const;
+    void CheckInstantiatedOverloads(MemberMap& members, const TypeSubst& typeMapping,
+        std::unordered_map<DataTy, DataTy>& cache, std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
 
     /** CStruct checking methods. */
     void CheckInstWithCStructTypeArg(const Node& node);
@@ -154,9 +166,16 @@ private:
         const std::vector<Ptr<Cangjie::AST::Type>>& typeArgs);
     void CheckCStructArgument(ModalTy ty, const Type& typeArg);
 
-    bool IsExtendVisibleInCurpkg(const ExtendDecl& ed)
+    bool IsExtendVisibleInCurpkg(const ExtendDecl& ed, Ptr<const ExtendDecl> other = nullptr)
     {
-        return !pkg.files.empty() && *pkg.files.begin() && importManager.IsExtendAccessible(**pkg.files.begin(), ed);
+        // Imported extensions can conflict only if a single source file sees both.
+        for (const auto& file : pkg.files) {
+            if (file && importManager.IsExtendAccessible(*file, ed) &&
+                (!other || importManager.IsExtendAccessible(*file, *other))) {
+                return true;
+            }
+        }
+        return false;
     }
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
     std::vector<Ptr<const ExtendDecl>> GetAllNeedCheckExtended();
@@ -170,8 +189,12 @@ private:
 
     std::unordered_map<Ptr<const InheritableDecl>, MemberMap> structInheritedMembers;
     std::vector<Ptr<const Decl>> checkingDecls;
+    // Only suppress a second diagnostic for the same property at the same superclass reference.
+    std::set<std::pair<Ptr<const Node>, std::string>> reportedSuperPropConflicts;
     /** Following members are used to cache instantiation checking status. */
-    std::set<std::pair<Ptr<const Decl>, const std::vector<DataTy>>> instantiatedDecls;
+    using InstanceUse = std::tuple<Ptr<const Decl>, std::vector<DataTy>, Ptr<const File>>;
+    // A shared wrapper can trigger different nested extensions in each importing file.
+    std::set<InstanceUse> instantiatedDecls;
     std::map<std::pair<Ptr<const Decl>, const std::vector<DataTy>>, std::unordered_map<DataTy, DataTy>>
         instantiatedTyCache;
     /**
@@ -179,18 +202,17 @@ private:
      * An empty entry is a checked instance without conflicts. Nonempty entries contain
      * only conflicting pairs, whose diagnostics must be replayed at subsequent uses.
      */
-    std::map<std::pair<Ptr<const Decl>, const std::vector<DataTy>>,
-        std::vector<std::pair<MemberSignature, MemberSignature>>>
-        genericMembersForInstantiatedDecl;
+    std::map<InstanceUse, std::vector<std::pair<MemberSignature, MemberSignature>>> genericMembersForInstantiatedDecl;
     std::vector<std::tuple<Ptr<const Node>, Ptr<const Decl>, const std::vector<DataTy>>> instTriggerInfos;
     std::stack<TypeSubst> institutionMaps;
     /** Pure reference computations are shared, while trigger diagnostics remain contextual. */
     std::map<std::pair<Ptr<const Decl>, std::vector<DataTy>>, ReferenceInstantiationInfo> referenceInstantiations;
-    std::map<std::pair<Ptr<const Decl>, std::vector<DataTy>>,
-        std::set<Ptr<ExtendDecl>, CmpNodeByPos>> visibleInstantiatedExtends;
+    std::map<InstanceUse, std::set<Ptr<ExtendDecl>, CmpNodeByPos>> visibleInstantiatedExtends;
     /** Cached only for the current institutionMaps frame, saved and restored on recursion. */
     std::optional<bool> currentInstitutionMapHasCycle;
     bool infiniteInstantiationOccured{false};
+    // An extension signature may mention a different instantiation of its own target.
+    std::unordered_map<Ptr<const Decl>, Ptr<ExtendDecl>> activeExtensions;
 
     /**
      * Used for store & re-store context info for checking declaration status in instantiated status.

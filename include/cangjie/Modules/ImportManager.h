@@ -92,6 +92,8 @@ public:
 
     /** This should not be used for source package. */
     const AST::OrderedDeclSet& GetPackageMembersByName(const AST::Package& package, const std::string& name) const;
+    const AST::OrderedDeclSet& GetPackageMembersByName(
+        const AST::Package& package, const std::string& name, Ptr<const AST::File> file) const;
     /** Get accessible 'targetPackage' decls from 'srcPackage'. NOTE: used by LSP */
     std::map<std::string, AST::OrderedDeclSet> GetPackageMembers(
         const std::string& srcFullPackageName, const std::string& targetFullPackageName) const;
@@ -477,6 +479,7 @@ private:
 
     void AddImportedDeclsForSourcePackage(const AST::Package& pkg);
     void AddImportedDeclsForFile(const AST::Package& pkg, const AST::File& file);
+    void RecordImportedAliases(const AST::OrderedDeclSet& members, const std::string& name, bool importAll);
     void RemoveDeclsImportedByImports(
         const std::string& fullPackageName, const std::vector<OwnedPtr<AST::ImportSpec>>& imports);
 

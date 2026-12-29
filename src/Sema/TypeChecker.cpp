@@ -564,6 +564,22 @@ bool TypeChecker::TypeCheckerImpl::ChkFuncArg(ASTContext& ctx, ModalTy target, F
     return true;
 }
 
+namespace {
+void DiagnoseNonCTypeInout(DiagnosticEngine& diag, const FuncArg& fa)
+{
+    // VArray<Unit> fails the CType check before the later zero-size check can run.
+    auto ty = fa.expr->DataTy();
+    while (auto array = DynamicCast<VArrayTy*>(ty)) {
+        ty = array->typeArgs[0].Ty();
+    }
+    if (ty->IsUnit()) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "zero-sized type");
+    } else {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_non_ctype, fa);
+    }
+}
+} // namespace
+
 bool TypeChecker::TypeCheckerImpl::ChkFuncArgWithInout(ASTContext& ctx, ModalTy target, FuncArg& fa)
 {
     auto realTarget = target;
@@ -595,6 +611,16 @@ bool TypeChecker::TypeCheckerImpl::ChkFuncArgWithInout(ASTContext& ctx, ModalTy 
         return false;
     }
     if (!ChkInoutFuncArg(fa)) {
+        fa.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
+    if (!exprTy.Ty()->IsMetCType()) {
+        DiagnoseNonCTypeInout(diag, fa);
+        fa.SetTy({TypeManager::GetInvalidTy()});
+        return false;
+    }
+    if (exprTy.Ty()->IsCString()) {
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "type 'CString'");
         fa.SetTy({TypeManager::GetInvalidTy()});
         return false;
     }
@@ -715,7 +741,7 @@ ModalTy TypeChecker::TypeCheckerImpl::SynFuncArg(ASTContext& ctx, FuncArg& fa)
             if (!Ty::IsTyCorrect(fa.expr->GetTy()) || !ChkInoutFuncArg(fa)) {
                 fa.SetTy({TypeManager::GetInvalidTy()});
             } else if (!fa.expr->GetTy()->IsMetCType()) {
-                diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_non_ctype, fa);
+                DiagnoseNonCTypeInout(diag, fa);
                 fa.SetTy({TypeManager::GetInvalidTy()});
             } else if (fa.expr->GetTy()->IsCString()) {
                 diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_modify_cstring_or_zerosized, fa, "type 'CString'");
@@ -2790,6 +2816,17 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetDupInterfaceRecursively(const Node& t
     return GetDupSuperInterface(triggerNode, *ity->declPtr, superInstantiateMap, passedClassLikeDecls);
 }
 
+namespace {
+void CollectInheritedInterfaces(TypeManager& typeManager, ModalTy actual, std::unordered_set<Ptr<InterfaceTy>>& res)
+{
+    for (auto super : typeManager.GetAllSuperTys(*actual, {}, false)) {
+        if (super != actual.Ty() && super->IsInterface()) {
+            res.insert(RawStaticCast<InterfaceTy*>(super.get()));
+        }
+    }
+}
+} // namespace
+
 Ptr<Decl> TypeChecker::TypeCheckerImpl::GetExtendDupSuperInterface(const Node& triggerNode, const InheritableDecl& decl,
     const TypeSubst& instantiateMap, std::unordered_set<Ptr<InterfaceTy>>& res,
     std::unordered_set<Ptr<ClassLikeDecl>>& passedClassLikeDecls)
@@ -2801,13 +2838,25 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetExtendDupSuperInterface(const Node& t
     if (extends.empty()) {
         return nullptr;
     }
-    // A partial extension can have fewer parameters than the receiver. Match it against the actual arguments.
-    auto typeArgs = typeManager.GetInstantiatedTy(decl.DataTy(), instantiateMap)->TyArgs();
+    auto actual = typeManager.GetInstantiatedTy(decl.GetTy(), instantiateMap);
+    if (!actual.IsCorrect()) {
+        return nullptr;
+    }
+    bool collected = false;
     for (auto& extend : extends) {
-        if (!typeManager.CheckGenericDeclInstantiation(extend, typeArgs)) {
+        // Fully specialized extensions are already checked by CheckSpecializationExtend.
+        if (!extend->GetGeneric() || extend->inheritedTypes.empty() ||
+            (triggerNode.curFile && !importManager.IsExtendAccessible(*triggerNode.curFile, *extend)) ||
+            !typeManager.CheckGenericDeclInstantiation(extend, actual->TyArgs())) {
             continue;
         }
-        auto extendInstMap = GenerateTypeMapping(*extend, typeArgs);
+        // Only an extension's direct interfaces must be compared with the entire inherited
+        // hierarchy. Two distinct parent interfaces may share a common ancestor.
+        if (!collected) {
+            CollectInheritedInterfaces(typeManager, actual, res);
+            collected = true;
+        }
+        auto extendInstMap = GenerateTypeMapping(*extend, actual->TyArgs());
         for (auto& interfaceType : extend->inheritedTypes) {
             if (!interfaceType->GetTy().IsCorrect()) {
                 continue;
@@ -2853,13 +2902,34 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetDupSuperInterface(const Node& trigger
 void TypeChecker::TypeCheckerImpl::CheckInstDupSuperInterfaces(
     const Node& triggerNode, InheritableDecl& decl, const TypeSubst& instantiateMap, bool checkExtend)
 {
-    std::unordered_set<Ptr<ClassLikeDecl>> passedClassLikeDecls;
-    auto interfaceDecl = GetDupSuperInterface(triggerNode, decl, instantiateMap, passedClassLikeDecls, checkExtend);
-    auto baseDecl = Ty::GetDeclPtrOfTy(decl.GetTy());
-    std::string name = baseDecl ? baseDecl->identifier.Val() : Ty::ToString(decl.DataTy());
-    if (interfaceDecl) {
-        diag.Diagnose(triggerNode, DiagKind::sema_inherit_duplicate_interface, DeclKindToString(decl), name,
-            interfaceDecl->identifier.Val());
+    Ptr<InheritableDecl> current = &decl;
+    TypeSubst parentMap;
+    const TypeSubst* mapping = &instantiateMap;
+    std::unordered_set<Ptr<InheritableDecl>> visited;
+    while (visited.insert(current).second) {
+        // Each class may reach the same interface declaration with different arguments.
+        std::unordered_set<Ptr<ClassLikeDecl>> passedClassLikeDecls;
+        auto duplicate = GetDupSuperInterface(triggerNode, *current, *mapping, passedClassLikeDecls, checkExtend);
+        if (duplicate) {
+            auto baseDecl = Ty::GetDeclPtrOfTy(current->GetTy());
+            auto name = baseDecl ? baseDecl->identifier.Val() : Ty::ToString(current->DataTy());
+            diag.Diagnose(triggerNode, DiagKind::sema_inherit_duplicate_interface, DeclKindToString(*current), name,
+                duplicate->identifier.Val());
+            return;
+        }
+        auto classTy = DynamicCast<ClassTy*>(current->DataTy());
+        auto parent = classTy ? classTy->GetSuperClassTy() : nullptr;
+        // A fixed superclass is already checked at its declaration site.
+        if (mapping->empty() || !parent || !parent->decl || !parent->HasGeneric()) {
+            return;
+        }
+        auto actual = typeManager.GetInstantiatedTy(DataTy{parent}, *mapping);
+        if (!Ty::IsTyCorrect(actual)) {
+            return;
+        }
+        current = parent->decl;
+        parentMap = GenerateTypeMapping(*current, actual->TyArgs());
+        mapping = &parentMap;
     }
 }
 
@@ -2876,8 +2946,8 @@ VisitAction TypeChecker::TypeCheckerImpl::CheckInstDupSuperInterfaces(const Type
     if (typeMapping.empty()) {
         return VisitAction::SKIP_CHILDREN;
     }
-    // Duplicate check of extend's parent class has been completed in Extend check.
-    CheckInstDupSuperInterfaces(type, *StaticCast<InheritableDecl*>(typeTarget), typeMapping, false);
+    CheckInstDupSuperInterfaces(
+        type, *StaticCast<InheritableDecl*>(typeTarget), typeMapping, !type.GetTy()->HasGeneric());
     return VisitAction::WALK_CHILDREN;
 }
 

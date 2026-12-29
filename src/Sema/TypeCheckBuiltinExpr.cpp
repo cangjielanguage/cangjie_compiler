@@ -566,7 +566,7 @@ bool TypeChecker::TypeCheckerImpl::ChkVArrayCall(ASTContext& ctx, ModalTy target
 }
 
 bool TypeChecker::TypeCheckerImpl::ChkCFuncCall(
-    [[maybe_unused]] ASTContext& ctx, AST::ModalTy target, AST::CallExpr& ce)
+    ASTContext& ctx, AST::ModalTy target, AST::CallExpr& ce)
 {
     if (!ce.baseFunc) {
         return false;
@@ -581,18 +581,17 @@ bool TypeChecker::TypeCheckerImpl::ChkCFuncCall(
         return false;
     }
 
-    if (target.IsCorrect() && !target->IsCFunc()) {
+    ce.baseFunc->SetTarget(realTarget);
+    if (!SynCFuncCall(ctx, ce)) {
         ce.SetTy({TypeManager::GetInvalidTy()});
         return false;
     }
-
-    ce.baseFunc->SetTarget(realTarget);
-
-    bool ret = SynCFuncCall(ctx, ce);
-    if (!ret) {
+    if (target.IsCorrect() && !typeManager.IsSubtype(ce.GetTy(), target)) {
+        DiagMismatchedTypes(diag, ce, target);
         ce.SetTy({TypeManager::GetInvalidTy()});
+        return false;
     }
-    return ret;
+    return true;
 }
 
 bool TypeChecker::TypeCheckerImpl::SynCFuncCall(ASTContext& ctx, CallExpr& ce)

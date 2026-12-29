@@ -43,8 +43,10 @@ MemberFuncsWithInstTys OverrideFunctionResolver::GetInstMemberFuncWithInstTy(
     }
 
     MemberFuncsWithInstTys allExtendFuncs;
+    auto instBaseTypeArgs = typeManager->GetTypeArgs(*instBaseTy);
     for (auto& ed : extendDecls) {
-        if (!ed || ed->TestAttr(AST::Attribute::GENERIC_INSTANTIATED)) {
+        if (!ed || ed->TestAttr(AST::Attribute::GENERIC_INSTANTIATED) ||
+            !typeManager->CheckGenericDeclInstantiation(ed, instBaseTypeArgs)) {
             continue;
         }
         MemberFuncsWithInstTys extendFuncs;
@@ -354,7 +356,12 @@ MemberFuncSet OverrideFunctionResolver::CollectTopOverriddenInSupers(AST::Ty& in
     } else {
         extendDecls = typeManager->GetAllExtendsByTy(instBaseTy);
     }
+    auto instBaseTypeArgs = typeManager->GetTypeArgs(instBaseTy);
     for (auto extendDecl : extendDecls) {
+        if (!extendDecl || !extendDecl->extendedType || !extendDecl->extendedType->GetTy() ||
+            !typeManager->CheckGenericDeclInstantiation(extendDecl, instBaseTypeArgs)) {
+            continue;
+        }
         auto superDeclsVec = extendDecl->GetAllSuperDecls(true);
         superDecls.insert(superDeclsVec.begin(), superDeclsVec.end());
     }

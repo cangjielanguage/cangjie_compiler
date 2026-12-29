@@ -76,6 +76,17 @@ inline bool IsVisible(const AST::Node& node, PackageRelation relation)
             (relation == PackageRelation::CHILD || relation == PackageRelation::SAME_PACKAGE));
 }
 
+// A re-export must be visible to the importer and at least as accessible as the new import.
+inline AST::AccessLevel RequiredExportLevel(
+    PackageRelation relation, AST::AccessLevel level = AST::AccessLevel::PRIVATE)
+{
+    using AST::AccessLevel;
+    if (relation == PackageRelation::NONE) {
+        return AccessLevel::PUBLIC;
+    }
+    return relation == PackageRelation::SAME_MODULE ? std::max(level, AccessLevel::PROTECTED) : level;
+}
+
 inline void AddImportedDeclToMap(
     const AST::OrderedDeclSet& decls, AST::OrderedDeclSet& targetSet, AST::AccessLevel importLevel)
 {

@@ -59,7 +59,8 @@ private:
         InterfaceTy& idTy, const std::string& fieldName, std::vector<Ptr<Decl>>& results, const LookupInfo& info);
     std::vector<Ptr<Decl>> FieldLookup(const EnumDecl& ed, const std::string& fieldName, const LookupInfo& info);
     std::vector<Ptr<Decl>> FieldLookup(const StructDecl& sd, const std::string& fieldName, const LookupInfo& info);
-    std::vector<Ptr<Decl>> FieldLookup(const PackageDecl& pd, const std::string& fieldName);
+    std::vector<Ptr<Decl>> FieldLookup(
+        const PackageDecl& pd, const std::string& fieldName, Ptr<const File> file);
     std::vector<Ptr<Decl>> StdLibFieldLookup(const Node& node, const std::string& fieldName);
     void ProcessStructDeclBody(
         const std::string& name, const std::string& scopeName, const Node& node, std::vector<Ptr<Decl>>& results);
@@ -437,11 +438,12 @@ std::vector<Ptr<Decl>> LookUpImpl::FieldLookup(
     return results;
 }
 
-std::vector<Ptr<Decl>> LookUpImpl::FieldLookup(const PackageDecl& pd, const std::string& fieldName)
+std::vector<Ptr<Decl>> LookUpImpl::FieldLookup(
+    const PackageDecl& pd, const std::string& fieldName, Ptr<const File> file)
 {
     // Must be imported package decl, decls in source package cannot be accessed by package name.
     CJC_ASSERT(pd.TestAttr(Attribute::IMPORTED));
-    auto decls = importManager.GetPackageMembersByName(*pd.srcPackage, fieldName);
+    auto decls = importManager.GetPackageMembersByName(*pd.srcPackage, fieldName, file);
     // Main entry cannot be referenced.
     Utils::EraseIf(decls, [](auto decl) { return decl->TestAttr(Attribute::MAIN_ENTRY); });
     return Utils::SetToVec<Ptr<Decl>>(decls);
@@ -466,7 +468,7 @@ std::vector<Ptr<Decl>> LookUpImpl::FieldLookup(Ptr<Decl> decl, const std::string
     } else if (auto sd = DynamicCast<StructDecl>(decl)) {
         results = FieldLookup(*sd, fieldName, info);
     } else if (auto pd = DynamicCast<PackageDecl>(decl)) {
-        results = FieldLookup(*pd, fieldName);
+        results = FieldLookup(*pd, fieldName, info.file);
     } else if (auto bid = DynamicCast<BuiltInDecl>(decl)) {
         for (auto& m : bid->GetMemberDecls()) {
             if (m && m->identifier == fieldName) {

@@ -11,6 +11,7 @@
  */
 
 #include "TypeCheckerImpl.h"
+#include "cangjie/Modules/ModulesUtils.h"
 #include "cangjie/Utils/Utils.h"
 #include "cangjie/Utils/ProfileRecorder.h"
 
@@ -199,7 +200,9 @@ bool CheckUnusedImportImpl::IsImportContentUsedInMacro(AST::ImportSpec& importSp
     const std::string& packageName = cjoManager->GetPackageNameByImport(importSpec);
 
     auto usedMacroInFile = importManager.GetUsedMacroDecls(*importSpec.curFile);
-    auto declsMap = cjoManager->GetPackageMembers(packageName);
+    auto relation = Modules::GetPackageRelation(pkg.fullPackageName, packageName);
+    auto declsMap = cjoManager->GetPackageMembers(
+        packageName, Modules::RequiredExportLevel(relation, GetAccessLevel(importSpec)));
     if (importSpec.IsImportAll() || !importSpec.content.isDecl) {
         if (!usedMacroInFile[packageName].empty()) {
             return true;
@@ -321,7 +324,9 @@ bool CheckUnusedImportImpl::IsImportContentUsed(ImportSpec& importSpec)
     }
 
     auto& cacheUsedPackage = GetCacheUsedPackageMap(importSpec);
-    auto declsMap = cjoManager->GetPackageMembers(packageName);
+    auto relation = Modules::GetPackageRelation(pkg.fullPackageName, packageName);
+    auto declsMap = cjoManager->GetPackageMembers(
+        packageName, Modules::RequiredExportLevel(relation, GetAccessLevel(importSpec)));
 
     if (importSpec.IsImportAll()) {
         if (CheckImportAllUsed(importSpec, packageName, usedPackage, cacheUsedPackage, declsMap)) {

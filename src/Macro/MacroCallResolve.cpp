@@ -149,7 +149,7 @@ bool MacroCall::GetAllDeclsForMacroName(const std::string& macroName, std::vecto
             return false;
         }
         auto foundDecls = ci->importManager->GetPackageMembersByName(
-            *packageDecl->srcPackage, invocation->macroCallDiagInfo.identifier);
+            *packageDecl->srcPackage, invocation->macroCallDiagInfo.identifier, file);
         decls.insert(decls.end(), foundDecls.begin(), foundDecls.end());
     } else {
         decls = ci->importManager->GetImportedDeclsByName(*file, invocation->macroCallDiagInfo.identifier);

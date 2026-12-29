@@ -64,6 +64,12 @@ void MergeUpperBounds(TypeManager& tyMgr, MemberSignature& src, const MemberSign
     TypeSubst typeMapping = tyMgr.GenerateGenericMappingFromGeneric(
         *RawStaticCast<FuncDecl*>(other.decl), *RawStaticCast<FuncDecl*>(src.decl));
     for (size_t i = 0; i < other.upperBounds.size(); ++i) {
+        // An unconstrained declaration (empty bound set) accepts all types. Merging it with a constrained
+        // declaration must keep the combined requirement unconstrained instead of tightening it.
+        if (src.upperBounds[i].empty() || other.upperBounds[i].empty()) {
+            src.upperBounds[i].clear();
+            continue;
+        }
         for (auto upper : other.upperBounds[i]) {
             src.upperBounds[i].emplace(tyMgr.GetInstantiatedTy(upper, typeMapping));
         }
@@ -103,6 +109,41 @@ std::pair<bool, DataTy> MatchInheritedFunction(
     const auto& parentFunc = StaticCast<FuncTy>(*parentTy);
     const auto& childFunc = StaticCast<FuncTy>(*child.ty);
     return {tyMgr.IsFuncParameterTypesIdentical(parentFunc, childFunc), parentTy};
+}
+
+/// A derived interface redeclaring an inherited function is checked against its base directly.
+bool HasConflictingInterfaceMutModifier(
+    TypeManager& tyMgr, const MemberSignature& parent, const MemberSignature& child)
+{
+    if (!parent.decl->IsFunc() || !child.decl->IsFunc() ||
+        parent.decl->TestAttr(Attribute::MUT) == child.decl->TestAttr(Attribute::MUT)) {
+        return false;
+    }
+    auto parentInterface = DynamicCast<const InterfaceDecl*>(parent.decl->outerDecl);
+    auto childInterface = DynamicCast<const InterfaceDecl*>(child.decl->outerDecl);
+    if (!parentInterface || !childInterface) {
+        return false;
+    }
+    auto inheritsInterface = [&tyMgr](const InterfaceDecl& sub, const InterfaceDecl& sup) {
+        auto superTys = tyMgr.GetAllSuperInterfaceTysBFS(sub);
+        return std::any_of(superTys.begin(), superTys.end(),
+            [&sup](auto& ty) { return ty->declPtr.get() == &sup || ty->decl.get() == &sup; });
+    };
+    return parentInterface != childInterface && !inheritsInterface(*parentInterface, *childInterface) &&
+        !inheritsInterface(*childInterface, *parentInterface);
+}
+
+void MergeInterfaceMutRequirements(TypeManager& tyMgr, MemberSignature& result,
+    const MemberSignature& parent, const MemberSignature& child)
+{
+    if (!parent.decl->IsFunc()) {
+        return;
+    }
+    if (HasConflictingInterfaceMutModifier(tyMgr, parent, child)) {
+        result.conflictingMutFunc = result.decl == parent.decl ? child.decl : parent.decl;
+    } else if (!result.conflictingMutFunc) {
+        result.conflictingMutFunc = parent.conflictingMutFunc ? parent.conflictingMutFunc : child.conflictingMutFunc;
+    }
 }
 
 /// Check that candidate accepts all generic arguments and const calls allowed by required.
@@ -158,6 +199,9 @@ void MergeInheritedMember(TypeManager& tyMgr, MemberSignature& result, const Mem
         }
     }
     result.hasInheritedDefault = inheritedInterfaces && (CarriesDefault(parent) || CarriesDefault(child));
+    if (inheritedInterfaces) {
+        MergeInterfaceMutRequirements(tyMgr, result, parent, child);
+    }
     result.replaceOther = true;
     if (inheritedInterfaces && parent.decl->IsFunc() && mergeBounds) {
         MergeUpperBounds(tyMgr, result, result.decl == parent.decl ? child : parent);
@@ -186,7 +230,8 @@ bool StructInheritanceChecker::RequiresExplicitImplementation(
         !child.extendDecl) {
         return false;
     }
-    auto current = DynamicCast<ExtendDecl>(checkingDecls.front());
+    // A derived class can trigger this check recursively. Compare the extension being checked.
+    auto current = DynamicCast<ExtendDecl>(checkingDecls.back());
     return current && !typeManager.IsExtendInheritRelation(*current, *child.extendDecl).first;
 }
 
