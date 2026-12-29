@@ -80,11 +80,16 @@ Ptr<Value> Translator::Visit(const AST::ReturnExpr& expr)
         auto storeLoc = expr.TestAttr(AST::Attribute::COMPILER_ADD) ? INVALID_LOCATION : loc;
         store = CreateAndAppendWrappedStore(*retVal, *ret, storeLoc);
     }
-    if (finallyContext.empty()) {
+    // A loop in finally must not observe or consume the pending return.
+    // Set the signal in the actual return block, after all cleanups.
+    auto emitReturn = [this, level, &loc]() {
         if (level > 0 && delayExitSignal) {
             UpdateDelayExitSignal(level);
         }
-        auto terminator = CreateAndAppendTerminator<Exit>(loc, currentBlock);
+        return CreateAndAppendTerminator<Exit>(loc, currentBlock);
+    };
+    if (finallyContext.empty()) {
+        auto terminator = emitReturn();
         /* compile add return expr should not print warning.
             public open func foo(): Int64 {
                 unsafe{        ---------------> will have a compiler add return expr.
@@ -102,12 +107,7 @@ Ptr<Value> Translator::Visit(const AST::ReturnExpr& expr)
         auto prevBlock = currentBlock;
         // Create return in separate block, and control flow will be redirected to this block at the end of finally.
         currentBlock = CreateBlock();
-        // Finally may contain loops that update the shared delayed-exit signal.
-        // Arm the return only after those loops finish, on the actual return path.
-        if (level > 0 && delayExitSignal) {
-            UpdateDelayExitSignal(level);
-        }
-        auto exit = CreateAndAppendTerminator<Exit>(loc, currentBlock);
+        auto exit = emitReturn();
         if (auto location = DynamicCast<LocalVar>(ret); store && location && location->IsRetValue()) {
             // Evaluate the return expression before finally and convert its value on the path that returns it.
             auto boxing = FindMovableReturnConversionChain(*store);

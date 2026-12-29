@@ -645,6 +645,10 @@ void Translator::GenerateSignalCheckForThrow()
     auto hasThrow = CreateAndAppendExpression<BinaryExpression>(builder.GetBoolTy(), BinaryExprKind::GT,
         delayExitSignalVal->GetResult(), returnLevel->GetResult(), currentBlock);
     auto throwBB = CreateBlock(); // if throw check is true, rethrow it to outer Exception block
+    // The exception handler takes over control flow. A recovering catch may resume an enclosing loop.
+    auto zero = CreateAndAppendConstantExpression<IntLiteral>(builder.GetInt64Ty(), *throwBB, 0UL);
+    zero->Set<GeneratedFromForIn>(true);
+    CreateAndAppendWrappedStore(*zero->GetResult(), *delayExitSignal, *throwBB);
     auto exception = CreateAndAppendExpression<GetException>(builder.GetType<RefType>(builder.GetObjectTy()), throwBB);
     auto baseETy = builder.GetType<RefType>(builder.GetObjectTy());
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
