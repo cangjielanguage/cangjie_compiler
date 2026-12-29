@@ -160,6 +160,8 @@ struct ASTHasherImpl {
 
     template <int whatTypeToHash = 0, typename T> void CombineHash(const std::vector<T>& v)
     {
+        // hash the length so that nested and flat sequences with equal element hashes do not collide
+        CombineHash<whatTypeToHash>(v.size());
         for (auto& item : v) {
             SUPERHash<whatTypeToHash>(item);
         }
@@ -597,6 +599,7 @@ struct ASTHasherImpl {
     }
     template <int whatTypeToHash> void HashTupleLit(const TupleLit& te)
     {
+        HashExpr<whatTypeToHash>(te);
         SUPERHash<whatTypeToHash>(te.children);
     }
     template <int whatTypeToHash> void HashWhileExpr(const WhileExpr& we)
