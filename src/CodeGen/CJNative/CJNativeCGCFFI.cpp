@@ -105,7 +105,40 @@ llvm::Type* UnwrapNonZeroArrays(llvm::Type& type)
     }
     return elemTy;
 }
+
+llvm::Type* PromoteExpandLowPartType(const CGModule& cgMod, llvm::Type* lowPartTy, llvm::Type& highPartTy)
+{
+    CJC_NULLPTR_CHECK(lowPartTy);
+    size_t lowSize = GetTypeSize(cgMod, *lowPartTy);
+    size_t highStart = AlignedUpTo(cgMod, lowSize, highPartTy);
+    CJC_ASSERT(highStart != 0 && highStart <= BYTES_PER_WORD);
+    if (highStart == 0 || highStart >= BYTES_PER_WORD) {
+        return lowPartTy;
+    }
+    // Widen lowPartTy so `{lowPartTy, highPartTy}` aligns highPartTy to byte offset 8 with total size 16.
+    if (lowPartTy->isFloatTy()) {
+        return llvm::Type::getDoubleTy(lowPartTy->getContext());
+    }
+    CJC_ASSERT(lowPartTy->isIntegerTy());
+    return llvm::Type::getInt64Ty(lowPartTy->getContext());
+}
 } // namespace
+
+bool LinuxCJNativeCGCFFI::TryGetParamKinds(const CHIR::FuncType& chirFuncTy, std::vector<ProcessKind>& kinds)
+{
+    auto found = cfuncMap.find(&chirFuncTy);
+    if (found == cfuncMap.end()) {
+        if (GetCFuncType(chirFuncTy) == nullptr) {
+            return false;
+        }
+        found = cfuncMap.find(&chirFuncTy);
+        if (found == cfuncMap.end()) {
+            return false;
+        }
+    }
+    kinds = found->second.second;
+    return true;
+}
 
 bool LinuxCJNativeCGCFFI::ProcessInvocation(
     const CHIR::FuncType& chirFuncTy, std::vector<CGValue*>& args, IRBuilder2& builder)
@@ -209,15 +242,21 @@ void LinuxAmd64CJNativeCGCFFI::AddFunctionAttr(const CHIR::FuncType& chirFuncTy,
         if (it == kinds.end()) {
             break;
         }
+        if (*it == ProcessKind::EXPAND) {
+            if (GetArgType(&llvmFunc, argIdx)->isIntegerTy(1)) {
+                (llvmFunc.arg_begin() + argIdx)->addAttr(llvm::Attribute::ZExt);
+            }
+            ++argIdx;
+            if (GetArgType(&llvmFunc, argIdx)->isIntegerTy(1)) {
+                (llvmFunc.arg_begin() + argIdx)->addAttr(llvm::Attribute::ZExt);
+            }
+            continue;
+        }
         if (GetArgType(&llvmFunc, argIdx)->isIntegerTy(1)) {
             (llvmFunc.arg_begin() + argIdx)->addAttr(llvm::Attribute::ZExt);
             continue;
         }
         if (*it == ProcessKind::NO_PROCESS || *it == ProcessKind::DIRECT) {
-            continue;
-        }
-        if (*it == ProcessKind::EXPAND) {
-            ++argIdx;
             continue;
         }
         if (*it == ProcessKind::INDIRECT) {
@@ -298,18 +337,21 @@ void LinuxAmd64CJNativeCGCFFI::ProcessInvocationArg(
 llvm::Value* LinuxAmd64CJNativeCGCFFI::ProcessRetValue(const llvm::Type& retType, llvm::Value& val, IRBuilder2& builder)
 {
     CJC_ASSERT(!retType.isVoidTy());
-    if (auto structType = llvm::dyn_cast<llvm::StructType>(&retType); structType && structType->isLiteral()) {
-        auto tmpVal = &val;
-        if (val.getType() != structType->getPointerTo()) {
-            tmpVal = builder.CreateBitCast(&val, structType->getPointerTo());
-        }
-        return builder.LLVMIRBuilder2::CreateLoad(const_cast<llvm::Type*>(&retType), tmpVal);
+    auto* nonConstRetTy = const_cast<llvm::Type*>(&retType);
+    if (IsStructPtrTy(val.getType()) && GetPointerElementType(val.getType()) != nonConstRetTy) {
+        auto* srcTy = GetPointerElementType(val.getType());
+        size_t copySize = std::min<size_t>(GetTypeSize(cgMod, *srcTy), GetTypeSize(cgMod, *nonConstRetTy));
+        // Stage through a retType-aligned temp slot to avoid over-aligned or out-of-bounds loads from val.
+        auto* tmp = builder.CreateEntryAlloca(nonConstRetTy, nullptr, "ret.copy");
+        builder.CreateMemCpy(tmp, GetAlign(cgMod, *nonConstRetTy), &val, GetAlign(cgMod, *srcTy), copySize);
+        return builder.LLVMIRBuilder2::CreateLoad(nonConstRetTy, tmp);
     }
     llvm::Value* castRes = &val;
-    if (!retType.isStructTy() && IsStructPtrTy(val.getType())) {
-        castRes = builder.CreateBitCast(&val, retType.getPointerTo());
+    const unsigned int addrSpace = val.getType()->getPointerAddressSpace();
+    if (val.getType() != nonConstRetTy->getPointerTo(addrSpace)) {
+        castRes = builder.CreateBitCast(&val, nonConstRetTy->getPointerTo(addrSpace));
     }
-    return builder.LLVMIRBuilder2::CreateLoad(const_cast<llvm::Type*>(&retType), castRes);
+    return builder.LLVMIRBuilder2::CreateLoad(nonConstRetTy, castRes);
 }
 
 llvm::Type* LinuxAmd64CJNativeCGCFFI::GetStructReturnType(CHIR::StructType& chirTy, std::vector<llvm::Type*>& params)
@@ -467,6 +509,7 @@ ABIArgInfo LinuxAmd64CJNativeCGCFFI::GetMappingArgInfo(CHIR::StructType& chirTy,
     if (highPartTy == nullptr) {
         return typeMap.emplace(&chirTy, ABIArgInfo::GetDirect(lowPartTy)).first->second;
     }
+    lowPartTy = PromoteExpandLowPartType(cgMod, lowPartTy, *highPartTy);
     return typeMap.emplace(&chirTy, ABIArgInfo::GetExpand(lowPartTy, highPartTy)).first->second;
 }
 

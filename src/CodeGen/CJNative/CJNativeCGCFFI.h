@@ -90,8 +90,6 @@ private:
     llvm::SmallVector<llvm::Type*, MAX_SPLIT_NUM> types;
 };
 
-enum class ProcessKind : uint8_t { NO_PROCESS, SKIP, DIRECT, INDIRECT, EXPAND };
-
 enum class WordClass : uint8_t {
     NO_CLASS,    // Initial value used by classification algorithm.
     INTEGER,     // Contains Bool, Int*, UInt*, CPointer, CString in Cangjie.
@@ -114,6 +112,7 @@ public:
 
     bool ProcessInvocation(
         const CHIR::FuncType& chirFuncTy, std::vector<CGValue*>& args, IRBuilder2& builder) override;
+    bool TryGetParamKinds(const CHIR::FuncType& chirFuncTy, std::vector<ProcessKind>& kinds) override;
     bool NeedProcessParam(const CHIR::FuncType& chirFuncTy, size_t idx) override
     {
         auto found = cfuncMap.find(&chirFuncTy);
