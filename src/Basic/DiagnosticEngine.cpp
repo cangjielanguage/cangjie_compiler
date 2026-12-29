@@ -782,14 +782,20 @@ void DiagnosticEngineImpl::CheckRange(DiagCategory cate, const Range& range)
 
 void DiagnosticEngineImpl::Reset()
 {
-    mux.lock();
-    errorCount = 0;
-    warningCount = 0;
-    countByCategory.clear();
-    mux.unlock();
-    firstErrorCategoryMtx.lock();
-    firstErrorCategory = std::nullopt;
-    firstErrorCategoryMtx.unlock();
+    {
+        std::scoped_lock lock(mux, firstErrorCategoryMtx, transactionMutex);
+        errorCount = 0;
+        warningCount = 0;
+        errorPrintCount = 0;
+        warningPrintCount = 0;
+        countByCategory.clear();
+        firstErrorCategory.reset();
+        diagEngineErrorCode = DiagEngineErrorCode::NO_ERRORS;
+        storedDiags.clear();
+        // Discard pending diagnostics before releasing the macro locations they may reference.
+        transactionMap.clear();
+        pos2MacroCallDiagInfoMap.clear();
+    }
     handler->Clear();
 }
 

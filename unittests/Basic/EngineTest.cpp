@@ -352,6 +352,71 @@ TEST(EngineTest, MoveAssignmentKeepsBothDiagnosticsOnTheirOriginalEngines)
     EXPECT_EQ(second.GetErrorCount(), 1);
 }
 
+TEST(EngineTest, ResetRestoresPrintBudgetAndClearsText)
+{
+    DiagnosticEngine diag;
+    diag.SetErrorCountLimit(1);
+    auto handler = std::make_unique<CompilerDiagnosticHandler>(diag, true);
+    auto* output = handler.get();
+    output->SetOutToStringStream();
+    diag.RegisterHandler(std::move(handler));
+    diag.Diagnose(DiagKind::chir_used_before_initialization, "previous");
+    ASSERT_EQ(diag.GetErrorPrintCount(), 1);
+    ASSERT_FALSE(output->GetOutString().empty());
+    diag.IncreaseWarningPrintCount();
+    diag.SetDiagEngineErrorCode(DiagEngineErrorCode::DIAG_RANGE_ERROR);
+    diag.Reset();
+    EXPECT_EQ(diag.GetErrorPrintCount(), 0);
+    EXPECT_EQ(diag.GetWarningPrintCount(), 0);
+    EXPECT_TRUE(output->GetOutString().empty());
+    EXPECT_EQ(diag.GetMaxNumOfDiags(), 1U);
+    diag.Diagnose(DiagKind::chir_used_before_initialization, "current");
+    EXPECT_EQ(diag.GetErrorPrintCount(), 1);
+    std::string text;
+    EXPECT_EQ(diag.GetCategoryDiagnosticsString(DiagCategory::CHIR, text), DiagEngineErrorCode::NO_ERRORS);
+    EXPECT_NE(text.find("current"), std::string::npos);
+}
+
+TEST(EngineTest, ResetDiscardsPendingDiagnosticsAndMacroLocations)
+{
+    DiagnosticEngine diag;
+    const Position pos{1, 1, 1};
+    auto info = std::make_unique<MacroCallDiagInfo>();
+    info->macroCallBegin = pos;
+    info->macroCallEnd = pos + 1;
+    diag.RegisterMacroCallDiagInfo(std::move(info));
+    ASSERT_NE(diag.FindMacroCallInfo(pos), nullptr);
+    diag.Prepare();
+    diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, pos, "pending");
+    {
+        DiagSuppressor suppressor{diag};
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, pos, "suppressed");
+        EXPECT_EQ(diag.GetStoredDiags().size(), 1);
+        diag.Reset();
+        EXPECT_TRUE(diag.GetStoredDiags().empty());
+    }
+    diag.Commit();
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+    EXPECT_EQ(diag.FindMacroCallInfo(pos), nullptr);
+}
+
+TEST(EngineTest, ResetClearsJsonDiagnosticsAndCounts)
+{
+    testing::internal::CaptureStderr();
+    {
+        DiagnosticEngine diag;
+        diag.RegisterHandler(DiagFormat::JSON);
+        diag.Diagnose(DiagKind::chir_used_before_initialization, "previous");
+        diag.ReportErrorAndWarningCount();
+        diag.Reset();
+        diag.Diagnose(DiagKind::chir_used_before_initialization, "current");
+    }
+    const auto json = testing::internal::GetCapturedStderr();
+    EXPECT_NE(json.find("current"), std::string::npos);
+    EXPECT_EQ(json.find("previous"), std::string::npos);
+    EXPECT_EQ(json.find("PrintedErrors"), std::string::npos);
+}
+
 TEST(EngineTest, EmptyStashKeepsOuterDiagnosticsSuppressed)
 {
     DiagnosticEngine diag;
