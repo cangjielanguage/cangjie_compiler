@@ -1439,6 +1439,13 @@ ASTHasher::hash_type ASTHasher::BodyHash(const Decl& decl, const std::pair<bool,
                 a.Hash<NON_POSITION>(var->initializer.get());
             }
         }
+        if (auto vwp = DynamicCast<const VarWithPatternDecl*>(var)) {
+            if (srcInfo.first || srcInfo.second) {
+                a.Hash<ALL>(vwp->irrefutablePattern.get());
+            } else {
+                a.Hash<NON_POSITION>(vwp->irrefutablePattern.get());
+            }
+        }
         if (var->outerDecl &&
             (var->outerDecl->astKind == ASTKind::STRUCT_DECL || var->outerDecl->astKind == ASTKind::CLASS_DECL)) {
             return a.value;
