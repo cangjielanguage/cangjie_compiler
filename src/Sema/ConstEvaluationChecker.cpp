@@ -950,11 +950,31 @@ private:
         return res;
     }
 
+    // Only instance members of the current type can be assigned in `const init`.
+    // A member access target alone is not enough: `GetTarget()` ignores the receiver expression,
+    // so e.g. `other.x` or `impure().s.x` would also resolve to a member declaration.
+    // Accept bare members (sugar of `this.x`) and member accesses whose receiver is `this`.
+    bool IsConstInitMemberTarget(const Expr& expr) const
+    {
+        if (!inInit) {
+            return false;
+        }
+        if (auto re = DynamicCast<const RefExpr*>(&expr); re) {
+            return Utils::In<Ptr<const Decl>>(re->GetTarget(), structOrClassMembers);
+        }
+        auto ma = DynamicCast<const MemberAccess*>(&expr);
+        if (!ma || !Utils::In<Ptr<const Decl>>(ma->GetTarget(), structOrClassMembers)) {
+            return false;
+        }
+        auto baseRef = DynamicCast<const RefExpr*>(ma->baseExpr.get());
+        return baseRef && baseRef->isThis;
+    }
+
     bool ChkAssignExpr(const AssignExpr& ae, bool isWeak)
     {
         CJC_NULLPTR_CHECK(ae.leftValue);
         CJC_NULLPTR_CHECK(ae.rightExpr);
-        if (inInit && Utils::In<Ptr<const Decl>>(ae.leftValue->GetTarget(), structOrClassMembers)) {
+        if (IsConstInitMemberTarget(*ae.leftValue)) {
             bool res = ChkExpr(*ae.rightExpr, isWeak);
             return (ae.isCompound || ChkNoExternConversion(*ae.rightExpr, ae.leftValue->DataTy())) && res;
         }
@@ -965,7 +985,7 @@ private:
     bool ChkIncOrDecExpr(const IncOrDecExpr& ide)
     {
         CJC_NULLPTR_CHECK(ide.expr);
-        if (inInit && Utils::In<Ptr<const Decl>>(ide.expr->GetTarget(), structOrClassMembers)) {
+        if (IsConstInitMemberTarget(*ide.expr)) {
             return true;
         }
         DiagExpectConstExpr(diag, ide, true);
