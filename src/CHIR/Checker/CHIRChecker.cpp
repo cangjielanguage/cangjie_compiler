@@ -281,9 +281,9 @@ std::vector<Type*> CalculateAllUpperBounds(const GenericType& genericType, CHIRB
         if (derefUpperBound == nullptr) {
             continue;
         }
-        auto originalType = derefUpperBound->GetClassDef()->GetType();
-        auto [res, instMap] = originalType->CalculateGenericTyMapping(*derefUpperBound);
-        CJC_ASSERT(res);
+        // The definition has no local mode, while an instantiated upper bound may have one.
+        // Extract its arguments directly: this is not a type applicability check.
+        auto instMap = GetInstMapFromCurDefToCurType(*derefUpperBound);
         for (auto& it : instMap) {
             if (it.second == &genericType) {
                 auto temp = it.first->GetUpperBounds();
@@ -2436,7 +2436,7 @@ FuncType* CHIRChecker::CalculateInstFuncType(
 {
     std::unordered_map<const GenericType*, Type*> replaceTable;
     if (auto customType = DynamicCast<CustomType*>(instOuterType)) {
-        replaceTable = GetInstMapFromCurDefAndExDefToCurType(*customType);
+        replaceTable = GetInstMapFromCurDefAndExDefToCurType(*customType, builder);
     }
     CJC_ASSERT(genericTypeParams.size() == instantiatedTypeArgs.size());
     for (size_t i = 0; i < genericTypeParams.size(); ++i) {
@@ -2790,11 +2790,9 @@ bool CHIRChecker::InstTypeArgsSatisfyGenericConstraints(
 const std::vector<VirtualMethodInfo>* CHIRChecker::CheckVTableExist(
     const BuiltinType& thisType, const ClassType& srcParentType)
 {
-    for (auto extendDef : thisType.GetExtends(&builder)) {
-        auto [res, replaceTable] = extendDef->GetExtendedType()->CalculateGenericTyMapping(thisType);
-        CJC_ASSERT(res);
-        for (const auto& vtableIt : extendDef->GetDefVTable().GetTypeVTables()) {
-            auto instType = ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), replaceTable, builder);
+    for (const auto& extend : thisType.GetApplicableExtends(builder)) {
+        for (const auto& vtableIt : extend.extendDef->GetDefVTable().GetTypeVTables()) {
+            auto instType = ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), extend.genericTypeMap, builder);
             if (instType == &srcParentType) {
                 return &vtableIt.GetVirtualMethods();
             }
@@ -2813,12 +2811,9 @@ const std::vector<VirtualMethodInfo>* CHIRChecker::CheckVTableExist(
             return &vtableIt.GetVirtualMethods();
         }
     }
-    for (auto extendDef : thisType.GetCustomTypeDef()->GetExtends()) {
-        // maybe we can meet `extend<T> A<B<T>> {}`, and `curType` is A<Int32>, then ignore this def,
-        // so not need to check `res`
-        auto [res, replaceTable2] = extendDef->GetExtendedType()->CalculateGenericTyMapping(thisType);
-        for (const auto& vtableIt : extendDef->GetDefVTable().GetTypeVTables()) {
-            auto instType = ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), replaceTable2, builder);
+    for (const auto& extend : thisType.GetApplicableExtends(builder)) {
+        for (const auto& vtableIt : extend.extendDef->GetDefVTable().GetTypeVTables()) {
+            auto instType = ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), extend.genericTypeMap, builder);
             if (instType == &srcParentType) {
                 return &vtableIt.GetVirtualMethods();
             }
@@ -2833,9 +2828,10 @@ const std::vector<VirtualMethodInfo>* CHIRChecker::CheckVTableExist(
     auto parentType = topLevelFunc.GetParentCustomTypeOrExtendedType();
     CJC_NULLPTR_CHECK(parentType);
     if (auto builtinType = DynamicCast<BuiltinType*>(parentType)) {
-        for (auto def : GetBuiltinTypeWithVTable(*builtinType, builder)->GetExtends()) {
-            for (const auto& vtableIt : def->GetDefVTable().GetTypeVTables()) {
-                if (vtableIt.GetSrcParentType() == &srcParentType) {
+        for (const auto& extend : builtinType->GetApplicableExtends(builder)) {
+            for (const auto& vtableIt : extend.extendDef->GetDefVTable().GetTypeVTables()) {
+                if (ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), extend.genericTypeMap, builder) ==
+                    &srcParentType) {
                     return &vtableIt.GetVirtualMethods();
                 }
             }
@@ -2850,13 +2846,10 @@ const std::vector<VirtualMethodInfo>* CHIRChecker::CheckVTableExist(
                 return &vtableIt.GetVirtualMethods();
             }
         }
-        for (auto extendDef : customDef->GetExtends()) {
-            auto [res2, replaceTable2] = extendDef->GetType()->CalculateGenericTyMapping(*customType);
-            if (!res2) {
-                continue;
-            }
-            for (const auto& vtableIt : extendDef->GetDefVTable().GetTypeVTables()) {
-                if (ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), replaceTable2, builder) == &srcParentType) {
+        for (const auto& extend : customType->GetApplicableExtends(builder)) {
+            for (const auto& vtableIt : extend.extendDef->GetDefVTable().GetTypeVTables()) {
+                if (ReplaceRawGenericArgType(*vtableIt.GetSrcParentType(), extend.genericTypeMap, builder) ==
+                    &srcParentType) {
                     return &vtableIt.GetVirtualMethods();
                 }
             }

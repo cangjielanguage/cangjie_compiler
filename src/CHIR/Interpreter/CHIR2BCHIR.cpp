@@ -89,7 +89,7 @@ bool CHIR2BCHIR::IsConstClass(const CustomTypeDef& def) const
             return true;
         }
         auto methods = def.GetMethods();
-        for (auto ex : def.GetExtends()) {
+        for (auto ex : def.GetDeclaredExtends()) {
             auto m = ex->GetMethods();
             methods.insert(methods.end(), m.begin(), m.end());
         }

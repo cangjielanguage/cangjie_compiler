@@ -590,17 +590,13 @@ void GetOrderedParentTypesRecusively(
     CJC_ASSERT(res);
     // A subclass also inherits the interface extensions declared on its parent classes.
     // Extensions with generic constraints are intentionally left out of this traversal.
-    for (auto extendDef : classDef->GetExtends()) {
-        if (HasGenericConstraints(*extendDef)) {
+    for (const auto& extend : type.GetApplicableExtends(builder)) {
+        if (HasGenericConstraints(*extend.extendDef)) {
             continue;
         }
-        auto [matched, extendReplaceTable] = extendDef->GetExtendedType()->CalculateGenericTyMapping(type);
-        if (!matched) {
-            continue;
-        }
-        for (auto interfaceTy : extendDef->GetImplementedInterfaceTys()) {
+        for (auto interfaceTy : extend.extendDef->GetImplementedInterfaceTys()) {
             auto instType = StaticCast<CHIR::ClassType*>(
-                ReplaceRawGenericArgType(*interfaceTy, extendReplaceTable, builder));
+                ReplaceRawGenericArgType(*interfaceTy, extend.genericTypeMap, builder));
             if (std::find(parents.begin(), parents.end(), instType) != parents.end()) {
                 continue;
             }
@@ -644,7 +640,7 @@ void GetOrderedParentTypesRecusively(
 }
 } // namespace
 
-std::pair<uint32_t, std::vector<std::pair<const CHIR::Type*, const CHIR::Type*>>> CGExtensionDef::Emit()
+std::pair<uint32_t, std::vector<std::pair<const CHIR::Type*, const CHIR::ExtendDef*>>> CGExtensionDef::Emit()
 {
     uint32_t extensionDefsNum = 0U;
     if (!chirDef.TestAttr(CHIR::Attribute::IMPORTED) && !chirDef.TestAttr(CHIR::Attribute::GENERIC_INSTANTIATED)) {
@@ -662,12 +658,13 @@ std::pair<uint32_t, std::vector<std::pair<const CHIR::Type*, const CHIR::Type*>>
             if (CreateExtensionDefForType(*iTy)) {
                 ++extensionDefsNum;
                 if (iTy->GetClassDef()->IsInterface()) {
-                    extendInterfaces.emplace_back(iTy, chirDef.IsExtend() ? targetType : nullptr);
+                    auto origin = chirDef.IsExtend() ? &StaticCast<CHIR::ExtendDef>(chirDef) : nullptr;
+                    extendInterfaces.emplace_back(iTy, origin);
                 }
             }
         }
     }
-    for (auto extend : chirDef.GetExtends()) {
+    for (auto extend : chirDef.GetDeclaredExtends()) {
         auto rst = CGExtensionDef(cgMod, *extend).Emit();
         extensionDefsNum += rst.first;
         auto tt = rst.second;

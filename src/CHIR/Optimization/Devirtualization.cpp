@@ -28,57 +28,59 @@ static const std::unordered_map<BinaryExprKind, FuncInfo> BINARY_FUNC_MAP = {
     {BinaryExprKind::NOTEQUAL, FuncInfo("!=", ANY_TYPE, {ANY_TYPE}, ANY_TYPE, CORE_PACKAGE_NAME)},
 };
 
-std::vector<CustomTypeDef*> CollectAllDefs(const Type& type, CHIRBuilder& builder)
-{
-    std::vector<CustomTypeDef*> defs;
-    if (auto customType = DynamicCast<const CustomType*>(&type)) {
-        auto def = customType->GetCustomTypeDef();
-        const auto& extends = def->GetExtends();
-        defs.reserve(extends.size() + 1);
-        defs.emplace_back(def);
-        defs.insert(defs.end(), extends.begin(), extends.end());
-    } else {
-        auto builtinType = StaticCast<const BuiltinType*>(&type);
-        const auto& extends = builtinType->GetExtends(&builder);
-        defs.reserve(extends.size());
-        defs.insert(defs.end(), extends.begin(), extends.end());
-    }
-    return defs;
-}
-
 Function* SearchRealCalleeInVtable(const Type& type, const DynamicDispatch& invoke, CHIRBuilder& builder)
 {
-    std::vector<CustomTypeDef*> allDefs = CollectAllDefs(type, builder);
-    auto srcParentTypeInRT = invoke.GetInstSrcParentCustomTypeOfMethod(builder);
-    std::unordered_map<const GenericType*, Type*> replaceTable;
-    if (auto customType = DynamicCast<CustomType*>(&type)) {
-        replaceTable = GetInstMapFromCurDefAndExDefToCurType(*customType);
+    auto candidates = type.GetCandidateExtends(builder);
+    std::vector<ApplicableExtendInfo> applicableExtends;
+    applicableExtends.reserve(candidates.size());
+    // An additional conditional implementation could change the selected method after instantiation.
+    for (auto& extend : candidates) {
+        if (!extend.IsApplicable(builder)) {
+            return nullptr;
+        }
+        applicableExtends.push_back({extend.extendDef, std::move(extend.genericTypeMap)});
     }
-    for (auto def : allDefs) {
-        for (const auto& vtable : def->GetDefVTable().GetTypeVTables()) {
+    auto srcParentTypeInRT = invoke.GetInstSrcParentCustomTypeOfMethod(builder);
+    // All applicable paths for this slot must agree on the function.
+    Function* resolved = nullptr;
+    auto collectCallee = [&](CustomTypeDef& def, const std::unordered_map<const GenericType*, Type*>& replaceTable) {
+        for (const auto& vtable : def.GetDefVTable().GetTypeVTables()) {
             auto srcParentTypeInVtable = vtable.GetSrcParentType();
-            if (srcParentTypeInVtable->GetClassDef() != srcParentTypeInRT->GetClassDef()) {
-                continue;
-            }
             auto instSrcParentTypeInVtable = ReplaceRawGenericArgType(*srcParentTypeInVtable, replaceTable, builder);
             if (instSrcParentTypeInVtable != srcParentTypeInRT) {
                 continue;
             }
             auto methods = vtable.GetVirtualMethods();
             CJC_ASSERT(methods.size() > invoke.GetVirtualMethodOffset());
-            auto tempTarget = methods[invoke.GetVirtualMethodOffset()].GetVirtualMethod();
+            const auto& method = methods[invoke.GetVirtualMethodOffset()];
+            auto tempTarget = method.GetVirtualMethod();
             CJC_NULLPTR_CHECK(tempTarget);
             if (!tempTarget->IsPureAbstract()) {
                 if (auto rawMethod = tempTarget->Get<WrappedRawMethod>()) {
-                    return rawMethod;
-                } else {
-                    return tempTarget;
+                    tempTarget = rawMethod;
                 }
+                if (resolved != nullptr && resolved != tempTarget) {
+                    // Conflicting functions: let the caller retain dynamic dispatch.
+                    return false;
+                }
+                // Record the first function, or keep it when another path yields the same function.
+                resolved = tempTarget;
             }
             break;
         }
+        return true;
+    };
+    if (auto customType = DynamicCast<const CustomType*>(&type)) {
+        if (!collectCallee(*customType->GetCustomTypeDef(), GetInstMapFromCurDefToCurType(*customType))) {
+            return nullptr;
+        }
     }
-    return nullptr;
+    for (const auto& extend : applicableExtends) {
+        if (!collectCallee(*extend.extendDef, extend.genericTypeMap)) {
+            return nullptr;
+        }
+    }
+    return resolved;
 }
 
 bool HasUnknownGenericType(const Type& knownType, const Type& unknownType)
@@ -534,17 +536,25 @@ std::pair<Function*, Type*> Devirtualization::ResolveNonStaticCalleeAndThisType(
         // 1. final class, struct, enum or builtin type
         // 2. exact type, even if open class type
         auto target = SearchRealCalleeInVtable(*specificType, invoke, builder);
-        CJC_NULLPTR_CHECK(target);
         return std::make_pair(target, specificType);
     } else {
         // 3. open class: unique impl among a closed-world subtype set may de-virt
         auto subTypes = CollectAllSubTypes(*StaticCast<ClassType*>(specificType));
         std::unordered_set<Function*> targets;
         for (auto subtype : subTypes) {
-            auto target = SearchRealCalleeInVtable(*subtype, invoke, builder);
-            if (target != nullptr) {
-                targets.emplace(target);
+            if (auto classType = DynamicCast<ClassType*>(subtype)) {
+                auto def = classType->GetClassDef();
+                // Only concrete types can be runtime receivers. Their targets are checked separately.
+                if (def->IsInterface() || def->IsAbstract()) {
+                    continue;
+                }
             }
+            auto target = SearchRealCalleeInVtable(*subtype, invoke, builder);
+            // A unique known target is insufficient if any subtype remains unresolved.
+            if (target == nullptr) {
+                return std::make_pair(nullptr, nullptr);
+            }
+            targets.emplace(target);
         }
         Function* finalCallee = targets.size() == 1 ? *targets.begin() : nullptr;
         if (finalCallee == nullptr) {

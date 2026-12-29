@@ -1182,35 +1182,20 @@ void AST2CHIR::TranslateAllCustomTypeTy()
 
 static bool ParentIsOtherExtendGrandParent(const ClassType& parent, ExtendDef& curDef, CHIRBuilder& builder)
 {
-    auto extendDefs = curDef.GetExtendedType()->GetExtends(&builder);
-    Utils::RemoveFromVec(extendDefs, &curDef);
-    std::unordered_set<const ClassType*> allGrandParents;
-    for (auto def : extendDefs) {
-        for (auto extendParent : def->GetImplementedInterfaceTys()) {
-            auto grandParents = extendParent->GetSuperTypesRecusively(builder);
-            allGrandParents.insert(grandParents.begin(), grandParents.end());
-        }
-    }
-    if (allGrandParents.find(&parent) != allGrandParents.end()) {
-        return true;
-    }
-    auto curParentTypeArgs = parent.GetGenericArgs();
-    auto curParentDef = parent.GetClassDef();
-    for (auto grandParent : allGrandParents) {
-        if (grandParent->GetClassDef() != curParentDef) {
+    // Removing a path is valid only if the alternative applies throughout this extension's context.
+    for (const auto& extend : curDef.GetExtendedType()->GetApplicableExtends(builder)) {
+        if (extend.extendDef == &curDef) {
             continue;
         }
-        auto grandParentTypeArgs = grandParent->GetGenericArgs();
-        CJC_ASSERT(curParentTypeArgs.size() == grandParentTypeArgs.size());
-        for (size_t i = 0; i < curParentTypeArgs.size(); ++i) {
-            auto typeArg1 = curParentTypeArgs[i];
-            auto typeArg2 = grandParentTypeArgs[i];
-            if (typeArg1 != typeArg2 && !typeArg1->IsGeneric() && !typeArg2->IsGeneric()) {
-                return false;
+        for (auto extendParent : extend.extendDef->GetImplementedInterfaceTys()) {
+            auto instantiated = StaticCast<ClassType*>(
+                ReplaceRawGenericArgType(*extendParent, extend.genericTypeMap, builder));
+            for (auto ancestor : instantiated->GetSuperTypesRecusively(builder)) {
+                if (ancestor == &parent) {
+                    return true;
+                }
             }
         }
-        // I<T, Bool> and I<U, Bool> is type matched
-        return true;
     }
     return false;
 }

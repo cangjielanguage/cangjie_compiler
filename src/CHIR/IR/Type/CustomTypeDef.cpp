@@ -478,7 +478,7 @@ bool CustomTypeDef::IsClass() const
     return StaticCast<const ClassDef*>(this)->IsClass();
 }
 
-const std::vector<ExtendDef*>& CustomTypeDef::GetExtends() const
+const std::vector<ExtendDef*>& CustomTypeDef::GetDeclaredExtends() const
 {
     return extends;
 }

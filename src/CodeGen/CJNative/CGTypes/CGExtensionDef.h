@@ -38,12 +38,12 @@ public:
 
     explicit CGExtensionDef(CGModule& cgMod, const CHIR::CustomTypeDef& chirDef);
 
-    std::pair<uint32_t, std::vector<std::pair<const CHIR::Type*, const CHIR::Type*>>> Emit();
+    std::pair<uint32_t, std::vector<std::pair<const CHIR::Type*, const CHIR::ExtendDef*>>> Emit();
     uint32_t GetStartIdx() const
     {
         return startIdxOfNonExternalExtensionDef;
     }
-    const std::vector<std::pair<const CHIR::Type*, const CHIR::Type*>>& GetExtendInterfaces() const
+    const std::vector<std::pair<const CHIR::Type*, const CHIR::ExtendDef*>>& GetExtendInterfaces() const
     {
         return extendInterfaces;
     }
@@ -117,7 +117,9 @@ private:
 
     std::map<const CHIR::Type*, const CHIR::Type*> extendInterfaces2;
 
-    std::vector<std::pair<const CHIR::Type*, const CHIR::Type*>> extendInterfaces;
+    // Keep the originating declaration so bitmap generation can use the same applicability
+    // decision as CHIR queries. A null origin denotes ordinary class/interface inheritance.
+    std::vector<std::pair<const CHIR::Type*, const CHIR::ExtendDef*>> extendInterfaces;
     uint32_t startIdxOfNonExternalExtensionDef = 0;
 };
 } // namespace Cangjie::CodeGen

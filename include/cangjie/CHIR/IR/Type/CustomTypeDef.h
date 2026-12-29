@@ -241,7 +241,7 @@ public:
     // ===--------------------------------------------------------------------===//
     // Extra Information
     // ===--------------------------------------------------------------------===//
-    const std::vector<ExtendDef*>& GetExtends() const;
+    const std::vector<ExtendDef*>& GetDeclaredExtends() const;
     void AddExtend(ExtendDef& extend);
 
     /**

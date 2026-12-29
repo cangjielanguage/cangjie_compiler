@@ -84,29 +84,22 @@ CHIR::Type* Translator::GetExactParentType(
         result =
             classTy->GetExactParentType(funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
     } else {
-        auto extendDefs = fuzzyParentType.GetExtends(&builder);
-        CJC_ASSERT(!extendDefs.empty());
+        auto extends = fuzzyParentType.GetApplicableExtends(builder);
         // extend def
-        for (auto ex : extendDefs) {
-            auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(fuzzyParentType);
-            if (!matched) {
-                continue;
-            }
-            auto func = ex->GetExpectedFunc(
-                funcName, funcType, isStatic, replaceTable, funcInstTypeArgs, builder, checkAbstractMethod);
+        for (const auto& extend : extends) {
+            auto func = extend.extendDef->GetExpectedFunc(funcName, funcType, isStatic,
+                extend.genericTypeMap, funcInstTypeArgs, builder, checkAbstractMethod);
             if (func != nullptr && func->Get<WrappedRawMethod>() == nullptr) {
-                return ReplaceRawGenericArgType(*ex->GetExtendedType(), replaceTable, builder);
+                return ReplaceRawGenericArgType(
+                    *extend.extendDef->GetExtendedType(), extend.genericTypeMap, builder);
             }
         }
         // extend def's super interface
-        for (auto ex : extendDefs) {
-            auto [matched, replaceTable] = ex->GetExtendedType()->CalculateGenericTyMapping(fuzzyParentType);
-            if (!matched) {
-                continue;
-            }
-            for (auto ty : ex->GetImplementedInterfaceTys()) {
-                auto superInterfaceTy = ReplaceRawGenericArgType(*ty, replaceTable, builder);
-                result = StaticCast<ClassType*>(superInterfaceTy)->GetExactParentType(
+        for (const auto& extend : extends) {
+            for (auto ty : extend.extendDef->GetImplementedInterfaceTys()) {
+                auto instantiated = StaticCast<ClassType*>(
+                    ReplaceRawGenericArgType(*ty, extend.genericTypeMap, builder));
+                result = instantiated->GetExactParentType(
                     funcName, funcType, isStatic, funcInstTypeArgs, builder, checkAbstractMethod);
                 if (result != nullptr) {
                     return result;
