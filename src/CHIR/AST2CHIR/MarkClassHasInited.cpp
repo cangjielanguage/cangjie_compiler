@@ -6,9 +6,9 @@
 
 #include "cangjie/CHIR/Transformation/MarkClassHasInited.h"
 
-#include "cangjie/CHIR/Utils/CHIRCasting.h"
 #include "cangjie/CHIR/IR/Expression/Terminator.h"
 #include "cangjie/CHIR/IR/Type/ClassDef.h"
+#include "cangjie/CHIR/Utils/CHIRCasting.h"
 #include "cangjie/CHIR/Utils/Visitor/Visitor.h"
 #include "cangjie/Utils/ProfileRecorder.h"
 
@@ -99,7 +99,7 @@ void MarkClassHasInited::AssignHasInitedFlagToFalseInConstructorHead(Function& c
     entry->InsertExprIntoHead(*falseVal);
 }
 
-void MarkClassHasInited::AssignHasInitedFlagToFalseAfterDelegation(Function& constructor)
+void MarkClassHasInited::AssignHasInitedFlagToFalseAfterDelegation(Function& constructor, ApplyBase& call)
 {
     /*
      * For a class with a finalizer, a delegated constructor can succeed while its caller still fails:
@@ -130,40 +130,32 @@ void MarkClassHasInited::AssignHasInitedFlagToFalseAfterDelegation(Function& con
      * If the outer constructor instead exits normally, its normal-exit store sets the flag to true again.
      */
     auto thisArg = constructor.GetParam(0);
+    auto callee = DynamicCast<Function*>(call.GetCallee());
+    auto args = call.GetArgs();
+    // Only this(...) delegates construction of this object; exclude super(...) and other instances.
+    if (!callee || !callee->IsConstructor() || args.empty() || args.front() != thisArg ||
+        callee->GetParentCustomTypeDef() != constructor.GetParentCustomTypeDef()) {
+        return;
+    }
     auto boolTy = builder.WithModal(builder.GetBoolTy(), thisArg->GetType()->StripAllRefs()->GetModalInfo());
-    for (auto block : constructor.GetBody()->GetBlocks()) {
-        for (auto expr : block->GetExpressions()) {
-            auto call = DynamicCast<ApplyBase*>(expr);
-            if (!call) {
-                continue;
-            }
-            auto callee = DynamicCast<Function*>(call->GetCallee());
-            auto args = call->GetArgs();
-            // Only this(...) delegates construction of this object; exclude super(...) and other instances.
-            if (!callee || !callee->IsConstructor() || args.empty() || args.front() != thisArg ||
-                callee->GetParentCustomTypeDef() != constructor.GetParentCustomTypeDef()) {
-                continue;
-            }
-            auto success = DynamicCast<TryApply*>(call);
-            auto target = success ? success->GetSuccessBlock() : block;
-            auto falseVal = builder.CreateConstantExpression<BoolLiteral>(boolTy, target, false);
-            auto path = std::vector<std::string>{Cangjie::HAS_INITED_IDENT};
-            auto store = builder.CreateExpression<StoreElementByName>(
-                builder.GetUnitTy(), falseVal->GetResult(), thisArg, path, target);
-            if (success) {
-                // TryApply terminates its block: reset on the success edge, before the outer body resumes.
-                target->InsertExprIntoHead(*store);
-                target->InsertExprIntoHead(*falseVal);
-            } else {
-                // Apply returns in the same block, so insert the reset immediately after the call.
-                falseVal->MoveAfter(call);
-                store->MoveAfter(falseVal);
-            }
-        }
+    auto tryApply = DynamicCast<TryApply*>(&call);
+    auto target = tryApply ? tryApply->GetSuccessBlock() : call.GetParentBlock();
+    auto falseVal = builder.CreateConstantExpression<BoolLiteral>(boolTy, target, false);
+    auto path = std::vector<std::string>{Cangjie::HAS_INITED_IDENT};
+    auto store = builder.CreateExpression<StoreElementByName>(
+        builder.GetUnitTy(), falseVal->GetResult(), thisArg, path, target);
+    if (tryApply) {
+        // TryApply terminates its block: reset on the success edge, before the outer body resumes.
+        target->InsertExprIntoHead(*store);
+        target->InsertExprIntoHead(*falseVal);
+    } else {
+        // Apply returns in the same block, so insert the reset immediately after the call.
+        falseVal->MoveAfter(&call);
+        store->MoveAfter(falseVal);
     }
 }
 
-void MarkClassHasInited::AssignHasInitedFlagToTrueInConstructorExit(Function& constructor)
+void MarkClassHasInited::AssignHasInitedFlagToTrueInConstructorExit(Function& constructor, Exit& exit)
 {
     /*
         class CA {
@@ -181,23 +173,26 @@ void MarkClassHasInited::AssignHasInitedFlagToTrueInConstructorExit(Function& co
     auto thisArg = constructor.GetParam(0);
     CJC_NULLPTR_CHECK(thisArg);
     auto boolTy = builder.WithModal(builder.GetBoolTy(), thisArg->GetType()->StripAllRefs()->GetModalInfo());
-    Visitor::Visit(constructor, [&](Expression& expr) {
-        // Exclave bodies still contain constructor exits before memory-region lowering.
-        // A lambda's exit returns from the lambda, not from the constructor.
-        if (expr.GetExprKind() == ExprKind::LAMBDA) {
-            return VisitResult::SKIP;
+    auto block = exit.GetParentBlock();
+    auto trueVal = builder.CreateConstantExpression<BoolLiteral>(boolTy, block, true);
+    trueVal->MoveBefore(&exit);
+    auto path = std::vector<std::string>{ Cangjie::HAS_INITED_IDENT };
+    auto storeRef =
+        builder.CreateExpression<StoreElementByName>(builder.GetUnitTy(), trueVal->GetResult(), thisArg, path, block);
+    storeRef->MoveBefore(&exit);
+}
+
+void MarkClassHasInited::MarkConstructor(Function& constructor)
+{
+    AssignHasInitedFlagToFalseInConstructorHead(constructor);
+    Visitor::Visit(constructor, [this, &constructor](Expression& expr) {
+        if (auto call = DynamicCast<ApplyBase*>(&expr)) {
+            AssignHasInitedFlagToFalseAfterDelegation(constructor, *call);
+        } else if (auto exit = DynamicCast<Exit*>(&expr)) {
+            AssignHasInitedFlagToTrueInConstructorExit(constructor, *exit);
         }
-        if (expr.GetExprKind() != ExprKind::EXIT) {
-            return VisitResult::CONTINUE;
-        }
-        auto block = expr.GetParentBlock();
-        auto trueVal = builder.CreateConstantExpression<BoolLiteral>(boolTy, block, true);
-        trueVal->MoveBefore(&expr);
-        auto path = std::vector<std::string>{ Cangjie::HAS_INITED_IDENT };
-        auto storeRef =
-            builder.CreateExpression<StoreElementByName>(builder.GetUnitTy(), trueVal->GetResult(), thisArg, path, block);
-        storeRef->MoveBefore(&expr);
-        return VisitResult::CONTINUE;
+        // Exclave bodies share the constructor's control flow. Lambdas and loop bodies have their own exits.
+        return Is<Exclave>(expr) ? VisitResult::CONTINUE : VisitResult::SKIP;
     });
 }
 
@@ -233,9 +228,7 @@ void MarkClassHasInited::RunOnPackage(const Package& package)
             if (!func->IsConstructor() || !func->IsFuncWithBody()) {
                 continue;
             }
-            AssignHasInitedFlagToFalseInConstructorHead(*func);
-            AssignHasInitedFlagToFalseAfterDelegation(*func);
-            AssignHasInitedFlagToTrueInConstructorExit(*func);
+            MarkConstructor(*func);
         }
 
         AddGuardToFinalizer(*classDef);

@@ -36,9 +36,10 @@ public:
 private:
     void AddHasInitedFlagToClassDef(ClassDef& classDef);
     void AddGuardToFinalizer(ClassDef& classDef);
+    void MarkConstructor(Function& constructor);
     void AssignHasInitedFlagToFalseInConstructorHead(Function& constructor);
-    void AssignHasInitedFlagToFalseAfterDelegation(Function& constructor);
-    void AssignHasInitedFlagToTrueInConstructorExit(Function& constructor);
+    void AssignHasInitedFlagToFalseAfterDelegation(Function& constructor, ApplyBase& call);
+    void AssignHasInitedFlagToTrueInConstructorExit(Function& constructor, Exit& exit);
 
 private:
     CHIRBuilder& builder;
