@@ -15,6 +15,8 @@
 
 #include "cangjie/AST/ScopeManagerApi.h"
 
+#include <unordered_set>
+
 using namespace Cangjie;
 using namespace AST;
 using namespace TypeCheckUtil;
@@ -75,6 +77,7 @@ private:
         bool inheritedDefault{false};
     };
     std::vector<InterfaceCandidate> interfaceCandidates;
+    std::unordered_set<const InterfaceTy*> visitedInterfaces;
 
     // Each ancestor introduces its own formal parameters. Resolve them with the
     // instantiated superclass, including reordered and nested type arguments.
@@ -415,6 +418,10 @@ void LookUpImpl::FieldLookup(
 void LookUpImpl::FieldLookup(
     InterfaceTy& idTy, const std::string& fieldName, std::vector<Ptr<Decl>>& results, const LookupInfo& info)
 {
+    // Search a shared ancestor once per lookup, keeping distinct generic instantiations separate.
+    if (!visitedInterfaces.insert(&idTy).second) {
+        return;
+    }
     auto dataTy = StaticCast<InterfaceTy>(&idTy);
     auto id = GetSpecificDecl<InterfaceDecl>(dataTy->decl);
     // NOTE: decl which has 'IN_REFERENCE_CYCLE' should only be intercepted during checking 'inheritedTypes'.
@@ -529,6 +536,7 @@ std::vector<Ptr<Decl>> LookUpImpl::FieldLookup(Ptr<Decl> decl, const std::string
         return results;
     }
     interfaceCandidates.clear();
+    visitedInterfaces.clear();
     // All method from common type are moved to specific one
     // So looking up method in specific type
     decl = GetSpecificDecl<Decl>(decl);
