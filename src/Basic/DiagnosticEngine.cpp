@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "cangjie/Basic/DiagnosticEmitter.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
@@ -384,34 +385,44 @@ void Diagnostic::HandleBadOtherHints()
 }
 
 DiagnosticBuilder::DiagnosticBuilder(DiagnosticEngine& diag, Diagnostic diagnostic)
-    : diagnostic(std::move(diagnostic)), diag(diag)
+    : diagnostic(std::move(diagnostic)), diag(&diag)
 {
 }
 
-DiagnosticBuilder::DiagnosticBuilder(DiagnosticBuilder&& p) = default;
+DiagnosticBuilder::DiagnosticBuilder(DiagnosticBuilder&& p)
+    : diagnostic(std::move(p.diagnostic)), diag(std::exchange(p.diag, nullptr))
+{
+}
+
 DiagnosticBuilder& DiagnosticBuilder::operator=(DiagnosticBuilder&& p)
 {
     if (this == &p) {
         return *this;
     }
+    // Finish the previous diagnostic with its original engine.
+    DiagnosticBuilder previous(std::move(*this));
     diagnostic = std::move(p.diagnostic);
+    diag = std::exchange(p.diag, nullptr);
     return *this;
 }
 
 DiagnosticBuilder::~DiagnosticBuilder()
 {
+    if (!diag) {
+        return;
+    }
 #ifndef CANGJIE_ENABLE_GCOV
     try {
 #endif
-        if (!diag.GetEnableDiagnose()) {
-            auto storedDiags = diag.ConsumeStoredDiags();
+        if (!diag->GetEnableDiagnose()) {
+            auto storedDiags = diag->ConsumeStoredDiags();
             storedDiags.emplace_back(diagnostic);
-            diag.SetStoredDiags(std::move(storedDiags));
+            diag->SetStoredDiags(std::move(storedDiags));
             return;
         }
         if (!diagnostic.isRefactor) {
-            diag.ConvertArgsToDiagMessage(diagnostic);
-            if (diag.DiagFilter(diagnostic)) {
+            diag->ConvertArgsToDiagMessage(diagnostic);
+            if (diag->DiagFilter(diagnostic)) {
                 return;
             }
             if (diagnostic.kind == DEFAULT_KIND) {
@@ -422,7 +433,7 @@ DiagnosticBuilder::~DiagnosticBuilder()
         if (diagnostic.isInMacroCall) {
             return;
         }
-        diag.HandleDiagnostic(diagnostic);
+        diag->HandleDiagnostic(diagnostic);
 #ifndef CANGJIE_ENABLE_GCOV
     } catch (...) {
         CJC_ABORT();
@@ -432,7 +443,7 @@ DiagnosticBuilder::~DiagnosticBuilder()
 
 void DiagnosticBuilder::AddHint(const Range& range, std::vector<std::string>& arguments)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
 
     const auto& hints = ERROR_DATA[static_cast<size_t>(diagnostic.rKind)].otherHints;
     const auto index = diagnostic.otherHints.size();
@@ -448,14 +459,14 @@ void DiagnosticBuilder::AddHint(const Range& range, std::vector<std::string>& ar
 
 void DiagnosticBuilder::AddNote(const SubDiagnostic& sub)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), sub.mainHint.range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), sub.mainHint.range);
 
     for (auto& hint : sub.otherHints) {
-        diag.CheckRange(diagnostic.GetDiagCategory(), hint.range);
+        diag->CheckRange(diagnostic.GetDiagCategory(), hint.range);
     }
 
     for (auto& substitution : sub.help.substitutions) {
-        diag.CheckRange(diagnostic.GetDiagCategory(), substitution.range);
+        diag->CheckRange(diagnostic.GetDiagCategory(), substitution.range);
     }
 
     diagnostic.subDiags.push_back(sub);
@@ -463,7 +474,7 @@ void DiagnosticBuilder::AddNote(const SubDiagnostic& sub)
 
 void DiagnosticBuilder::AddNote(const Range& range, const std::string& note)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
     SubDiagnostic subDiag(range, note);
     AddNote(subDiag);
 }
@@ -477,7 +488,7 @@ void DiagnosticBuilder::AddNote(const Position& pos, const std::string& note)
 void DiagnosticBuilder::AddNote(const AST::Node& node, const std::string& note)
 {
     auto range = MakeRange(node.begin, node.end);
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
     SubDiagnostic subDiag(range, note);
     subDiag.SetNodeSubDiagAt(&node);
     AddNote(subDiag);
@@ -485,7 +496,7 @@ void DiagnosticBuilder::AddNote(const AST::Node& node, const std::string& note)
 
 void DiagnosticBuilder::AddNote(const AST::Node& node, const Range& range, const std::string& note)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
     auto newRange = MakeRange(node.GetMacroCallPos(range.begin), node.GetMacroCallPos(range.end, true));
     SubDiagnostic subDiag(newRange, note);
     subDiag.SetNodeSubDiagAt(&node);
@@ -501,7 +512,7 @@ void DiagnosticBuilder::AddNote(const std::string& note)
 void DiagnosticBuilder::AddHelp(const DiagHelp& help)
 {
     for (auto& sub : help.substitutions) {
-        diag.CheckRange(diagnostic.GetDiagCategory(), sub.range);
+        diag->CheckRange(diagnostic.GetDiagCategory(), sub.range);
     }
     diagnostic.helps.push_back(help);
 }

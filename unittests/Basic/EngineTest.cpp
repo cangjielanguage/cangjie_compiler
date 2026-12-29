@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -316,6 +317,40 @@ TEST(EngineTest, ShowColorTest)
     }
 }
 #endif
+
+TEST(EngineTest, MovedBuilderEmitsOnlyAfterDestinationIsDestroyed)
+{
+    DiagnosticEngine diag;
+    diag.SetIsEmitter(false);
+    std::optional<DiagnosticBuilder> destination;
+    {
+        auto source = diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, Position{1, 1, 1}, "value");
+        destination.emplace(std::move(source));
+    }
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+    destination->AddNote(Position{1, 1, 1}, "additional context");
+    destination.reset();
+    auto saved = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(saved.size(), 1);
+    EXPECT_EQ(saved.front().errorMessage, "undeclared identifier 'value'");
+    EXPECT_EQ(saved.front().subDiags.size(), 1);
+}
+
+TEST(EngineTest, MoveAssignmentKeepsBothDiagnosticsOnTheirOriginalEngines)
+{
+    DiagnosticEngine first;
+    DiagnosticEngine second;
+    first.SetIsEmitter(false);
+    second.SetIsEmitter(false);
+    {
+        auto target = first.Diagnose(DiagKind::chir_used_before_initialization, "old");
+        target = second.Diagnose(DiagKind::chir_used_before_initialization, "new");
+        EXPECT_EQ(first.GetErrorCount(), 1);
+        EXPECT_EQ(second.GetErrorCount(), 0);
+    }
+    EXPECT_EQ(first.GetErrorCount(), 1);
+    EXPECT_EQ(second.GetErrorCount(), 1);
+}
 
 TEST(EngineTest, EmptyStashKeepsOuterDiagnosticsSuppressed)
 {

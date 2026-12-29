@@ -540,7 +540,8 @@ public:
     DiagnosticBuilder(DiagnosticEngine& diag, Diagnostic diagnostic);
     DiagnosticBuilder(DiagnosticEngine& diag, Diagnostic diagObj, const MacroCallDiagInfo* info);
     Diagnostic diagnostic;
-    DiagnosticEngine& diag;
+    // Only the builder that still holds the engine emits the diagnostic.
+    Ptr<DiagnosticEngine> diag;
     DiagnosticBuilder(const DiagnosticBuilder& p) = delete;
     DiagnosticBuilder(DiagnosticBuilder&& p);
     DiagnosticBuilder& operator=(const DiagnosticBuilder& p) = delete;
