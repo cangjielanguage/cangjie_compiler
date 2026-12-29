@@ -93,6 +93,18 @@ CGType* GetCGType(CGModule& cgMod, const llvm::Type& llvmTy)
     // Rollback
     return CGType::GetInt8CGType(cgMod);
 }
+
+llvm::Type* UnwrapNonZeroArrays(llvm::Type& type)
+{
+    llvm::Type* elemTy = &type;
+    while (auto array = llvm::dyn_cast<llvm::ArrayType>(elemTy)) {
+        if (array->getNumElements() == 0) {
+            return nullptr;
+        }
+        elemTy = array->getElementType();
+    }
+    return elemTy;
+}
 } // namespace
 
 bool LinuxCJNativeCGCFFI::ProcessInvocation(
@@ -930,10 +942,15 @@ ABIArgInfo LinuxAarch64CJNativeCGCFFI::GetMappingArgInfo(CHIR::StructType& chirT
 
 bool LinuxAarch64CJNativeCGCFFI::IsHomogeneousAggregate(llvm::Type& type, llvm::Type*& base, size_t& members)
 {
+    constexpr size_t MAX_HFA_MEMBERS = 4;
     if (auto st = llvm::dyn_cast<llvm::StructType>(&type)) {
         members = 0;
         for (auto fdTy : st->elements()) {
-            if (GetTypeSize(cgMod, *fdTy) == 0) {
+            llvm::Type* elemTy = UnwrapNonZeroArrays(*fdTy);
+            if (elemTy == nullptr) {
+                return false;
+            }
+            if (GetTypeSize(cgMod, *elemTy) == 0) {
                 continue;
             }
             size_t fdMembers = 0;
@@ -948,6 +965,15 @@ bool LinuxAarch64CJNativeCGCFFI::IsHomogeneousAggregate(llvm::Type& type, llvm::
         if (GetTypeSize(cgMod, *base) * members != GetTypeSize(cgMod, type)) {
             return false;
         }
+    } else if (auto array = llvm::dyn_cast<llvm::ArrayType>(&type)) {
+        auto count = array->getNumElements();
+        size_t elementMembers = 0;
+        if (count == 0 || count > MAX_HFA_MEMBERS ||
+            !IsHomogeneousAggregate(*array->getElementType(), base, elementMembers) ||
+            elementMembers > MAX_HFA_MEMBERS / count) {
+            return false;
+        }
+        members = static_cast<size_t>(count) * elementMembers;
     } else {
         members = 1;
         if (!type.isFloatingPointTy()) {
@@ -959,7 +985,7 @@ bool LinuxAarch64CJNativeCGCFFI::IsHomogeneousAggregate(llvm::Type& type, llvm::
             return false;
         }
     }
-    return members > 0 && members <= 4; // 4 is maximum number of homogeneous aggregate's members.
+    return members > 0 && members <= MAX_HFA_MEMBERS;
 }
 
 #ifdef __APPLE__
