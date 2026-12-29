@@ -872,15 +872,20 @@ InitOrder GlobalDeclAnalysis::SortLocalConstVarDep(const InitOrder& initOrder)
     VarCirDepsChecker varDepsChecker(diag);
     varDepsChecker.InitDependency(globalVarsAndLocalConstVars, globalVarsAndLocalConstVarsDepMap.randomOrderValue);
     varDepsChecker.DoTarjanSort();
-    varDepsChecker.UpdateSccUnit(globalVarsAndLocalConstVarsDepMap.randomOrderValue);
-    auto sortedVars = varDepsChecker.GetOrderElement();
-
     if (diag.GetErrorCount() != 0) {
         return initOrder;
     }
 
-    auto finalInitOrder = MergeLocalConstVarInitOrder(initOrder, sortedVars);
-    return finalInitOrder;
+    // Edges point from an initializer to its dependencies, so Tarjan finishes dependencies first.
+    // Keep that order for independent declarations too. A second sort with a LIFO worklist can
+    // reverse lifted constants and run a callback before the constants captured by its body.
+    std::vector<Ptr<const AST::Decl>> sortedVars;
+    sortedVars.reserve(globalVarsAndLocalConstVars.size());
+    for (auto unit : varDepsChecker.newSccUnits) {
+        CJC_ASSERT(unit->circularDepElements.size() == 1);
+        sortedVars.emplace_back(unit->element);
+    }
+    return MergeLocalConstVarInitOrder(initOrder, sortedVars);
 }
 
 InitOrder GlobalDeclAnalysis::Run(const ElementList<Ptr<const AST::Decl>>& nodesWithDeps,
