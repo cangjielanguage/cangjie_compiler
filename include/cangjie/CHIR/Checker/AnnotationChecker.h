@@ -31,6 +31,8 @@ private:
     DiagnosticEngine& diag;
 
     std::unordered_map<std::string, std::unordered_set<std::string>> annotationTargets;
+    // A plugin can add an unqualified annotation only when its name is unambiguous.
+    std::unordered_map<std::string, std::string> uniqueAnnotationNames;
     std::unordered_map<std::string, std::string> targetToErrMsg;
 };
 } // namespace CHIR

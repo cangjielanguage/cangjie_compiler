@@ -196,8 +196,9 @@ void AST2CHIR::CreateGlobalVarSignature(const std::vector<Ptr<const AST::Decl>>&
             if (gv->TestAttr(Attribute::STATIC)) {
                 continue;
             }
+            // A disabled reflection factory still carries annotations for target checking.
             auto annoInfo = tr.CreateAnnoFactoryFuncSig(*decl, nullptr);
-            if (annoInfo.IsAvailable()) {
+            if (!annoInfo.GetCustomAnnoInstances().empty()) {
                 gv->SetAnnoInfo(std::move(annoInfo));
             }
         } else if (decl->astKind == AST::ASTKind::VAR_WITH_PATTERN_DECL) {
@@ -213,7 +214,7 @@ void AST2CHIR::CreateGlobalVarSignature(const std::vector<Ptr<const AST::Decl>>&
                 // we have to use VarWithPatternDecl, not VarDecl, because it's difficult for SEMA to pass
                 // the annotation info and initializer to the sub var decls，maybe we can improve SEMA later.
                 auto annoInfo = tr.CreateAnnoFactoryFuncSig(*decl, nullptr);
-                if (annoInfo.IsAvailable()) {
+                if (!annoInfo.GetCustomAnnoInstances().empty()) {
                     CJC_ASSERT(!gv->TestAttr(Attribute::STATIC));
                     gv->SetAnnoInfo(std::move(annoInfo));
                 }

@@ -54,16 +54,16 @@ void AnnotationChecker::CollectAnnotationTargets()
         if (!def->IsAnnotation()) {
             continue;
         }
-        auto targets = def->GetAnnotationTargets();
-        if (targets.empty()) {
-            annotationTargets.emplace(def->GetSrcCodeIdentifier(), std::unordered_set<std::string>{});
-            continue;
+        auto name = def->GetSrcCodeIdentifier();
+        auto qualifiedName = def->GetPackageName() + "." + name;
+        auto [it, inserted] = uniqueAnnotationNames.emplace(name, qualifiedName);
+        if (!inserted && it->second != qualifiedName) {
+            it->second.clear();
         }
-        std::unordered_set<std::string> result;
-        for (auto target : targets) {
-            result.emplace(CalculateTarget(*target));
+        auto& targets = annotationTargets[qualifiedName];
+        for (auto target : def->GetAnnotationTargets()) {
+            targets.emplace(CalculateTarget(*target));
         }
-        annotationTargets.emplace(def->GetSrcCodeIdentifier(), result);
     }
 }
 
@@ -138,18 +138,31 @@ void AnnotationChecker::CheckTargetsOnGlobalFunc(const Function& func)
 void AnnotationChecker::CheckTargets(const AnnoInfo& annoInfo, const std::string& target)
 {
     for (const auto& annoPair : annoInfo.GetCustomAnnoInstances()) {
+        const auto& qualifiedName = annoPair.GetQualifiedAnnoClassName();
         auto annoClassName = annoPair.GetAnnoClassName();
-        auto it = annotationTargets.find(annoClassName);
-        CJC_ASSERT(it != annotationTargets.end());
-        if (it->second.empty()) {
-            continue;
+        auto diagnose = [&](DiagKindRefactor kind, const auto&... args) {
+            // An annotation created by a plugin need not have a source range.
+            auto [hasRange, loc] = ToRangeIfNotZero(annoPair.GetDebugLocation());
+            if (hasRange) {
+                diag.DiagnoseRefactor(kind, loc, annoClassName, args...);
+            } else {
+                diag.DiagnoseRefactor(kind, DEFAULT_POSITION, annoClassName, args...);
+            }
+        };
+        auto it = annotationTargets.find(qualifiedName);
+        if (qualifiedName == annoClassName) {
+            auto match = uniqueAnnotationNames.find(annoClassName);
+            if (match != uniqueAnnotationNames.end() && !match->second.empty()) {
+                it = annotationTargets.find(match->second);
+            }
+        } else {
+            CJC_ASSERT(it != annotationTargets.end() || annoPair.GetDebugLocation().IsInvalidPos());
         }
-        if (it->second.find(target) != it->second.end()) {
-            continue;
+        if (it == annotationTargets.end()) {
+            diagnose(DiagKindRefactor::chir_unresolved_annotation);
+        } else if (!it->second.empty() && it->second.count(target) == 0) {
+            diagnose(DiagKindRefactor::chir_annotation_not_applicable, targetToErrMsg.at(target));
         }
-        auto [_, loc] = ToRangeIfNotZero(annoPair.GetDebugLocation());
-        diag.DiagnoseRefactor(
-            DiagKindRefactor::chir_annotation_not_applicable, loc, annoClassName, targetToErrMsg.at(target));
     }
 }
 

@@ -22,7 +22,7 @@ std::string CustomAnnoInstance::ToString(size_t indent) const
 {
     // @className[arg1, arg2, ...] // loc
     std::stringstream ss;
-    ss << IndentToString(indent) << "@" << annoClassName;
+    ss << IndentToString(indent) << "@" << GetAnnoClassName();
     if (auto argStr = StringJoin(argValues, ", "); !argStr.empty()) {
         ss << "[" << argStr << "]";
     }
@@ -36,6 +36,12 @@ void CustomAnnoInstance::Dump() const
 }
 
 std::string CustomAnnoInstance::GetAnnoClassName() const
+{
+    auto dot = annoClassName.rfind('.');
+    return dot == std::string::npos ? annoClassName : annoClassName.substr(dot + 1);
+}
+
+const std::string& CustomAnnoInstance::GetQualifiedAnnoClassName() const
 {
     return annoClassName;
 }

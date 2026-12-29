@@ -35,6 +35,7 @@ public:
     std::string ToString(size_t indent) const;
     void Dump() const;
     std::string GetAnnoClassName() const;
+    const std::string& GetQualifiedAnnoClassName() const;
     const std::vector<std::string>& GetArgValues() const;
     const DebugLocation& GetDebugLocation() const;
 

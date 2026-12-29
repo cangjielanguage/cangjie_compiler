@@ -116,7 +116,8 @@ bool CHIRDeserializer::Deserialize(const std::string& fileName, Cangjie::CHIR::C
     return true;
 }
 
-bool CHIRDeserializer::Deserialize(uint8_t* data, int64_t size, CHIRBuilder& chirBuilder)
+bool CHIRDeserializer::Deserialize(uint8_t* data, int64_t size, CHIRBuilder& chirBuilder,
+    const PluginAnnotationNames* pluginNames)
 {
     if (data == nullptr || size <= 0 || static_cast<uint64_t>(size) >= FLATBUFFERS_MAX_BUFFER_SIZE) {
         return false;
@@ -132,7 +133,7 @@ bool CHIRDeserializer::Deserialize(uint8_t* data, int64_t size, CHIRBuilder& chi
             return false;
         }
         const CHIRFormat::CHIRPackage* package = CHIRFormat::GetCHIRPackage(data);
-        CHIRDeserializerImpl deserializer(chirBuilder, false);
+        CHIRDeserializerImpl deserializer(chirBuilder, false, pluginNames);
         deserializer.Run(package);
 #ifndef CANGJIE_ENABLE_GCOV
     } catch (...) {
@@ -289,6 +290,9 @@ template <> AnnoInfo CHIRDeserializer::CHIRDeserializerImpl::Create(const CHIRFo
                 loc = Create<DebugLocation>(inst->loc());
             }
             std::string className = inst->annoClassName() ? inst->annoClassName()->str() : std::string{};
+            if (pluginNames) {
+                className = pluginNames->Resolve(mangledName, className, loc);
+            }
             instances.emplace_back(className, std::move(argValues), loc);
         }
     }

@@ -25,6 +25,7 @@
 #include "cangjie/CHIR/IR/CHIRContext.h"
 #include "cangjie/CHIR/IR/Package.h"
 #include "cangjie/CHIR/Serializer/CHIRSerializer.h"
+#include "cangjie/CHIR/Serializer/PluginAnnotationNames.h"
 #include "cangjie/CHIR/IR/Type/Type.h"
 #include "cangjie/CHIR/Utils/UserDefinedType.h"
 #include "cangjie/CHIR/IR/Value/Value.h"
@@ -33,7 +34,8 @@ namespace Cangjie::CHIR {
 
 class CHIRSerializer::CHIRSerializerImpl {
 public:
-    explicit CHIRSerializerImpl(const Package& package) : package(package){};
+    explicit CHIRSerializerImpl(const Package& package, PluginAnnotationNames* pluginNames = nullptr)
+        : package(package), pluginNames(pluginNames){};
 
     // Utility
     void Save(const std::string& filename, ToCHIR::Phase phase);
@@ -43,6 +45,7 @@ public:
 
 private:
     const Package& package;
+    PluginAnnotationNames* pluginNames;
 
     flatbuffers::FlatBufferBuilder builder;
     std::deque<const Value*> valueQueue;
