@@ -177,9 +177,11 @@ bool DriverOptions::ReprocessObfuseOption()
         if (!enableCFBogusObfuscation.has_value()) {
             enableCFBogusObfuscation = true;
         }
-        if (!enableObfLineNumber.has_value() && enableLayoutObfuscation.value_or(false)) {
-            enableObfLineNumber = true;
-        }
+    }
+    // Layout obfuscation covers line numbers by default; an explicit
+    // --fno-obf-line-number still overrides this.
+    if (!enableObfLineNumber.has_value() && enableLayoutObfuscation.value_or(false)) {
+        enableObfLineNumber = true;
     }
     return true;
 }
