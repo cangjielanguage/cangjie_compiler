@@ -64,6 +64,7 @@ constexpr auto INTEROPLIB_OBJ_C_DESCRIPTION_AS_STRING = "descriptionAsString";
 constexpr auto INTEROPLIB_OBJ_C_RETAIN_AUTORELEASED_RETURN_VALUE = "objCRetainAutoreleasedReturnValue";
 constexpr auto INTEROPLIB_OBJ_C_SET_REGISTRY_ID = "setRegistryId";
 constexpr auto INTEROPLIB_OBJ_C_GET_REGISTRY_ID = "getRegistryId";
+constexpr auto INTEROPLIB_OBJ_C_RETAIN_BLOCK = "objCRetainBlock";
 
 // objc.lang
 constexpr auto OBJ_C_FUNC_GET_FPOINTER = "unsafeGetFunctionPointer";
@@ -543,6 +544,12 @@ Ptr<FuncDecl> InteropLibBridge::GetObjCGetLambdaFromBlockDecl()
 Ptr<FuncDecl> InteropLibBridge::GetObjectGetClassDecl()
 {
     static auto decl = GetInteropLibDecl<ASTKind::FUNC_DECL>(INTEROPLIB_OBJ_C_OBJECT_GET_CLASS);
+    return decl;
+}
+
+Ptr<FuncDecl> InteropLibBridge::GetObjCRetainBlockDecl()
+{
+    static auto decl = GetInteropLibDecl<ASTKind::FUNC_DECL>(INTEROPLIB_OBJ_C_RETAIN_BLOCK);
     return decl;
 }
 

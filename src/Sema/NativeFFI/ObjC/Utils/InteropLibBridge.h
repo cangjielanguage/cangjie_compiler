@@ -192,6 +192,9 @@ public:
     Ptr<AST::FuncDecl> GetObjCGetLambdaFromBlockDecl();
 
     Ptr<AST::FuncDecl> GetObjectGetClassDecl();
+
+    Ptr<AST::FuncDecl> GetObjCRetainBlockDecl();
+
     bool IsInteropLibAccessible() const;
     static bool IsInteropLibAccessible(ImportManager& importManager);
 
