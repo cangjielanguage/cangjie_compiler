@@ -231,6 +231,29 @@ inline std::string GetNormalizedName(const Symbol& sym)
     bool isStaticConstructor = sym.node->TestAttr(Attribute::STATIC) && sym.node->TestAttr(Attribute::CONSTRUCTOR);
     return isStaticConstructor && sym.name == "static.init" ? "init" : sym.name;
 }
+
+bool HasProductSpecific(const std::vector<Ptr<Decl>>& decls)
+{
+    return std::any_of(decls.begin(), decls.end(), [](const Ptr<Decl>& d) {
+        return d->TestAttr(Attribute::SPECIFIC) && d->curFile && !d->curFile->TestAttr(Attribute::FROM_COMMON_PART);
+    });
+}
+
+// Whether two same-name declarations may coexist: a private global in another file, a common/specific
+// pair across common parts, or two common-part declarations resolved by a product specific declaration.
+bool CanCoexist(const Decl& cur, const Decl& prev, bool hasProductSpecific)
+{
+    bool privateGlobalInDifferentFile = cur.TestAttr(Attribute::GLOBAL, Attribute::PRIVATE) &&
+        prev.TestAttr(Attribute::GLOBAL, Attribute::PRIVATE) && cur.curFile != prev.curFile;
+    bool bothFromCommonPart =
+        cur.TestAttr(Attribute::FROM_COMMON_PART) && prev.TestAttr(Attribute::FROM_COMMON_PART);
+    bool oneIsFromCommonPart = cur.TestAttr(Attribute::FROM_COMMON_PART) != prev.TestAttr(Attribute::FROM_COMMON_PART);
+    bool multiPlat = oneIsFromCommonPart && cur.TestAttr(Cangjie::AST::Attribute::COMMON) &&
+        prev.TestAttr(Attribute::SPECIFIC);
+    multiPlat = multiPlat ||
+        (oneIsFromCommonPart && cur.TestAttr(Attribute::SPECIFIC) && prev.TestAttr(Attribute::COMMON));
+    return privateGlobalInDifferentFile || multiPlat || (bothFromCommonPart && hasProductSpecific);
+}
 } // namespace
 
 void TypeChecker::TypeCheckerImpl::CheckRedefinition(ASTContext& ctx)
@@ -292,18 +315,11 @@ void TypeChecker::TypeCheckerImpl::CollectDeclMapAndCheckRedefinitionForOneSymbo
         return;
     }
     auto found = ctx.GetDeclsByName(names);
-    if (!found.empty()) {
-        bool privateGlobalInDifferentFile = sym.node->TestAttr(Attribute::GLOBAL, Attribute::PRIVATE) &&
-            found.front()->TestAttr(Attribute::GLOBAL, Attribute::PRIVATE) &&
-            sym.node->curFile != found.front()->curFile;
-        bool oneIsFromCommonPart =
-            sym.node->TestAttr(Attribute::FROM_COMMON_PART) != found.front()->TestAttr(Attribute::FROM_COMMON_PART);
-        bool multiPlat = oneIsFromCommonPart &&
-            sym.node->TestAttr(Cangjie::AST::Attribute::COMMON) && found.front()->TestAttr(Attribute::SPECIFIC);
-        multiPlat = multiPlat || (oneIsFromCommonPart &&
-          sym.node->TestAttr(Attribute::SPECIFIC) && found.front()->TestAttr(Attribute::COMMON));
-        if (!privateGlobalInDifferentFile && !multiPlat) {
-            DiagRedefinitionWithFoundNode(diag, StaticCast<Decl>(*sym.node), *found.front());
+    bool hasProductSpecific = HasProductSpecific(found);
+    for (auto prev : found) {
+        if (!CanCoexist(StaticCast<Decl>(*sym.node), *prev, hasProductSpecific)) {
+            DiagRedefinitionWithFoundNode(diag, StaticCast<Decl>(*sym.node), *prev);
+            break;
         }
     }
     ctx.AddDeclName(names, StaticCast<Decl>(*sym.node));

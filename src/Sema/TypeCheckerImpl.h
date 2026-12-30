@@ -1921,14 +1921,14 @@ private:
         const std::string& declType
     );
     void CheckOverridingOrRedefinitionOfDeprecatedFunction(
-        const Ptr<AST::ClassDecl> cd,
+        const Ptr<AST::InheritableDecl> cd,
         const Ptr<AST::Decl> member
     );
     void CheckOverridingOrRedefinitionOfDeprecatedProperty(
-        const Ptr<AST::ClassDecl> cd,
+        const Ptr<AST::InheritableDecl> cd,
         const Ptr<AST::Decl> member
     );
-    void CheckOverridingOrRedefinitionOfDeprecated(const Ptr<AST::ClassDecl> cd);
+    void CheckOverridingOrRedefinitionOfDeprecated(const Ptr<AST::InheritableDecl> cd);
     void CheckUsageOfDeprecatedSetter(const Ptr<AST::Node> usage);
     void CheckDeprecationLevelOnInheritors(const Ptr<AST::ClassLikeDecl> classLike);
     bool IsDeprecatedStrict(const Ptr<AST::Decl> decl) const;

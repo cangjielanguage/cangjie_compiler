@@ -155,7 +155,22 @@ void UpdateInstTysWithTypeArgs(NameReferenceExpr& expr)
 
 void SetIsNotAlone(Expr& baseExpr)
 {
-    if (auto nre = DynamicCast<NameReferenceExpr*>(&baseExpr); nre) {
+    Expr* inner = &baseExpr;
+    bool wrappedInParen = false;
+    while (auto paren = DynamicCast<ParenExpr>(inner)) {
+        if (!paren->expr) {
+            return;
+        }
+        inner = paren->expr.get();
+        wrappedInParen = true;
+    }
+    // A parenthesized `super` is not a direct member access base, so keep it reported as a standalone `super`.
+    if (wrappedInParen) {
+        if (auto re = DynamicCast<RefExpr>(inner); re && re->isSuper) {
+            return;
+        }
+    }
+    if (auto nre = DynamicCast<NameReferenceExpr>(inner); nre) {
         nre->isAlone = false;
     }
 }
