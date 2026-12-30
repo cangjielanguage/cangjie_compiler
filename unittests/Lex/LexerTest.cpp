@@ -964,6 +964,39 @@ TEST_F(LexerTest, Diagnose)
     diag.DiagnoseRefactor(DiagKindRefactor::parse_this_type_not_allow, tok.Begin());
 }
 
+TEST_F(LexerTest, InvalidUtf8ByteLiteralDoesNotThrow)
+{
+    auto LexByteLiteral = [](const std::string& literal) {
+        DiagnosticEngine localDiag{};
+        SourceManager localSm;
+        auto fileid = localSm.AddSource("test.cj", literal);
+        localDiag.SetSourceManager(&localSm);
+        Lexer lexer(fileid, literal, localDiag, localSm);
+        EXPECT_NO_THROW(lexer.Next());
+        return localDiag.GetCategoryDiagnostic(DiagCategory::LEX);
+    };
+    // Raw illegal UTF-8 bytes fail early in ReadUTF8Char, so the guarded
+    // UTF8ToCodepoint call is skipped and lexing reports the encoding diagnostic.
+    auto diagnostics = LexByteLiteral(std::string("b'") + '\x80' + "'");
+    ASSERT_EQ(diagnostics.size(), 1);
+    EXPECT_EQ(diagnostics[0].rKind, DiagKindRefactor::lex_illegal_UTF8_encoding_byte);
+    diagnostics = LexByteLiteral("b'\xff'");
+    ASSERT_EQ(diagnostics.size(), 1);
+    EXPECT_EQ(diagnostics[0].rKind, DiagKindRefactor::lex_illegal_UTF8_encoding_byte);
+    // Structurally valid but non-character sequences (surrogate / out-of-range)
+    // are reported as illegal UTF-8 bytes instead of a misleading unrecognized-char diagnostic.
+    for (const auto& literal : {std::string("b'") + '\xED' + '\xA0' + '\x80' + "'",
+                      std::string("b'") + '\xF5' + '\x80' + '\x80' + '\x80' + "'"}) {
+        diagnostics = LexByteLiteral(literal);
+        ASSERT_EQ(diagnostics.size(), 1);
+        EXPECT_EQ(diagnostics[0].rKind, DiagKindRefactor::lex_illegal_UTF8_encoding_byte);
+    }
+    // A valid non-ASCII byte literal keeps the same diagnostic behavior.
+    diagnostics = LexByteLiteral("b'\xC3\xA9'");
+    ASSERT_EQ(diagnostics.size(), 1);
+    EXPECT_EQ(diagnostics[0].rKind, DiagKindRefactor::lex_unrecognized_char_in_binary_string);
+}
+
 TEST_F(LexerTest, PrintAsciiControlCode)
 {
     std::string str = "\r";

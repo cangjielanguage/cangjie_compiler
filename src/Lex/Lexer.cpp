@@ -1831,11 +1831,37 @@ Token LexerImpl::ScanByteUInt8(const char* pStart)
             success = false;
         }
     }
-    auto wString = UTF8ToChar32(token.Value());
-    if (!wString.empty() && wString[0] > ASCII_BASE && success) {
-        DiagUnrecognizedCharInByte(static_cast<int32_t>(wString[0]), "character byte literal", pStart,
-            {GetPos(pStart + std::string("b'").size()), GetPos(pCurrent)});
-        success = false;
+    if (success) {
+        const auto& value = token.Value();
+        const auto* begin = reinterpret_cast<const UTF8*>(value.data());
+        const auto* src = begin;
+        const auto* end = begin + value.size();
+        UTF32 firstCodePoint = 0;
+        bool invalid = false;
+        size_t invalidOffset = 0;
+        while (src < end) {
+            UTF32 codePoint = 0;
+            auto* target = &codePoint;
+            const auto* before = src;
+            if (ConvertUTF8toUTF32(&src, end, &target, target + 1) != ConversionResult::OK) {
+                invalid = true;
+                invalidOffset = static_cast<size_t>(before - begin);
+                break;
+            }
+            if (before == begin) {
+                firstCodePoint = codePoint;
+            }
+        }
+        if (invalid) {
+            diag.DiagnoseRefactor(DiagKindRefactor::lex_illegal_UTF8_encoding_byte,
+                GetPos(pStart + std::string("b'").size() + invalidOffset),
+                ToBinaryString(static_cast<uint8_t>(value[invalidOffset])));
+            success = false;
+        } else if (firstCodePoint > ASCII_BASE) {
+            DiagUnrecognizedCharInByte(static_cast<int32_t>(firstCodePoint), "character byte literal", pStart,
+                {GetPos(pStart + std::string("b'").size()), GetPos(pCurrent)});
+            success = false;
+        }
     }
     token.SetValue("b\'" + token.Value() + "\'");
     token.kind = TokenKind::RUNE_BYTE_LITERAL;
