@@ -747,6 +747,8 @@ OwnedPtr<ImportSpec> CreateImportSpec(const std::string& fullPackageName, const 
         import->content.kind = ImportKind::IMPORT_ALL;
     }
     import->content.prefixPaths = names;
+    import->content.prefixPoses.assign(names.size(), DEFAULT_POSITION);
+    import->content.prefixDotPoses.assign(names.size(), DEFAULT_POSITION);
     import->content.identifier = item;
     import->content.identifier.SetPos(DEFAULT_POSITION, DEFAULT_POSITION);
     import->content.aliasName = alias;
