@@ -1148,6 +1148,7 @@ bool SetupConditionalCompilationCfgFromFile(const std::string& filePath,
     if (content.has_value()) {
         auto cfgLines = SplitLines(content.value());
         for (auto kv : cfgLines) {
+            Utils::TrimString(kv);
             if (kv.empty() || SeeingTomlComment(kv)) {
                 continue;
             }
