@@ -1290,9 +1290,11 @@ void ParserImpl::DiagUnexpectedWhere(const Token& token)
         return node->astKind == ASTKind::FUNC_DECL || node->astKind == ASTKind::CLASS_DECL ||
             node->astKind == ASTKind::INTERFACE_DECL || node->astKind == ASTKind::ENUM_DECL ||
             node->astKind == ASTKind::STRUCT_DECL || node->astKind == ASTKind::MAIN_DECL ||
-            node->astKind == ASTKind::EXTEND_DECL;
+            node->astKind == ASTKind::EXTEND_DECL || node->astKind == ASTKind::PRIMARY_CTOR_DECL;
     });
-    CJC_ASSERT(iter != chainedAST.rend() && "cannot find declaration");
+    if (iter == chainedAST.rend()) {
+        return;
+    }
     auto decl = StaticAs<ASTKind::DECL>(*iter);
     auto hintRange =
         decl->astKind == ASTKind::EXTEND_DECL ? MakeRange(decl->keywordPos, "extend") : MakeRange(decl->identifier);
