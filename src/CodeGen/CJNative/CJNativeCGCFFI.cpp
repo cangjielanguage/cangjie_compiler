@@ -376,15 +376,21 @@ ProcessKind LinuxAmd64CJNativeCGCFFI::GetParamType(
 }
 
 // If return nullptr, the callee should use the ty(s) stored in @p info.
-// Otherwise, use thr return value.
+// Otherwise, use the return value.
 llvm::Type* LinuxAmd64CJNativeCGCFFI::GetParamType(
     llvm::Type* ty, const ABIArgInfo& info, int8_t& intNum, int8_t& sseNum) const
 {
     CJC_ASSERT(!info.IsIndirect() && "ArgInfo.size() cannot be 0.");
     if (info.IsDirect()) {
-        if (info[0]->isIntOrPtrTy() && intNum > 0) {
+        if (info[0]->isIntOrPtrTy()) {
+            if (intNum < 1) {
+                return ty;
+            }
             intNum--;
-        } else if (info[0]->isFloatingPointTy() && sseNum > 0) {
+        } else if (info[0]->isFPOrFPVectorTy()) {
+            if (sseNum < 1) {
+                return ty;
+            }
             sseNum--;
         }
         return info[0];
@@ -398,13 +404,15 @@ llvm::Type* LinuxAmd64CJNativeCGCFFI::GetParamType(
         intNum -= infoSize;
         return nullptr;
     }
-    if (info[0]->isFloatingPointTy() && info[1]->isFloatingPointTy()) {
+    if (info[0]->isFPOrFPVectorTy() && info[1]->isFPOrFPVectorTy()) {
         if (sseNum < infoSize) {
             return ty;
         }
         sseNum -= infoSize;
         return nullptr;
     }
+    CJC_ASSERT((info[0]->isIntOrPtrTy() && info[1]->isFPOrFPVectorTy()) ||
+        (info[0]->isFPOrFPVectorTy() && info[1]->isIntOrPtrTy()));
     if (intNum < 1 || sseNum < 1) {
         return ty;
     }

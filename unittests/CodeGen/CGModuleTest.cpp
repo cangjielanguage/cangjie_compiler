@@ -212,4 +212,145 @@ TEST_F(CGModuleTest, LinuxAmd64SRetConsumesIntegerRegister)
     EXPECT_TRUE(mixedPlainLlvmTy->getParamType(5)->isIntegerTy(64));
     EXPECT_TRUE(mixedPlainLlvmTy->getParamType(6)->isDoubleTy());
 }
+
+TEST_F(CGModuleTest, LinuxAmd64FloatVectorSseRegisterAccounting)
+{
+    GlobalOptions options;
+    options.target.arch = Triple::ArchType::X86_64;
+    options.target.os = Triple::OSType::LINUX;
+    CHIRData data;
+    CHIR::CHIRBuilder builder(data.GetCHIRContext());
+    CHIR::Package* package = builder.CreatePackage("test");
+    data.AppendNewPackage(package);
+    CGPkgContext pkgContext(data, options, false, {});
+    SubCHIRPackage subPackage(1);
+    CGModule module(subPackage, pkgContext);
+    LinuxAmd64CJNativeCGCFFI cffi(module);
+
+    auto* int64Ty = builder.GetInt64Ty();
+    auto* float32Ty = builder.GetFloat32Ty();
+    auto* float64Ty = builder.GetFloat64Ty();
+    DebugLocation loc{"test.cj", 1, {1, 1}, {1, 1}, {0}};
+    auto createCStruct = [&](const std::string& name, std::initializer_list<CHIR::Type*> fields) {
+        auto* def =
+            builder.CreateStruct(loc, name, "_CN4test" + std::to_string(name.size()) + name + "E", "test", false);
+        auto* ty = builder.GetType<CHIR::StructType>(def, std::vector<CHIR::Type*>{}, CHIR::ModalInfo{});
+        def->SetType(*ty);
+        size_t i = 0;
+        for (auto* fieldTy : fields) {
+            CHIR::MemberVarInfo info;
+            info.name = "f" + std::to_string(i++);
+            info.type = fieldTy;
+            def->AddInstanceVar(info);
+        }
+        def->SetCStruct(true);
+        return ty;
+    };
+
+    auto* s2 = createCStruct("S2", {float32Ty, float32Ty});
+    auto* s3 = createCStruct("S3", {float32Ty, float32Ty, float32Ty});
+    auto* s4 = createCStruct("S4", {float32Ty, float32Ty, float64Ty});
+    auto* s4Rev = createCStruct("S4Rev", {float64Ty, float32Ty, float32Ty});
+    auto* s4F = createCStruct("S4F", {float32Ty, float32Ty, float32Ty, float32Ty});
+    auto* s2I = createCStruct("S2I", {float32Ty, float32Ty, int64Ty});
+    auto* sI2 = createCStruct("SI2", {int64Ty, float32Ty, float32Ty});
+
+    auto* v2f32Ty = llvm::VectorType::get(llvm::Type::getFloatTy(module.GetLLVMContext()), 2, false);
+    auto makeFunc = [&](const std::string& name, const std::vector<CHIR::Type*>& params) {
+        auto* chirFuncTy = builder.GetType<CHIR::FuncType>(params, int64Ty, false, true);
+        auto* llvmFuncTy = cffi.GetCFuncType(*chirFuncTy);
+        EXPECT_NE(llvmFuncTy, nullptr);
+        auto* fn = llvm::Function::Create(llvmFuncTy, llvm::Function::ExternalLinkage, name, module.GetLLVMModule());
+        EXPECT_NE(fn, nullptr);
+        cffi.AddFunctionAttr(*chirFuncTy, *fn);
+        return fn;
+    };
+
+    // 1. 8 S2 arguments exhaust all 8 SSE registers, so the following S4 must be passed byval.
+    {
+        auto* fn = makeFunc("test_s2_s4", {s2, s2, s2, s2, s2, s2, s2, s2, s4});
+        ASSERT_EQ(fn->arg_size(), 9u);
+        for (unsigned i = 0; i < 8; ++i) {
+            EXPECT_EQ(fn->getArg(i)->getType(), v2f32Ty);
+            EXPECT_FALSE(fn->getArg(i)->hasByValAttr());
+        }
+        EXPECT_TRUE(fn->getArg(8)->getType()->isPointerTy());
+        EXPECT_TRUE(fn->getArg(8)->hasByValAttr());
+    }
+
+    // 2. S3 expands to (<2 x float>, float) and must only consume SSE registers, never integer registers.
+    {
+        auto* fn = makeFunc("test_s3", {int64Ty, int64Ty, int64Ty, int64Ty, int64Ty, s3, s3});
+        ASSERT_EQ(fn->arg_size(), 9u);
+        for (unsigned i = 0; i < 5; ++i) {
+            EXPECT_TRUE(fn->getArg(i)->getType()->isIntegerTy(64));
+        }
+        EXPECT_EQ(fn->getArg(5)->getType(), v2f32Ty);
+        EXPECT_TRUE(fn->getArg(6)->getType()->isFloatTy());
+        EXPECT_EQ(fn->getArg(7)->getType(), v2f32Ty);
+        EXPECT_TRUE(fn->getArg(8)->getType()->isFloatTy());
+        for (unsigned i = 0; i < fn->arg_size(); ++i) {
+            EXPECT_FALSE(fn->getArg(i)->hasByValAttr());
+        }
+    }
+
+    // 3. Spilled S2 arguments must be passed byval rather than <2 x float> on the stack.
+    {
+        auto* fn = makeFunc("test_s2_10", {s2, s2, s2, s2, s2, s2, s2, s2, s2, s2});
+        ASSERT_EQ(fn->arg_size(), 10u);
+        for (unsigned i = 0; i < 8; ++i) {
+            EXPECT_EQ(fn->getArg(i)->getType(), v2f32Ty);
+            EXPECT_FALSE(fn->getArg(i)->hasByValAttr());
+        }
+        for (unsigned i = 8; i < 10; ++i) {
+            EXPECT_TRUE(fn->getArg(i)->getType()->isPointerTy());
+            EXPECT_TRUE(fn->getArg(i)->hasByValAttr());
+        }
+    }
+
+    // 4. With 1 SSE register left, S4 reverts to byval and leaves xmm7 free for the following S2.
+    {
+        auto* fn = makeFunc(
+            "test_7f_s4_s2", {float32Ty, float32Ty, float32Ty, float32Ty, float32Ty, float32Ty, float32Ty, s4, s2});
+        ASSERT_EQ(fn->arg_size(), 9u);
+        for (unsigned i = 0; i < 7; ++i) {
+            EXPECT_TRUE(fn->getArg(i)->getType()->isFloatTy());
+        }
+        EXPECT_TRUE(fn->getArg(7)->getType()->isPointerTy());
+        EXPECT_TRUE(fn->getArg(7)->hasByValAttr());
+        EXPECT_EQ(fn->getArg(8)->getType(), v2f32Ty);
+        EXPECT_FALSE(fn->getArg(8)->hasByValAttr());
+    }
+
+    // 5. All integer registers exhausted: S4Rev (double, <2 x float>) and S4F (<2 x float>, <2 x float>) still expand.
+    {
+        auto* fn = makeFunc("test_s4rev_s4f", {int64Ty, int64Ty, int64Ty, int64Ty, int64Ty, int64Ty, s4Rev, s4F});
+        ASSERT_EQ(fn->arg_size(), 10u);
+        for (unsigned i = 0; i < 6; ++i) {
+            EXPECT_TRUE(fn->getArg(i)->getType()->isIntegerTy(64));
+        }
+        EXPECT_TRUE(fn->getArg(6)->getType()->isDoubleTy());
+        EXPECT_EQ(fn->getArg(7)->getType(), v2f32Ty);
+        EXPECT_EQ(fn->getArg(8)->getType(), v2f32Ty);
+        EXPECT_EQ(fn->getArg(9)->getType(), v2f32Ty);
+        for (unsigned i = 0; i < fn->arg_size(); ++i) {
+            EXPECT_FALSE(fn->getArg(i)->hasByValAttr());
+        }
+    }
+
+    // 6. Mixed <2 x float> + Int64 structs consume one integer register and one SSE register each.
+    {
+        auto* fn = makeFunc("test_mixed_s2i_si2", {int64Ty, int64Ty, int64Ty, int64Ty, int64Ty, s2I, sI2});
+        ASSERT_EQ(fn->arg_size(), 8u);
+        for (unsigned i = 0; i < 5; ++i) {
+            EXPECT_TRUE(fn->getArg(i)->getType()->isIntegerTy(64));
+        }
+        EXPECT_EQ(fn->getArg(5)->getType(), v2f32Ty);
+        EXPECT_FALSE(fn->getArg(5)->hasByValAttr());
+        EXPECT_TRUE(fn->getArg(6)->getType()->isIntegerTy(64));
+        EXPECT_FALSE(fn->getArg(6)->hasByValAttr());
+        EXPECT_TRUE(fn->getArg(7)->getType()->isPointerTy());
+        EXPECT_TRUE(fn->getArg(7)->hasByValAttr());
+    }
+}
 #endif
