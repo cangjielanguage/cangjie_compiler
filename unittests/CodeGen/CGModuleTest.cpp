@@ -125,3 +125,91 @@ TEST_F(CGModuleTest, Aarch64HomogeneousFloatAggregates)
     EXPECT_FALSE(cffi.IsHomogeneousAggregate(*llvm::ArrayType::get(wide, 0), base, members));
 }
 #endif
+
+#ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
+TEST_F(CGModuleTest, LinuxAmd64SRetConsumesIntegerRegister)
+{
+    GlobalOptions options;
+    options.target.arch = Triple::ArchType::X86_64;
+    options.target.os = Triple::OSType::LINUX;
+    CHIRData data;
+    CHIR::CHIRBuilder builder(data.GetCHIRContext());
+    CHIR::Package* package = builder.CreatePackage("test");
+    data.AppendNewPackage(package);
+    CGPkgContext pkgContext(data, options, false, {});
+    SubCHIRPackage subPackage(1);
+    CGModule module(subPackage, pkgContext);
+    LinuxAmd64CJNativeCGCFFI cffi(module);
+
+    auto* int64Ty = builder.GetInt64Ty();
+    auto* float64Ty = builder.GetFloat64Ty();
+    DebugLocation loc{"test.cj", 1, {1, 1}, {1, 1}, {0}};
+    auto createCStruct = [&](const std::string& name, std::initializer_list<CHIR::Type*> fields) {
+        auto* def =
+            builder.CreateStruct(loc, name, "_CN4test" + std::to_string(name.size()) + name + "E", "test", false);
+        auto* ty = builder.GetType<CHIR::StructType>(def, std::vector<CHIR::Type*>{}, CHIR::ModalInfo{});
+        def->SetType(*ty);
+        size_t i = 0;
+        for (auto* fieldTy : fields) {
+            CHIR::MemberVarInfo info;
+            info.name = "f" + std::to_string(i++);
+            info.type = fieldTy;
+            def->AddInstanceVar(info);
+        }
+        def->SetCStruct(true);
+        return ty;
+    };
+    auto* big24 = createCStruct("Big24", {int64Ty, int64Ty, int64Ty});
+    auto* big16 = createCStruct("Big16", {int64Ty, int64Ty});
+    auto* mixed16 = createCStruct("Mixed16", {int64Ty, float64Ty});
+    std::vector<CHIR::Type*> params{int64Ty, int64Ty, int64Ty, int64Ty, big16, int64Ty};
+
+    // The hidden sret pointer occupies %rdi, so only one integer register is left after four Int64 arguments and
+    // Big16 must be passed on the stack (byval pointer) instead of being split into two registers.
+    auto* sretFuncTy = builder.GetType<CHIR::FuncType>(params, big24, false, true);
+    auto* sretLlvmTy = cffi.GetCFuncType(*sretFuncTy);
+    ASSERT_NE(sretLlvmTy, nullptr);
+    EXPECT_TRUE(sretLlvmTy->getReturnType()->isVoidTy());
+    ASSERT_EQ(sretLlvmTy->getNumParams(), 7u);
+    EXPECT_TRUE(sretLlvmTy->getParamType(0)->isPointerTy());
+    EXPECT_TRUE(sretLlvmTy->getParamType(5)->isPointerTy());
+    EXPECT_TRUE(sretLlvmTy->getParamType(6)->isIntegerTy(64));
+
+    auto* sretFn =
+        llvm::Function::Create(sretLlvmTy, llvm::Function::ExternalLinkage, "c_sret_big16", module.GetLLVMModule());
+    ASSERT_NE(sretFn, nullptr);
+    cffi.AddFunctionAttr(*sretFuncTy, *sretFn);
+    EXPECT_TRUE(sretFn->getArg(0)->hasStructRetAttr());
+    EXPECT_TRUE(sretFn->getArg(5)->hasByValAttr());
+
+    // Without sret all six integer registers are available, so Big16 is still split into two registers.
+    auto* plainFuncTy = builder.GetType<CHIR::FuncType>(params, int64Ty, false, true);
+    auto* plainLlvmTy = cffi.GetCFuncType(*plainFuncTy);
+    ASSERT_NE(plainLlvmTy, nullptr);
+    EXPECT_TRUE(plainLlvmTy->getReturnType()->isIntegerTy(64));
+    ASSERT_EQ(plainLlvmTy->getNumParams(), 7u);
+    EXPECT_TRUE(plainLlvmTy->getParamType(4)->isIntegerTy(64));
+    EXPECT_TRUE(plainLlvmTy->getParamType(5)->isIntegerTy(64));
+    EXPECT_TRUE(plainLlvmTy->getParamType(6)->isIntegerTy(64));
+
+    // A mixed {Int64, Float64} struct after five Int64 arguments needs the 6th integer register.
+    // With sret all six integer registers are already used, so Mixed16 must be passed byval; without sret
+    // it is still split into (i64, double).
+    std::vector<CHIR::Type*> mixedParams{int64Ty, int64Ty, int64Ty, int64Ty, int64Ty, mixed16};
+    auto* mixedSretFuncTy = builder.GetType<CHIR::FuncType>(mixedParams, big24, false, true);
+    auto* mixedSretLlvmTy = cffi.GetCFuncType(*mixedSretFuncTy);
+    ASSERT_NE(mixedSretLlvmTy, nullptr);
+    EXPECT_TRUE(mixedSretLlvmTy->getReturnType()->isVoidTy());
+    ASSERT_EQ(mixedSretLlvmTy->getNumParams(), 7u);
+    EXPECT_TRUE(mixedSretLlvmTy->getParamType(0)->isPointerTy());
+    EXPECT_TRUE(mixedSretLlvmTy->getParamType(6)->isPointerTy());
+
+    auto* mixedPlainFuncTy = builder.GetType<CHIR::FuncType>(mixedParams, int64Ty, false, true);
+    auto* mixedPlainLlvmTy = cffi.GetCFuncType(*mixedPlainFuncTy);
+    ASSERT_NE(mixedPlainLlvmTy, nullptr);
+    EXPECT_TRUE(mixedPlainLlvmTy->getReturnType()->isIntegerTy(64));
+    ASSERT_EQ(mixedPlainLlvmTy->getNumParams(), 7u);
+    EXPECT_TRUE(mixedPlainLlvmTy->getParamType(5)->isIntegerTy(64));
+    EXPECT_TRUE(mixedPlainLlvmTy->getParamType(6)->isDoubleTy());
+}
+#endif

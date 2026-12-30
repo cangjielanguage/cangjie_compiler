@@ -170,6 +170,12 @@ llvm::FunctionType* LinuxAmd64CJNativeCGCFFI::GetCFuncType(const CHIR::FuncType&
     if (!retTy) {
         return nullptr;
     }
+    if (!paramTys.empty()) {
+        // An indirect (sret) return value is passed through a hidden pointer in %rdi,
+        // which consumes one integer register (SysV x86-64 ABI).
+        CJC_ASSERT(paramTys.size() == 1);
+        --intNum;
+    }
     for (auto it : chirParamTys) {
         CJC_ASSERT(IsMetCType(*it));
         if (IsUnsizedStructTy(*it)) {
