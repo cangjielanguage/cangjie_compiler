@@ -213,32 +213,38 @@ llvm::Value* GenerateIntegerConvExpr(
     return irBuilder.CreateTrunc(srcValue, CGType::GetOrCreate(irBuilder.GetCGModule(), targetTy)->GetLLVMType());
 }
 
-llvm::Value* GenerateOverShiftCheck(
-    IRBuilder2& irBuilder, const CHIR::BinaryExpressionBase& binOp, const CGValue* lValue, const CGValue* rValue)
+void EmitNegativeShiftCountCheck(IRBuilder2& irBuilder, const CHIR::Type* rightTy, const CGValue* rValue)
 {
     auto& cgMod = irBuilder.GetCGModule();
-    auto rightTy = binOp.GetRHSOperand()->GetType();
-    // cond: if right value of the right operand is negative
     auto zero = llvm::ConstantInt::get(CGType::GetOrCreate(cgMod, rightTy)->GetLLVMType(), 0);
     auto cmpResult = irBuilder.CreateICmpSLT(**rValue, zero, "if.cond.rightValue.negative");
-
-    auto [thenBB, elseBB, endBB] = Vec2Tuple<3>(irBuilder.CreateAndInsertBasicBlocks(
-        {GenNameForBB("if.then"), GenNameForBB("if.else"), GenNameForBB("if.end")}));
+    auto [thenBB, elseBB] = Vec2Tuple<2>(
+        irBuilder.CreateAndInsertBasicBlocks({GenNameForBB("if.then"), GenNameForBB("if.else")}));
     irBuilder.CreateCondBr(cmpResult, thenBB, elseBB);
 
-    // then: throw ArithmeticException("Overshift: Negative shift count!")
     irBuilder.SetInsertPoint(thenBB);
     irBuilder.CreateOverflowOrArithmeticException("Overshift: Negative shift count!", false);
     irBuilder.CreateUnreachable();
-
     irBuilder.SetInsertPoint(elseBB);
-    // cond : if the value of right operand is greater than or equal to the width of left operand
+}
+
+llvm::Value* GenerateOverShiftCheck(
+    IRBuilder2& irBuilder, const CHIR::BinaryExpressionBase& binOp, const CGValue* lValue, const CGValue* rValue)
+{
+    auto rightTy = binOp.GetRHSOperand()->GetType();
+    bool rightIsSigned = rightTy->IsInteger() && StaticCast<CHIR::IntType*>(rightTy)->IsSigned();
+    if (rightIsSigned) {
+        EmitNegativeShiftCountCheck(irBuilder, rightTy, rValue);
+    }
+
+    // cond: if the value of right operand is greater than or equal to the width of left operand
+    // Negative signed counts are rejected above, so the remaining count is non-negative and can be compared unsigned.
     auto leftBitWidth = llvm::ConstantInt::get(
         rValue->GetCGType()->GetLLVMType(), lValue->GetCGType()->GetLLVMType()->getIntegerBitWidth());
-    auto cmpResult2 = irBuilder.CreateICmpSGE(**rValue, leftBitWidth, "if.cond.bitwidth.compare");
+    auto cmpResult2 = irBuilder.CreateICmpUGE(**rValue, leftBitWidth, "if.cond.bitwidth.compare");
 
-    auto [then1BB, else1BB] =
-        Vec2Tuple<2>(irBuilder.CreateAndInsertBasicBlocks({GenNameForBB("if.then"), GenNameForBB("if.else")}));
+    auto [then1BB, else1BB, endBB] = Vec2Tuple<3>(irBuilder.CreateAndInsertBasicBlocks(
+        {GenNameForBB("if.then"), GenNameForBB("if.else"), GenNameForBB("if.end")}));
     irBuilder.CreateCondBr(cmpResult2, then1BB, else1BB);
 
     // then1: throw ArithmeticException("Overshift: Value of right operand is greater than or equal to the width of left
