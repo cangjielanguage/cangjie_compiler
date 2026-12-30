@@ -19,7 +19,7 @@
 #include <exception>
 #endif
 #include <type_traits>
-#include <vector>
+#include <utility>
 
 #include "Macros.h"
 #include "CheckUtils.h"
@@ -102,20 +102,16 @@ public:
 
     void reset(std::nullptr_t = nullptr)
     {
-        auto old = origin;
-        origin = nullptr;
-        if (old) {
-            delete old;
-        }
+        reset(static_cast<T*>(nullptr));
     }
 
     template <typename U, typename = std::enable_if_t<std::is_base_of_v<T, U>>> void reset(U* raw)
     {
-        auto old = origin;
-        origin = raw;
-        if (old) {
-            delete old;
+        if (origin == raw) {
+            return;
         }
+        OwnedPtr<T> replacement{raw};
+        swap(replacement);
     }
 
     template <typename U, typename = std::enable_if_t<std::is_base_of_v<T, U>>> void swap(OwnedPtr<U>& src) noexcept
@@ -130,14 +126,12 @@ public:
         return old;
     }
 
-    template <typename U, typename = std::enable_if_t<std::is_base_of_v<T, U>>> void operator=(OwnedPtr<U>&& src)
+    template <typename U, typename = std::enable_if_t<std::is_base_of_v<T, U>>>
+    OwnedPtr<T>& operator=(OwnedPtr<U>&& src) noexcept
     {
-        auto old = origin;
-        origin = src.origin;
-        src.origin = nullptr;
-        if (old) {
-            delete old;
-        }
+        OwnedPtr<T> replacement{std::move(src)};
+        swap(replacement);
+        return *this;
     }
 
     T* operator->() const

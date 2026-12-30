@@ -449,6 +449,38 @@ struct ImportPackageWalker {
         return false;
     }
 
+    // Ty::String() omits package names. Include them in type argument order, also for tuples and function types.
+    static uint64_t HashTypePackages(uint64_t hash, ModalTy ty)
+    {
+        if (!ty) {
+            return hash;
+        }
+        if (auto decl = Ty::GetDeclPtrOfTy(ty)) {
+            hash = ASTHasher::CombineHash(hash, Utils::SipHash::GetHashValue(decl->fullPackageName));
+        }
+        for (auto arg : ty->typeArgs) {
+            hash = HashTypePackages(hash, arg);
+        }
+        return hash;
+    }
+
+    static uint64_t HashEnumPayloads(const EnumDecl& decl)
+    {
+        // The source layout hash is computed before type checking. Imported constructors expose resolved alias types.
+        auto hash = decl.hash.instVar;
+        for (const auto& ctor : decl.constructors) {
+            auto funcTy = DynamicCast<FuncTy>(ctor->DataTy());
+            if (!funcTy) {
+                continue;
+            }
+            for (const auto& paramTy : funcTy->paramTys) {
+                hash = ASTHasher::CombineHash(hash, Utils::SipHash::GetHashValue(paramTy.String()));
+                hash = HashTypePackages(hash, paramTy);
+            }
+        }
+        return hash;
+    }
+
     TopLevelDeclCache VisitTopLevel(AST::Decl& decl)
     {
         (void)map.emplace(decl.rawMangleName, &decl);
@@ -460,14 +492,21 @@ struct ImportPackageWalker {
                 ret.extends.push_back(Sema::GetTypeRawMangleName(parent->GetTy()));
             }
         }
+        auto enumDecl = DynamicCast<EnumDecl>(&decl);
+        ret.instVarHash = enumDecl ? HashEnumPayloads(*enumDecl) : decl.hash.instVar;
         for (auto member : GetMembers(decl)) {
             // some compiler-added decls do not have raw mangle name, skip them
             if (member->rawMangleName.empty()) {
                 continue;
             }
+            // The imported field name includes its resolved type, even when the source alias is unchanged.
+            if (member->astKind == ASTKind::VAR_DECL && IsInstance(*member)) {
+                auto fieldHash = Utils::SipHash::GetHashValue(member->rawMangleName);
+                ret.instVarHash = ASTHasher::CombineHash(ret.instVarHash, fieldHash);
+                ret.instVarHash = HashTypePackages(ret.instVarHash, member->GetTy());
+            }
             ret.members.push_back(VisitMember(*member));
         }
-        ret.instVarHash = decl.hash.instVar;
         ret.virtHash = decl.hash.virt;
         ret.sigHash = ASTHasher::ImportedDeclSigHash(decl);
         ret.srcUse = decl.hash.srcUse;
@@ -662,8 +701,8 @@ IncreResult Cangjie::IncrementalScopeAnalysis(IncrementalScopeAnalysisArgs&& arg
     importRelations.CollectCachedExtensionRelations(prevCompilationCache.curPkgASTCache);
 
     // Compare the previous compilation cache with the current AST (including the imported part)
-    auto [modifiedDecls, mangle2decl] = ASTDiff({prevCompilationCache,
-        importedASTCache, importedMangled2Decl, args.rawMangleName2DeclMap, args.astCacheInfo, args.fileMap, args.op});
+    auto [modifiedDecls, mangle2decl] = ASTDiff({prevCompilationCache, importedASTCache,
+        std::move(importedMangled2Decl), args.rawMangleName2DeclMap, args.astCacheInfo, args.fileMap});
     modifiedDecls.Dump();
 
     if (!modifiedDecls.aliases.empty()) {

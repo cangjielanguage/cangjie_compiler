@@ -17,13 +17,13 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "cangjie/Basic/DiagnosticEmitter.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
 #include "cangjie/Basic/DiagnosticJsonFormatter.h"
 #include "cangjie/Basic/Print.h"
 #include "cangjie/Utils/CheckUtils.h"
-#include "cangjie/Utils/Unicode.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -241,9 +241,6 @@ Range MakeRange(const Position& begin, Position end)
 
 Range MakeRange(const Position& identifierPos, const std::string& identifier)
 {
-    for (auto ch : identifier) {
-        CJC_ASSERT(Unicode::IsASCII(static_cast<unsigned char>(ch)));
-    }
     return MakeRange(identifierPos, identifierPos + identifier.size());
 }
 
@@ -257,10 +254,11 @@ DiagCategory Diagnostic::GetDiagnoseCategory(DiagKind diagKind)
     DiagCategory dc = DiagCategory::OTHER;
 #define GET_CATE(kind, KIND)                                                                                           \
     do {                                                                                                               \
-        if (diagKind > DiagKind::kind##_diag_begin && diagKind <= DiagKind::kind##_diag_end) {                         \
+        if (diagKind > DiagKind::kind##_diag_begin && diagKind < DiagKind::kind##_diag_end) {                          \
             dc = DiagCategory::KIND;                                                                                   \
         }                                                                                                              \
     } while (0)
+    GET_CATE(chir, CHIR);
     GET_CATE(macro_expand, MACRO_EXPAND);
     GET_CATE(sema, SEMA);
 #undef GET_CATE
@@ -345,12 +343,11 @@ DiagCategory Diagnostic::GetDiagCategory() const
 
 int Diagnostic::GetDiagKind() const
 {
-    if (!start.IsZero()) {
-        return static_cast<int>(kind);
+    if (isRefactor && !isConvertedToRefactor) {
+        // Offset refactored diagnostic codes by the last legacy diagnostic kind.
+        return static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(rKind);
     }
-    // Sema diag end is last position in normal diag kind.
-    // In order to make diagKind is unique, we only need to add rKind on it.
-    return static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(rKind);
+    return static_cast<int>(kind);
 }
 
 std::string Diagnostic::InsertArguments(std::string_view message, const std::vector<std::string>& arguments)
@@ -388,34 +385,44 @@ void Diagnostic::HandleBadOtherHints()
 }
 
 DiagnosticBuilder::DiagnosticBuilder(DiagnosticEngine& diag, Diagnostic diagnostic)
-    : diagnostic(std::move(diagnostic)), diag(diag)
+    : diagnostic(std::move(diagnostic)), diag(&diag)
 {
 }
 
-DiagnosticBuilder::DiagnosticBuilder(DiagnosticBuilder&& p) = default;
+DiagnosticBuilder::DiagnosticBuilder(DiagnosticBuilder&& p)
+    : diagnostic(std::move(p.diagnostic)), diag(std::exchange(p.diag, nullptr))
+{
+}
+
 DiagnosticBuilder& DiagnosticBuilder::operator=(DiagnosticBuilder&& p)
 {
     if (this == &p) {
         return *this;
     }
+    // Finish the previous diagnostic with its original engine.
+    DiagnosticBuilder previous(std::move(*this));
     diagnostic = std::move(p.diagnostic);
+    diag = std::exchange(p.diag, nullptr);
     return *this;
 }
 
 DiagnosticBuilder::~DiagnosticBuilder()
 {
+    if (!diag) {
+        return;
+    }
 #ifndef CANGJIE_ENABLE_GCOV
     try {
 #endif
-        if (!diag.GetEnableDiagnose()) {
-            auto storedDiags = diag.ConsumeStoredDiags();
+        if (!diag->GetEnableDiagnose()) {
+            auto storedDiags = diag->ConsumeStoredDiags();
             storedDiags.emplace_back(diagnostic);
-            diag.SetStoredDiags(std::move(storedDiags));
+            diag->SetStoredDiags(std::move(storedDiags));
             return;
         }
         if (!diagnostic.isRefactor) {
-            diag.ConvertArgsToDiagMessage(diagnostic);
-            if (diag.DiagFilter(diagnostic)) {
+            diag->ConvertArgsToDiagMessage(diagnostic);
+            if (diag->DiagFilter(diagnostic)) {
                 return;
             }
             if (diagnostic.kind == DEFAULT_KIND) {
@@ -426,7 +433,7 @@ DiagnosticBuilder::~DiagnosticBuilder()
         if (diagnostic.isInMacroCall) {
             return;
         }
-        diag.HandleDiagnostic(diagnostic);
+        diag->HandleDiagnostic(diagnostic);
 #ifndef CANGJIE_ENABLE_GCOV
     } catch (...) {
         CJC_ABORT();
@@ -436,7 +443,7 @@ DiagnosticBuilder::~DiagnosticBuilder()
 
 void DiagnosticBuilder::AddHint(const Range& range, std::vector<std::string>& arguments)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
 
     const auto& hints = ERROR_DATA[static_cast<size_t>(diagnostic.rKind)].otherHints;
     const auto index = diagnostic.otherHints.size();
@@ -452,14 +459,14 @@ void DiagnosticBuilder::AddHint(const Range& range, std::vector<std::string>& ar
 
 void DiagnosticBuilder::AddNote(const SubDiagnostic& sub)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), sub.mainHint.range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), sub.mainHint.range);
 
     for (auto& hint : sub.otherHints) {
-        diag.CheckRange(diagnostic.GetDiagCategory(), hint.range);
+        diag->CheckRange(diagnostic.GetDiagCategory(), hint.range);
     }
 
     for (auto& substitution : sub.help.substitutions) {
-        diag.CheckRange(diagnostic.GetDiagCategory(), substitution.range);
+        diag->CheckRange(diagnostic.GetDiagCategory(), substitution.range);
     }
 
     diagnostic.subDiags.push_back(sub);
@@ -467,7 +474,7 @@ void DiagnosticBuilder::AddNote(const SubDiagnostic& sub)
 
 void DiagnosticBuilder::AddNote(const Range& range, const std::string& note)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
     SubDiagnostic subDiag(range, note);
     AddNote(subDiag);
 }
@@ -481,7 +488,7 @@ void DiagnosticBuilder::AddNote(const Position& pos, const std::string& note)
 void DiagnosticBuilder::AddNote(const AST::Node& node, const std::string& note)
 {
     auto range = MakeRange(node.begin, node.end);
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
     SubDiagnostic subDiag(range, note);
     subDiag.SetNodeSubDiagAt(&node);
     AddNote(subDiag);
@@ -489,7 +496,7 @@ void DiagnosticBuilder::AddNote(const AST::Node& node, const std::string& note)
 
 void DiagnosticBuilder::AddNote(const AST::Node& node, const Range& range, const std::string& note)
 {
-    diag.CheckRange(diagnostic.GetDiagCategory(), range);
+    diag->CheckRange(diagnostic.GetDiagCategory(), range);
     auto newRange = MakeRange(node.GetMacroCallPos(range.begin), node.GetMacroCallPos(range.end, true));
     SubDiagnostic subDiag(newRange, note);
     subDiag.SetNodeSubDiagAt(&node);
@@ -505,7 +512,7 @@ void DiagnosticBuilder::AddNote(const std::string& note)
 void DiagnosticBuilder::AddHelp(const DiagHelp& help)
 {
     for (auto& sub : help.substitutions) {
-        diag.CheckRange(diagnostic.GetDiagCategory(), sub.range);
+        diag->CheckRange(diagnostic.GetDiagCategory(), sub.range);
     }
     diagnostic.helps.push_back(help);
 }
@@ -775,14 +782,20 @@ void DiagnosticEngineImpl::CheckRange(DiagCategory cate, const Range& range)
 
 void DiagnosticEngineImpl::Reset()
 {
-    mux.lock();
-    errorCount = 0;
-    warningCount = 0;
-    countByCategory.clear();
-    mux.unlock();
-    firstErrorCategoryMtx.lock();
-    firstErrorCategory = std::nullopt;
-    firstErrorCategoryMtx.unlock();
+    {
+        std::scoped_lock lock(mux, firstErrorCategoryMtx, transactionMutex);
+        errorCount = 0;
+        warningCount = 0;
+        errorPrintCount = 0;
+        warningPrintCount = 0;
+        countByCategory.clear();
+        firstErrorCategory.reset();
+        diagEngineErrorCode = DiagEngineErrorCode::NO_ERRORS;
+        storedDiags.clear();
+        // Discard pending diagnostics before releasing the macro locations they may reference.
+        transactionMap.clear();
+        pos2MacroCallDiagInfoMap.clear();
+    }
     handler->Clear();
 }
 
@@ -1065,8 +1078,9 @@ void CompilerDiagnosticHandler::HandleDiagnose(Diagnostic& d)
     // The lex, chir and parse is doing in parallel. So there is data race if we emit it immediately.
     // For lex, chir and parse diagnostic category: collect and emit at the same time.
     // other category: emit immediately.
+    // CHIR errors without a source range bypass SaveDiagnostics and must also be emitted immediately.
     if (d.diagCategory == DiagCategory::LEX || d.diagCategory == DiagCategory::PARSE ||
-        d.diagCategory == DiagCategory::CHIR) {
+        (d.diagCategory == DiagCategory::CHIR && !d.mainHint.range.IsDefault())) {
         return;
     }
     EmitDiagnose(d);

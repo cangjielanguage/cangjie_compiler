@@ -406,6 +406,7 @@ public:
     };
     virtual void Clear() const
     {
+        std::lock_guard<std::mutex> lock(mtx);
         prevDiags.clear();
     }
     void SetPrevDiag(Position pos, std::string str);
@@ -424,7 +425,7 @@ public:
     virtual ~DiagnosticHandler() = default;
 
 protected:
-    std::mutex mtx;
+    mutable std::mutex mtx;
     DiagnosticEngine& diag;
     const DiagHandlerKind kind{DiagHandlerKind::HANDLER};
     mutable std::unordered_set<std::pair<Position, std::string>, OldHashFunc, OldEqualFunc> prevDiags;
@@ -464,8 +465,13 @@ public:
     };
     void Clear() const override
     {
+        std::lock_guard<std::mutex> lock(mtx);
         prevDiags.clear();
         diagnostics.clear();
+        diagsJsonBuff.clear();
+        diagNumJsonBuff.clear();
+        strStream.str({});
+        strStream.clear();
     }
     /**
      * The compiler real behavior after @p diag emitting. Like: error message print to stderr.
@@ -520,10 +526,10 @@ private:
     bool noColor{false};
     bool jsonFormat{false};
     mutable std::map<DiagCategory, std::unordered_set<Diagnostic, hashFunc, equalFunc>> diagnostics;
-    std::list<std::string> diagsJsonBuff;
-    std::string diagNumJsonBuff;
+    mutable std::list<std::string> diagsJsonBuff;
+    mutable std::string diagNumJsonBuff;
     bool outToStringStream{false};
-    std::ostringstream strStream;
+    mutable std::ostringstream strStream;
     /**
      * Get all diagnostics of the diag category, and they are sorted by range(Sorted by begin position in ascending
      * order. If the begins are the same, sorted by end position in ascending order.)
@@ -540,7 +546,8 @@ public:
     DiagnosticBuilder(DiagnosticEngine& diag, Diagnostic diagnostic);
     DiagnosticBuilder(DiagnosticEngine& diag, Diagnostic diagObj, const MacroCallDiagInfo* info);
     Diagnostic diagnostic;
-    DiagnosticEngine& diag;
+    // Only the builder that still holds the engine emits the diagnostic.
+    Ptr<DiagnosticEngine> diag;
     DiagnosticBuilder(const DiagnosticBuilder& p) = delete;
     DiagnosticBuilder(DiagnosticBuilder&& p);
     DiagnosticBuilder& operator=(const DiagnosticBuilder& p) = delete;

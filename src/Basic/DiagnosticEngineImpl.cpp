@@ -17,32 +17,39 @@ DiagnosticEngine::StashDisableDiagnoseStatus::StashDisableDiagnoseStatus(Diagnos
     : engine(e),
       enableDiagnose(e->impl->enableDiagnose),
       disableDiagDeep(e->impl->disableDiagDeep),
-      storedDiags(e->impl->storedDiags),
       hasTargetType(hasTargetType)
 {
+    // Keep outer diagnostics out of the inner scope's replay.
+    storedDiags.swap(e->impl->storedDiags);
     if (!hasTargetType) {
         e->impl->enableDiagnose = true;
         e->impl->disableDiagDeep = 0;
-        e->impl->storedDiags.clear();
     }
 }
 
 DiagnosticEngine::StashDisableDiagnoseStatus::~StashDisableDiagnoseStatus() noexcept
 {
+    auto& state = *engine->impl;
     if (hasTargetType) {
-        engine->impl->enableDiagnose = true;
-        engine->impl->disableDiagDeep = 0;
-        engine->impl->storedDiags.erase(
-            std::remove_if(engine->impl->storedDiags.begin(), engine->impl->storedDiags.end(),
-                [](const Diagnostic& diag) { return diag.diagSeverity == DiagSeverity::DS_ERROR; }),
-            engine->impl->storedDiags.end());
-        for (auto& diag : engine->impl->storedDiags) {
-            engine->Diagnose(diag);
+        state.enableDiagnose = true;
+        state.disableDiagDeep = 0;
+#ifndef CANGJIE_ENABLE_GCOV
+        try {
+#endif
+            for (auto& diag : state.storedDiags) {
+                if (diag.diagSeverity != DiagSeverity::DS_ERROR) {
+                    engine->Diagnose(std::move(diag));
+                }
+            }
+#ifndef CANGJIE_ENABLE_GCOV
+        } catch (...) {
+            state.SetDiagEngineErrorCode(DiagEngineErrorCode::UNKNOWN);
         }
+#endif
     }
-    std::swap(engine->impl->enableDiagnose, enableDiagnose);
-    std::swap(engine->impl->disableDiagDeep, disableDiagDeep);
-    std::swap(engine->impl->storedDiags, storedDiags);
+    state.enableDiagnose = enableDiagnose;
+    state.disableDiagDeep = disableDiagDeep;
+    state.storedDiags.swap(storedDiags);
 }
 
 bool DiagnosticEngine::HasSourceManager()

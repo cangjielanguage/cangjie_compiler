@@ -4,26 +4,31 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
-#include "cangjie/AST/PrintNode.h"
-#include "cangjie/Basic/DiagnosticEmitter.h"
-#include "cangjie/Basic/DiagnosticEngine.h"
-#include "cangjie/Basic/Match.h"
-#include "cangjie/Basic/Print.h"
-#include "cangjie/Parse/Parser.h"
-#include "cangjie/Utils/CheckUtils.h"
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "gtest/gtest.h"
 
-#include <cstdlib>
-#include <fstream>
-#include <iostream>
-#include <string>
-#include <thread>
-#include <vector>
-
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include "cangjie/AST/Node.h"
+#include "cangjie/Basic/DiagnosticEmitter.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/Position.h"
+#include "cangjie/Basic/Print.h"
+#include "cangjie/Basic/SourceManager.h"
+#include "cangjie/Basic/Utils.h"
+#include "cangjie/Lex/Token.h"
+#include "cangjie/Parse/Parser.h"
+#include "cangjie/Utils/FileUtil.h"
+#include "cangjie/Utils/ICEUtil.h"
+#include "cangjie/Utils/SafePointer.h"
+#include "DiagSuppressor.h"
 
 using namespace Cangjie;
 using namespace AST;
@@ -312,6 +317,198 @@ TEST(EngineTest, ShowColorTest)
     }
 }
 #endif
+
+TEST(EngineTest, MovedBuilderEmitsOnlyAfterDestinationIsDestroyed)
+{
+    DiagnosticEngine diag;
+    diag.SetIsEmitter(false);
+    std::optional<DiagnosticBuilder> destination;
+    {
+        auto source = diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, Position{1, 1, 1}, "value");
+        destination.emplace(std::move(source));
+    }
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+    destination->AddNote(Position{1, 1, 1}, "additional context");
+    destination.reset();
+    auto saved = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(saved.size(), 1);
+    EXPECT_EQ(saved.front().errorMessage, "undeclared identifier 'value'");
+    EXPECT_EQ(saved.front().subDiags.size(), 1);
+}
+
+TEST(EngineTest, MoveAssignmentKeepsBothDiagnosticsOnTheirOriginalEngines)
+{
+    DiagnosticEngine first;
+    DiagnosticEngine second;
+    first.SetIsEmitter(false);
+    second.SetIsEmitter(false);
+    {
+        auto target = first.Diagnose(DiagKind::chir_used_before_initialization, "old");
+        target = second.Diagnose(DiagKind::chir_used_before_initialization, "new");
+        EXPECT_EQ(first.GetErrorCount(), 1);
+        EXPECT_EQ(second.GetErrorCount(), 0);
+    }
+    EXPECT_EQ(first.GetErrorCount(), 1);
+    EXPECT_EQ(second.GetErrorCount(), 1);
+}
+
+TEST(EngineTest, ResetRestoresPrintBudgetAndClearsText)
+{
+    DiagnosticEngine diag;
+    diag.SetErrorCountLimit(1);
+    auto handler = std::make_unique<CompilerDiagnosticHandler>(diag, true);
+    auto* output = handler.get();
+    output->SetOutToStringStream();
+    diag.RegisterHandler(std::move(handler));
+    diag.Diagnose(DiagKind::chir_used_before_initialization, "previous");
+    ASSERT_EQ(diag.GetErrorPrintCount(), 1);
+    ASSERT_FALSE(output->GetOutString().empty());
+    diag.IncreaseWarningPrintCount();
+    diag.SetDiagEngineErrorCode(DiagEngineErrorCode::DIAG_RANGE_ERROR);
+    diag.Reset();
+    EXPECT_EQ(diag.GetErrorPrintCount(), 0);
+    EXPECT_EQ(diag.GetWarningPrintCount(), 0);
+    EXPECT_TRUE(output->GetOutString().empty());
+    EXPECT_EQ(diag.GetMaxNumOfDiags(), 1U);
+    diag.Diagnose(DiagKind::chir_used_before_initialization, "current");
+    EXPECT_EQ(diag.GetErrorPrintCount(), 1);
+    std::string text;
+    EXPECT_EQ(diag.GetCategoryDiagnosticsString(DiagCategory::CHIR, text), DiagEngineErrorCode::NO_ERRORS);
+    EXPECT_NE(text.find("current"), std::string::npos);
+}
+
+TEST(EngineTest, ResetDiscardsPendingDiagnosticsAndMacroLocations)
+{
+    DiagnosticEngine diag;
+    const Position pos{1, 1, 1};
+    auto info = std::make_unique<MacroCallDiagInfo>();
+    info->macroCallBegin = pos;
+    info->macroCallEnd = pos + 1;
+    diag.RegisterMacroCallDiagInfo(std::move(info));
+    ASSERT_NE(diag.FindMacroCallInfo(pos), nullptr);
+    diag.Prepare();
+    diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, pos, "pending");
+    {
+        DiagSuppressor suppressor{diag};
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, pos, "suppressed");
+        EXPECT_EQ(diag.GetStoredDiags().size(), 1);
+        diag.Reset();
+        EXPECT_TRUE(diag.GetStoredDiags().empty());
+    }
+    diag.Commit();
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+    EXPECT_EQ(diag.FindMacroCallInfo(pos), nullptr);
+}
+
+TEST(EngineTest, ResetClearsJsonDiagnosticsAndCounts)
+{
+    testing::internal::CaptureStderr();
+    {
+        DiagnosticEngine diag;
+        diag.RegisterHandler(DiagFormat::JSON);
+        diag.Diagnose(DiagKind::chir_used_before_initialization, "previous");
+        diag.ReportErrorAndWarningCount();
+        diag.Reset();
+        diag.Diagnose(DiagKind::chir_used_before_initialization, "current");
+    }
+    const auto json = testing::internal::GetCapturedStderr();
+    EXPECT_NE(json.find("current"), std::string::npos);
+    EXPECT_EQ(json.find("previous"), std::string::npos);
+    EXPECT_EQ(json.find("PrintedErrors"), std::string::npos);
+}
+
+TEST(EngineTest, EmptyStashKeepsOuterDiagnosticsSuppressed)
+{
+    DiagnosticEngine diag;
+    {
+        DiagSuppressor suppressor{diag};
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_unreachable_pattern, Position{1, 1, 1});
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, Position{1, 2, 1}, "value");
+        auto depth = diag.GetDisableDiagDeep();
+        {
+            auto stash = diag.AutoStashDisableDiagnoseStatus(true);
+            EXPECT_TRUE(diag.GetStoredDiags().empty());
+        }
+        EXPECT_FALSE(diag.GetEnableDiagnose());
+        EXPECT_EQ(diag.GetDisableDiagDeep(), depth);
+        ASSERT_EQ(diag.GetStoredDiags().size(), 2);
+        EXPECT_EQ(diag.GetStoredDiags().front().rKind, DiagKindRefactor::sema_unreachable_pattern);
+        EXPECT_EQ(diag.GetStoredDiags().back().rKind, DiagKindRefactor::sema_undeclared_identifier);
+    }
+    EXPECT_TRUE(diag.GetStoredDiags().empty());
+    EXPECT_EQ(diag.GetWarningCount(), 0);
+    EXPECT_EQ(diag.GetWarningPrintCount(), 0);
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+}
+
+TEST(EngineTest, StashEmitsOnlyInnerWarning)
+{
+    DiagnosticEngine diag;
+    DiagSuppressor suppressor{diag};
+    diag.DiagnoseRefactor(DiagKindRefactor::sema_unreachable_pattern, Position{1, 1, 1});
+    {
+        auto stash = diag.AutoStashDisableDiagnoseStatus(true);
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_spawn_arg_no_effect, Position{1, 2, 1});
+        diag.DiagnoseRefactor(DiagKindRefactor::sema_undeclared_identifier, Position{1, 3, 1}, "value");
+    }
+    EXPECT_EQ(diag.GetWarningCount(), 1);
+    EXPECT_EQ(diag.GetErrorCount(), 0);
+    auto emitted = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(emitted.size(), 1);
+    EXPECT_EQ(emitted.front().rKind, DiagKindRefactor::sema_spawn_arg_no_effect);
+    ASSERT_EQ(diag.GetStoredDiags().size(), 1);
+    EXPECT_EQ(diag.GetStoredDiags().front().rKind, DiagKindRefactor::sema_unreachable_pattern);
+}
+
+TEST(EngineTest, LegacyChirDiagnosticCategory)
+{
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::chir_diag_begin), DiagCategory::OTHER);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::chir_diag_end), DiagCategory::OTHER);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::chir_var_might_circular_dependency), DiagCategory::CHIR);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::interp_unsupported), DiagCategory::CHIR);
+    EXPECT_EQ(Diagnostic::GetDiagnoseCategory(DiagKind::const_eval_unsupported), DiagCategory::CHIR);
+}
+
+TEST(EngineTest, LegacyChirDiagnosticEmission)
+{
+    DiagnosticEngine diag;
+    diag.SetIsEmitter(true);
+    auto handler = std::make_unique<CompilerDiagnosticHandler>(diag);
+    handler->SetOutToStringStream();
+    diag.RegisterHandler(std::move(handler));
+
+    diag.Diagnose(Position{1, 1, 1}, DiagKind::const_eval_exception);
+    EXPECT_EQ(diag.GetErrorPrintCount(), 0);
+    EXPECT_EQ(diag.GetCategoryDiagnostic(DiagCategory::CHIR).size(), 1);
+    diag.Diagnose(DiagKind::chir_used_before_initialization, "x");
+    EXPECT_EQ(diag.GetErrorPrintCount(), 1);
+    diag.EmitCategoryDiagnostics(DiagCategory::CHIR);
+    EXPECT_EQ(diag.GetErrorPrintCount(), 2);
+}
+
+TEST(EngineTest, ConvertedDiagnosticsKeepOriginalKinds)
+{
+    DiagnosticEngine diag;
+    diag.Diagnose(Position{1, 1, 1}, DiagKind::sema_not_a_type, "value");
+    diag.Diagnose(Position{1, 2, 1}, DiagKind::sema_redefinition, "value");
+
+    auto diagnostics = diag.GetCategoryDiagnostic(DiagCategory::SEMA);
+    ASSERT_EQ(diagnostics.size(), 2);
+    for (const auto& diagnostic : diagnostics) {
+        EXPECT_EQ(diagnostic.GetDiagKind(), static_cast<int>(diagnostic.kind));
+    }
+    EXPECT_NE(diagnostics.front().GetDiagKind(), diagnostics.back().GetDiagKind());
+}
+
+TEST(EngineTest, DiagnosticKindIsIndependentOfPosition)
+{
+    Diagnostic legacy{INVALID_POSITION, INVALID_POSITION, DiagKind::sema_not_a_type};
+    EXPECT_EQ(legacy.GetDiagKind(), static_cast<int>(DiagKind::sema_not_a_type));
+
+    auto kind = DiagKindRefactor::sema_invalid_node_after_check;
+    Diagnostic refactored{true, MakeRange(INVALID_POSITION, INVALID_POSITION), kind};
+    EXPECT_EQ(refactored.GetDiagKind(), static_cast<int>(DiagKind::sema_diag_end) + static_cast<int>(kind));
+}
 
 TEST(EngineTest, OldDiagKindDefGuard)
 {

@@ -404,10 +404,16 @@ struct ASTHasherImpl {
     template <int whatTypeToHash> void HashPackage(const Package& p)
     {
         for (auto& file : p.files) {
+            bool hasExplicitImport = false;
             for (auto& import : file->imports) {
-                if (!import->TestAttr(Attribute::IMPLICIT_ADD)) {
-                    HashImportSpec<whatTypeToHash>(*import);
+                if (import->TestAttr(Attribute::IMPLICIT_ADD)) {
+                    continue;
                 }
+                if (!hasExplicitImport) {
+                    SUPERHash<whatTypeToHash>(TrimPackagePath(file->filePath));
+                    hasExplicitImport = true;
+                }
+                HashImportSpec<whatTypeToHash>(*import);
             }
             if (file->package) {
                 HashPackageSpec<NON_POSITION>(*file->package);
@@ -484,6 +490,10 @@ struct ASTHasherImpl {
     template <int whatTypeToHash> void HashLambdaExpr(const LambdaExpr& le)
     {
         HashExpr<whatTypeToHash>(le);
+        // Lambdas store the overflow strategy without retaining the annotation node.
+        if (le.TestAttr(Attribute::NUMERIC_OVERFLOW)) {
+            SUPERHash<whatTypeToHash>(static_cast<int64_t>(le.overflowStrategy));
+        }
         SUPERHash<whatTypeToHash>(le.funcBody);
     }
     template <int whatTypeToHash> void HashLetPatternDestructor(const LetPatternDestructor& lpd)

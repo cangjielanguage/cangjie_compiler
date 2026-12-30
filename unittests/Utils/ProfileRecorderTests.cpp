@@ -342,6 +342,27 @@ TEST_F(ProfileRecorderTest, CodeInfoJsonHandlesEmptyAndPopulatedRecords)
     empty.Enable(false);
 }
 
+#if defined(_WIN32) && defined(__MINGW64__)
+TEST_F(ProfileRecorderTest, MemorySamplingDoesNotAccumulateProcessHandles)
+{
+    UserMemoryUsage memory;
+    memory.Start("stage", "step", "");
+    memory.Stop("stage", "step", "");
+
+    DWORD before = 0;
+    DWORD after = 0;
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &before));
+    constexpr DWORD iterations = 128;
+    for (DWORD i = 0; i < iterations; ++i) {
+        memory.Start("stage", "step", "");
+        memory.Stop("stage", "step", "");
+    }
+    ASSERT_TRUE(GetProcessHandleCount(GetCurrentProcess(), &after));
+    // Allow incidental handle changes, but not a leaked handle per sample.
+    EXPECT_LT(after, before + iterations);
+}
+#endif
+
 TEST_F(ProfileRecorderTest, ParallelStagesKeepAllProfileRecords)
 {
     // The driver records backend execution while another thread deletes the compiler instance.

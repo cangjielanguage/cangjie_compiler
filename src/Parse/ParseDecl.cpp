@@ -564,7 +564,7 @@ void ParserImpl::CheckAnnotationAnno(PtrVector<Annotation>& annos, std::set<Modi
 void ParserImpl::CheckOverflowAnno(PtrVector<Annotation>& annos, ScopeKind scopeKind)
 {
     if (SeeingAny({TokenKind::FUNC, TokenKind::MAIN, TokenKind::INIT, TokenKind::AT_EXCL}) || SeeingMacroCall() ||
-        annos.empty()) {
+        annos.empty() || SeeingModalFuncDecl() || SeeingFinalizer()) {
         return;
     }
     // Primary Constructor
@@ -2514,6 +2514,10 @@ OwnedPtr<ThisParam> ParserImpl::ParseThisParam()
     ret->thisPos = lastToken.Begin();
     ret->modal = ParseModalInfo();
     ret->end = lastToken.End();
+    // ParseModalInfo already diagnoses an explicit mode when local mode is disabled.
+    if (!ret->modal && !IsLocalModeEnabled()) {
+        DiagLocalModeDisabled(MakeRange(ret->begin, ret->end));
+    }
     return ret;
 }
 

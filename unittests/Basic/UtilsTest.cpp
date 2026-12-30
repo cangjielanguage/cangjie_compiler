@@ -7,10 +7,31 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "cangjie/Basic/Match.h"
 #include "cangjie/Basic/Utils.h"
 
 #include "gtest/gtest.h"
 using namespace Cangjie;
+
+TEST(UtilsTest, MatchDefaultCase)
+{
+    struct Base {
+        virtual ~Base() = default;
+    };
+    struct Derived : Base {};
+    Base node;
+    bool called = false;
+    Meta::match(node)([&called](Derived&) { called = true; });
+    EXPECT_FALSE(called);
+
+    auto matchValue = [](Base& value) {
+        return Meta::match(value)([](Derived&) { return std::string("derived"); },
+            []() { return std::string("default"); });
+    };
+    EXPECT_EQ(matchValue(node), "default");
+    Derived derived;
+    EXPECT_EQ(matchValue(derived), "derived");
+}
 
 TEST(UtilsTest, GetHashTest)
 {
@@ -50,6 +71,21 @@ TEST(UtilsTest, StringSplitTest)
     for (size_t i = 0; i < res2.size(); ++i) {
         EXPECT_EQ(res2[i], case2Ret[i]);
     }
+}
+
+TEST(UtilsTest, SplitStringMultiCharacterDelimiter)
+{
+    EXPECT_EQ(Utils::SplitString("org::pkg::sub", "::"), (std::vector<std::string>{"org", "pkg", "sub"}));
+    EXPECT_EQ(Utils::SplitString("a:::", "::"), (std::vector<std::string>{"a", ":"}));
+    EXPECT_EQ(Utils::SplitString("::a::::", "::"), (std::vector<std::string>{"", "a", "", ""}));
+    EXPECT_EQ(Utils::SplitString("a\r\nb", "\r\n"), (std::vector<std::string>{"a", "b"}));
+}
+
+TEST(UtilsTest, SplitStringEmptyDelimiterOrInput)
+{
+    EXPECT_EQ(Utils::SplitString("abc", ""), std::vector<std::string>{"abc"});
+    EXPECT_TRUE(Utils::SplitString("", "").empty());
+    EXPECT_TRUE(Utils::SplitString("", "::").empty());
 }
 
 TEST(UtilsTest, SplitLinesTest0)
