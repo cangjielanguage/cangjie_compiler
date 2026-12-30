@@ -449,6 +449,21 @@ struct ImportPackageWalker {
         return false;
     }
 
+    // Ty::String() omits package names. Include them in type argument order, also for tuples and function types.
+    static uint64_t HashTypePackages(uint64_t hash, ModalTy ty)
+    {
+        if (!ty) {
+            return hash;
+        }
+        if (auto decl = Ty::GetDeclPtrOfTy(ty)) {
+            hash = ASTHasher::CombineHash(hash, Utils::SipHash::GetHashValue(decl->fullPackageName));
+        }
+        for (auto arg : ty->typeArgs) {
+            hash = HashTypePackages(hash, arg);
+        }
+        return hash;
+    }
+
     static uint64_t HashEnumPayloads(const EnumDecl& decl)
     {
         // The source layout hash is computed before type checking. Imported constructors expose resolved alias types.
@@ -460,6 +475,7 @@ struct ImportPackageWalker {
             }
             for (const auto& paramTy : funcTy->paramTys) {
                 hash = ASTHasher::CombineHash(hash, Utils::SipHash::GetHashValue(paramTy.String()));
+                hash = HashTypePackages(hash, paramTy);
             }
         }
         return hash;
@@ -487,6 +503,7 @@ struct ImportPackageWalker {
             if (member->astKind == ASTKind::VAR_DECL && IsInstance(*member)) {
                 auto fieldHash = Utils::SipHash::GetHashValue(member->rawMangleName);
                 ret.instVarHash = ASTHasher::CombineHash(ret.instVarHash, fieldHash);
+                ret.instVarHash = HashTypePackages(ret.instVarHash, member->GetTy());
             }
             ret.members.push_back(VisitMember(*member));
         }
