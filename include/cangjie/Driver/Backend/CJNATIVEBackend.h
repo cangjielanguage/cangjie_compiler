@@ -78,6 +78,7 @@ private:
     std::vector<TempFileInfo> GeneratePreprocessTools(const std::vector<TempFileInfo>& bitCodeFiles);
 
     void PreprocessOfNewPassManager(Tool& tool);
+    bool StopAtOptForLTOStaticLib();
     bool ProcessGenerationOfNormalCompile(const std::vector<TempFileInfo>& bitCodeFiles);
     bool ProcessGenerationOfIncrementalNoChangeCompile(const std::vector<TempFileInfo>& bitCodeFiles);
 
