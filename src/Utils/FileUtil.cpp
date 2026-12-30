@@ -40,7 +40,10 @@
 #define PATH_MAX MAX_PATH
 #endif
 #elif defined(__linux__) || defined(__APPLE__)
+#include <cerrno>
 #include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace Cangjie::FileUtil {
@@ -512,6 +515,25 @@ bool Remove(const std::string& itemPath)
 #endif
 }
 
+bool RemoveIfSymlink(const std::string& path)
+{
+#ifdef _WIN32
+    // Other kinds of reparse points, such as placeholders of cloud storage, are regular files for users.
+    WIN32_FIND_DATAA findData;
+    const HANDLE hFind = FindFirstFileA(path.c_str(), &findData);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return true;
+    }
+    FindClose(hFind);
+    const bool isSymlink = (findData.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+        findData.dwReserved0 == IO_REPARSE_TAG_SYMLINK;
+#else
+    struct stat statBuf;
+    const bool isSymlink = lstat(path.c_str(), &statBuf) == 0 && S_ISLNK(statBuf.st_mode);
+#endif
+    return !isSymlink || Remove(path);
+}
+
 bool RemoveDirectoryRecursively(const std::string& dirPath)
 {
     if (dirPath.empty()) {
@@ -591,6 +613,49 @@ bool ReadBinaryFileToBuffer(const std::string& filePath, std::vector<uint8_t>& b
     return failedReason.empty();
 }
 
+namespace {
+/**
+ * Create or overwrite the file. A symbolic link at the path is replaced instead of being followed.
+ */
+bool WriteWithoutFollowingSymlink(
+    const std::string& path, const char* data, size_t size, [[maybe_unused]] std::ios::openmode mode)
+{
+    if (!RemoveIfSymlink(path)) {
+        return false;
+    }
+#ifdef _WIN32
+    std::ofstream file(path, std::ios::out | mode);
+    if (!file.is_open()) {
+        return false;
+    }
+    file.write(data, static_cast<std::streamsize>(size));
+    file.close();
+    return !file.fail();
+#else
+    // With O_NOFOLLOW, a link that is created again after the check above makes `open` fail.
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+        S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    if (fd < 0) {
+        return false;
+    }
+    bool success = true;
+    while (size > 0) {
+        const ssize_t written = write(fd, data, size);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            success = false;
+            break;
+        }
+        data += written;
+        size -= static_cast<size_t>(written);
+    }
+    return close(fd) == 0 && success;
+#endif
+}
+} // namespace
+
 bool WriteToFile(const std::string& filePath, const std::string& data)
 {
     if (!FileExist(filePath)) {
@@ -605,21 +670,11 @@ bool WriteToFile(const std::string& filePath, const std::string& data)
         return false;
     }
     auto normalizedFilePath = JoinPath(normalizedDir.value(), GetFileName(filePath));
-    std::ofstream file(normalizedFilePath);
-    if (!file.is_open()) {
-        Errorln("Failed to open file " + normalizedFilePath);
+    if (!WriteWithoutFollowingSymlink(normalizedFilePath, data.data(), data.size(), std::ios::out)) {
+        Errorln("Failed to write to file " + normalizedFilePath);
         return false;
     }
-
-    file << data;
-
-    bool didSucceed = !file.fail();
-    if (!didSucceed) {
-        Errorln("Failed to write to file " + normalizedFilePath);
-    }
-    file.close();
-
-    return didSucceed;
+    return true;
 }
 
 bool WriteBufferToASTFile(const std::string& filePath, const std::vector<uint8_t>& buffer)
@@ -634,16 +689,9 @@ bool WriteBufferToASTFile(const std::string& filePath, const std::vector<uint8_t
     if (!realFilePath.has_value()) {
         return false;
     }
-    auto fileName = GetFileName(filePath);
-    std::ofstream outStream(JoinPath(realFilePath.value(), fileName), std::ofstream::out | std::ofstream::binary);
-    if (!outStream.is_open()) {
-        return false;
-    }
-    auto length = buffer.size();
-    outStream.write(reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(length));
-    bool success = !outStream.fail();
-    outStream.close();
-    return success;
+    auto outputPath = JoinPath(realFilePath.value(), GetFileName(filePath));
+    return WriteWithoutFollowingSymlink(
+        outputPath, reinterpret_cast<const char*>(buffer.data()), buffer.size(), std::ios::binary);
 }
 
 std::optional<std::string> ReadFileContent(const std::string& filePath, std::string& failedReason)

@@ -209,10 +209,7 @@ bool DefaultCIImpl::SaveCjo(const AST::Package& pkg)
         if (FileUtil::FileExist(astFlagFileInfo.filePath)) {
             FileUtil::Remove(astFlagFileInfo.filePath);
         }
-        std::ofstream file(astFlagFileInfo.filePath);
-        if (file.is_open()) {
-            file.close();
-        }
+        FileUtil::WriteBufferToASTFile(astFlagFileInfo.filePath, {});
         FileUtil::Remove(astFlagFileInfo.filePath);
     }
     return res;

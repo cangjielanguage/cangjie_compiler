@@ -10,8 +10,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -253,6 +255,129 @@ TEST(FileUtilExtraTest, WriteBufferToASTFileCreatesTheBaseDirectory)
     WriteRaw(blocker, "not a directory");
     EXPECT_FALSE(WriteBufferToASTFile(JoinPath(blocker, "pkg.cjo"), buffer));
 }
+
+#ifndef _WIN32
+namespace {
+bool IsSymlink(const std::string& path)
+{
+    struct stat st {};
+    return lstat(path.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+}
+} // namespace
+
+TEST(FileUtilExtraTest, RemoveIfSymlinkOnlyRemovesTheLinkItself)
+{
+    TempDir dir("cj_fileutil_rmlink");
+    std::string failedReason;
+
+    // Nothing to do for missing files and regular files.
+    const std::string target = JoinPath(dir.Path(), "target");
+    EXPECT_TRUE(RemoveIfSymlink(target));
+    WriteRaw(target, "KEEP");
+    EXPECT_TRUE(RemoveIfSymlink(target));
+    EXPECT_EQ(ReadFileContent(target, failedReason).value_or(""), "KEEP");
+
+    const std::string link = JoinPath(dir.Path(), "link");
+    ASSERT_EQ(symlink(target.c_str(), link.c_str()), 0);
+    EXPECT_TRUE(RemoveIfSymlink(link));
+    EXPECT_FALSE(IsSymlink(link));
+    EXPECT_EQ(ReadFileContent(target, failedReason).value_or(""), "KEEP");
+
+    ASSERT_EQ(symlink(JoinPath(dir.Path(), "missing").c_str(), link.c_str()), 0);
+    EXPECT_TRUE(RemoveIfSymlink(link));
+    EXPECT_FALSE(IsSymlink(link));
+}
+
+// Output files replace the symbolic links at their paths instead of being written through them.
+TEST(FileUtilExtraTest, WritingFilesDoesNotFollowSymlinks)
+{
+    const std::string data = "payload";
+    const std::vector<std::function<bool(const std::string&)>> writers = {
+        [&data](const std::string& path) { return WriteToFile(path, data); },
+        [&data](const std::string& path) {
+            return WriteBufferToASTFile(path, std::vector<uint8_t>(data.begin(), data.end()));
+        }};
+    for (const auto& write : writers) {
+        TempDir dir("cj_fileutil_symlink");
+        std::string failedReason;
+        const std::string outside = JoinPath(dir.Path(), "important.txt");
+        WriteRaw(outside, "KEEP");
+        const std::string missing = JoinPath(dir.Path(), "missing.txt");
+        const std::string realOut = JoinPath(dir.Path(), "real_out");
+        ASSERT_EQ(mkdir(realOut.c_str(), S_IRWXU), 0);
+
+        // The link points to an existing file.
+        const std::string output = JoinPath(realOut, "demo.cjo");
+        ASSERT_EQ(symlink(outside.c_str(), output.c_str()), 0);
+        EXPECT_TRUE(write(output));
+        EXPECT_FALSE(IsSymlink(output));
+        EXPECT_EQ(ReadFileContent(output, failedReason).value_or(""), data);
+        EXPECT_EQ(ReadFileContent(outside, failedReason).value_or(""), "KEEP");
+
+        // The link is dangling.
+        ASSERT_TRUE(Remove(output));
+        ASSERT_EQ(symlink(missing.c_str(), output.c_str()), 0);
+        EXPECT_TRUE(write(output));
+        EXPECT_FALSE(IsSymlink(output));
+        EXPECT_EQ(ReadFileContent(output, failedReason).value_or(""), data);
+        EXPECT_FALSE(FileExist(missing));
+
+        // An existing regular file is overwritten in place, its permissions are kept.
+        WriteRaw(output, "a longer old content");
+        ASSERT_EQ(chmod(output.c_str(), S_IRUSR | S_IWUSR), 0);
+        EXPECT_TRUE(write(output));
+        EXPECT_EQ(ReadFileContent(output, failedReason).value_or(""), data);
+        struct stat st {};
+        ASSERT_EQ(stat(output.c_str(), &st), 0);
+        EXPECT_EQ(st.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO), static_cast<mode_t>(S_IRUSR | S_IWUSR));
+
+        // The output directory itself is allowed to be a link.
+        const std::string linkedOut = JoinPath(dir.Path(), "linked_out");
+        ASSERT_EQ(symlink(realOut.c_str(), linkedOut.c_str()), 0);
+        EXPECT_TRUE(write(JoinPath(linkedOut, "other.cjo")));
+        EXPECT_TRUE(IsSymlink(linkedOut));
+        EXPECT_EQ(ReadFileContent(JoinPath(realOut, "other.cjo"), failedReason).value_or(""), data);
+    }
+}
+
+// Another process may create the link again between the check and the opening of the file.
+TEST(FileUtilExtraTest, WritingFilesDoesNotFollowConcurrentlyCreatedSymlinks)
+{
+    TempDir dir("cj_fileutil_race");
+    const std::string outside = JoinPath(dir.Path(), "important.txt");
+    WriteRaw(outside, "KEEP");
+    const std::string output = JoinPath(dir.Path(), "demo.cjo");
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> linksCreated{0};
+    std::thread attacker([&outside, &output, &stop, &linksCreated]() {
+        while (!stop) {
+            (void)unlink(output.c_str());
+            if (symlink(outside.c_str(), output.c_str()) == 0) {
+                ++linksCreated;
+            }
+        }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (linksCreated == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const int linksBeforeWriting = linksCreated;
+    constexpr int rounds = 5000;
+    for (int i = 0; i < rounds; ++i) {
+        // It is allowed to fail, but not to write to the target of the link.
+        (void)WriteBufferToASTFile(output, {1, 2, 3});
+    }
+    const int linksAfterWriting = linksCreated;
+    stop = true;
+    attacker.join();
+
+    EXPECT_GT(linksBeforeWriting, 0);
+    EXPECT_GT(linksAfterWriting, linksBeforeWriting) << "No link was created while the files were written.";
+    std::string failedReason;
+    EXPECT_EQ(ReadFileContent(outside, failedReason).value_or(""), "KEEP");
+}
+#endif
 
 TEST(FileUtilExtraTest, GetFileSizeIsZeroForMissingFiles)
 {
