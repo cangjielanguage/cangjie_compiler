@@ -276,11 +276,9 @@ TEST(LSPDeserGuardTest, DeserializeFromResultWithPresentEmptyFields)
 // The absent-item path of DeserializeItemsFromItemsBuf: a structurally-valid
 // result whose first item has no key (key() == nullptr). The Verifier accepts
 // it -- an absent string field is a legal default -- and the deserializer must
-// skip that item instead of dereferencing the absent key (-> SIGSEGV, or
-// decoding garbage into the wrong slot and shifting the following items).
-// Positive check: the skipped slot [0] stays default while the valid item in
-// slot [1] still decodes to its own key/value. If the guard were reverted, this
-// either crashes (RunInChild) or items[1] ends up mis-decoded.
+// skip that item instead of dereferencing the absent key (-> SIGSEGV) or
+// leaving a half-initialized ItemInfo with kind == 0 behind.
+// Positive check: the invalid item is dropped and the valid item decodes.
 TEST(LSPDeserGuardTest, DeserializeItemsFromResultSkipsKeyAbsentItem)
 {
     flatbuffers::FlatBufferBuilder b(128);
@@ -295,8 +293,7 @@ TEST(LSPDeserGuardTest, DeserializeItemsFromResultSkipsKeyAbsentItem)
     auto [signaled, signo] = RunInChild([&] {
         std::vector<Cangjie::ItemInfo> items;
         MacroEvalMsgSerializer::DeSerializeItemsFromResult(items, buf);
-        _exit((items.size() == 2u && items[0].key.empty() && items[1].key == "k2" &&
-               items[1].sValue == "v2")
+        _exit((items.size() == 1u && items[0].key == "k2" && items[0].sValue == "v2")
                   ? 0
                   : 1);
     });
@@ -306,10 +303,9 @@ TEST(LSPDeserGuardTest, DeserializeItemsFromResultSkipsKeyAbsentItem)
     // Re-run in-process for a precise diagnostic (no fork noise).
     std::vector<Cangjie::ItemInfo> items;
     MacroEvalMsgSerializer::DeSerializeItemsFromResult(items, buf);
-    ASSERT_EQ(items.size(), 2u) << "skip must leave a default slot, not a shrunken vector";
-    EXPECT_EQ(items[0].key, "");
-    EXPECT_EQ(items[1].key, "k2");
-    EXPECT_EQ(items[1].sValue, "v2");
+    ASSERT_EQ(items.size(), 1u) << "invalid item must not occupy a slot";
+    EXPECT_EQ(items[0].key, "k2");
+    EXPECT_EQ(items[0].sValue, "v2");
 }
 
 // A MacroResult carrying all four ItemKind value types round-trips through
@@ -325,9 +321,8 @@ TEST(LSPDeserGuardTest, DeserializeItemsFromResultAllKindsRoundtrip)
     auto boItem = BuildItemInfo(b, "bo", OptionValue_bValue,
         b.CreateStruct(MacroMsgFormat::BoolValue(true)).Union());
     // Build a REAL Token vector (val field present) so the TKS branch decodes
-    // normally. An EMPTY token vector with val present decodes to an empty
-    // tValue; a val-absent TokensValue is deliberately NOT used here because it
-    // dereferences a nullptr in the deserializer (see the file-top comment).
+    // normally. A val-absent TokensValue is covered separately by the guard test
+    // DeserializeItemsFromResultSurvivesAbsentVal below.
     auto emptyTks = CreateTokensValue(b,
         b.CreateVector(std::vector<flatbuffers::Offset<MacroMsgFormat::Token>>{}));
     auto tItem = BuildItemInfo(b, "t", OptionValue_tValue, emptyTks.Union());
@@ -375,6 +370,81 @@ TEST(LSPDeserGuardTest, DeserializeItemsFromResultDecodesTksItem)
     EXPECT_EQ(items[0].tValue[0].Begin().fileID, 1u);
     EXPECT_EQ(items[0].tValue[0].Begin().line, 2);
     EXPECT_EQ(items[0].tValue[0].Begin().column, 3);
+}
+
+// Result-direction guard: a TokensValue whose val() is absent must be skipped
+// without crashing and without leaving a half-valid ItemInfo behind, while a
+// later valid item still decodes.
+TEST(LSPDeserGuardTest, DeserializeItemsFromResultSurvivesAbsentVal)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto tNoVal = BuildItemInfo(b, "tNoVal", OptionValue_tValue, CreateTokensValue(b, 0).Union());
+    auto ok = BuildItemInfo(b, "ok", OptionValue_sValue, b.CreateString("v").Union());
+    FinishMacroResultItemsMsg(b, std::vector<flatbuffers::Offset<ItemInfo>>{tNoVal, ok});
+    auto buf = GetBuffer(b);
+
+    auto [signaled, signo] = RunInChild([&] {
+        std::vector<Cangjie::ItemInfo> items;
+        MacroEvalMsgSerializer::DeSerializeItemsFromResult(items, buf);
+        _exit((items.size() == 1u && items[0].key == "ok" && items[0].sValue == "v") ? 0 : 1);
+    });
+    EXPECT_FALSE(signaled) << "DeSerializeItemsFromResult SEGV on absent val (signal " << signo
+                           << "): the val() null guard may have been reverted!";
+
+    std::vector<Cangjie::ItemInfo> items;
+    MacroEvalMsgSerializer::DeSerializeItemsFromResult(items, buf);
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].key, "ok");
+    EXPECT_EQ(items[0].sValue, "v");
+}
+
+// Result-direction guard: a key-present item whose sValue union payload is
+// absent (value_as_sValue() == nullptr) must also be dropped rather than
+// occupying a slot with kind == 0.
+TEST(LSPDeserGuardTest, DeserializeItemsFromResultSkipsAbsentSValue)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto noValue = CreateItemInfo(b, b.CreateString("noValue"), OptionValue_sValue, 0);
+    auto ok = BuildItemInfo(b, "ok", OptionValue_sValue, b.CreateString("v").Union());
+    FinishMacroResultItemsMsg(b, std::vector<flatbuffers::Offset<ItemInfo>>{noValue, ok});
+    auto buf = GetBuffer(b);
+
+    std::vector<Cangjie::ItemInfo> items;
+    MacroEvalMsgSerializer::DeSerializeItemsFromResult(items, buf);
+    ASSERT_EQ(items.size(), 1u);
+    EXPECT_EQ(items[0].key, "ok");
+    EXPECT_EQ(items[0].sValue, "v");
+}
+
+// Result-direction guard: a structurally-valid Diagnostic with every optional
+// field absent must deserialize with default values instead of dereferencing
+// absent begin/end/errorMessage/mainHint accessors.
+TEST(LSPDeserGuardTest, DeserializeDiagsFromResultSurvivesAbsentFields)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto diagOff = CreateDiagnostic(b);
+    auto diagsOff = b.CreateVector(std::vector<flatbuffers::Offset<Diagnostic>>{diagOff});
+    auto resOff = CreateMacroResult(b, 0, 0, 0, 0, 0, diagsOff);
+    auto msgOff = CreateMacroMsg(b, MsgContent_macroResult, resOff.Union());
+    b.Finish(msgOff);
+    auto buf = GetBuffer(b);
+
+    auto [signaled, signo] = RunInChild([&] {
+        std::vector<Cangjie::Diagnostic> diags;
+        MacroEvalMsgSerializer::DeSerializeDiagsFromResult(diags, buf);
+        _exit((diags.size() == 1u && diags[0].errorMessage.empty() &&
+               diags[0].mainHint.str.empty())
+                  ? 0
+                  : 1);
+    });
+    EXPECT_FALSE(signaled) << "DeSerializeDiagsFromResult SEGV on absent diag fields (signal "
+                           << signo << "): the diag field null guards may have been reverted!";
+
+    std::vector<Cangjie::Diagnostic> diags;
+    MacroEvalMsgSerializer::DeSerializeDiagsFromResult(diags, buf);
+    ASSERT_EQ(diags.size(), 1u);
+    EXPECT_EQ(diags[0].errorMessage, "");
+    EXPECT_EQ(diags[0].mainHint.str, "");
 }
 
 // A status value that does not map to a valid MacroEvalStatus enumerator.
@@ -440,4 +510,193 @@ TEST(LSPDeserGuardTest, DeSerializeAssertParentsFromResultDecodesList)
     ASSERT_EQ(assertParents.size(), 2u);
     EXPECT_EQ(assertParents[0], "parent.m1");
     EXPECT_EQ(assertParents[1], "parent.m2");
+}
+
+// ---------------------------------------------------------------------------
+// Call-direction (srv) absent-field guard coverage for the DeSerialize*FromCall
+// family and the shared token decoder. A MacroCall table is a set of optional
+// fields, so a buffer that passes the Verifier may legally omit any of them;
+// the srv consumer must survive the absent-field accessors (nullptr) instead
+// of dereferencing them and crashing the macro server process.
+// ---------------------------------------------------------------------------
+
+// Finish a bare MacroCall table (all fields at their defaults) as the buffer
+// root and hand the deserializers the same table reference the srv code passes
+// in after verifying the wrapping MacroMsg.
+static std::vector<uint8_t> BuildBareMacroCallBuf()
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto callOff = CreateMacroCall(b);
+    b.Finish(callOff);
+    return std::vector<uint8_t>(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+}
+
+// Bare MacroCall: every optional field is absent. Reverted guards SIGSEGV on
+// id()->name(), *args(), *attrs(), parentNames()->size(), childMsges()->size()
+// and *begin()/*end(); the fixed versions return with the out-params cleared.
+TEST(LSPDeserGuardTest, FromCallFamilySurvivesBareMacroCall)
+{
+    auto buf = BuildBareMacroCallBuf();
+    auto& callFmt = *flatbuffers::GetRoot<MacroMsgFormat::MacroCall>(buf.data());
+
+    auto [signaled, signo] = RunInChild([&] {
+        std::string id = "UNTOUCHED";
+        Cangjie::Position pos;
+        MacroEvalMsgSerializer::DeSerializeIdInfoFromCall(id, pos, callFmt);
+        std::vector<Cangjie::Token> args(1, Cangjie::Token(Cangjie::TokenKind::IDENTIFIER, "pre"));
+        MacroEvalMsgSerializer::DeSerializeArgsFromCall(args, callFmt);
+        std::vector<Cangjie::Token> attrs(1, Cangjie::Token(Cangjie::TokenKind::IDENTIFIER, "pre"));
+        MacroEvalMsgSerializer::DeSerializeAttrsFromCall(attrs, callFmt);
+        std::vector<std::string> parentNames(1, "pre");
+        MacroEvalMsgSerializer::DeSerializeParentNamesFromCall(parentNames, callFmt);
+        std::vector<Cangjie::ChildMessage> childMsges(1);
+        MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(childMsges, callFmt);
+        Cangjie::Position begin;
+        Cangjie::Position end;
+        MacroEvalMsgSerializer::DeSerializeRangeFromCall(begin, end, callFmt);
+    });
+    EXPECT_FALSE(signaled) << "DeSerialize*FromCall crashed on a bare MacroCall (signal " << signo
+                           << "), the call-direction absent-field guard may have been reverted!";
+    if (signaled) {
+        GTEST_FAIL() << "LSP regression: nullptr dereference in the srv->macro direction -> SIGSEGV.";
+    }
+
+    // Re-run in-process for precise value assertions (safe once not signaled).
+    std::string id = "UNTOUCHED";
+    Cangjie::Position pos;
+    MacroEvalMsgSerializer::DeSerializeIdInfoFromCall(id, pos, callFmt);
+    EXPECT_EQ(id, "UNTOUCHED"); // id absent -> early-return leaves it alone
+
+    std::vector<Cangjie::Token> args(1, Cangjie::Token(Cangjie::TokenKind::IDENTIFIER, "pre"));
+    MacroEvalMsgSerializer::DeSerializeArgsFromCall(args, callFmt);
+    EXPECT_TRUE(args.empty()); // cleared first, then the absent-field guard returns
+
+    std::vector<Cangjie::Token> attrs(1, Cangjie::Token(Cangjie::TokenKind::IDENTIFIER, "pre"));
+    MacroEvalMsgSerializer::DeSerializeAttrsFromCall(attrs, callFmt);
+    EXPECT_TRUE(attrs.empty());
+
+    std::vector<std::string> parentNames(1, "pre");
+    MacroEvalMsgSerializer::DeSerializeParentNamesFromCall(parentNames, callFmt);
+    EXPECT_TRUE(parentNames.empty());
+
+    std::vector<Cangjie::ChildMessage> childMsges(1);
+    MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(childMsges, callFmt);
+    EXPECT_TRUE(childMsges.empty());
+}
+
+// A MacroCall with id present but name/pos absent must not crash; the out
+// params keep their prior values like the result-direction id guards.
+TEST(LSPDeserGuardTest, FromCallIdNameAbsentLeavesIdUntouched)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto idNoName = CreateIdInfo(b, 0, nullptr); // name and pos omitted
+    auto callOff = CreateMacroCall(b, idNoName);
+    b.Finish(callOff);
+    std::vector<uint8_t> buf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+    auto& callFmt = *flatbuffers::GetRoot<MacroMsgFormat::MacroCall>(buf.data());
+
+    auto [signaled, signo] = RunInChild([&] {
+        std::string id = "UNTOUCHED";
+        Cangjie::Position pos;
+        MacroEvalMsgSerializer::DeSerializeIdInfoFromCall(id, pos, callFmt);
+    });
+    EXPECT_FALSE(signaled) << "DeSerializeIdInfoFromCall crashed on id.name-absent buffer (signal "
+                           << signo << ")!";
+    if (signaled) {
+        GTEST_FAIL() << "LSP regression: nullptr dereference on call->id()->name() -> SIGSEGV.";
+    }
+
+    std::string id = "UNTOUCHED";
+    Cangjie::Position pos;
+    MacroEvalMsgSerializer::DeSerializeIdInfoFromCall(id, pos, callFmt);
+    EXPECT_EQ(id, "UNTOUCHED");
+}
+
+// A MacroCall whose args vector holds a token with value/begin/end absent:
+// the shared token decoder falls back to defaults instead of dereferencing
+// nullptr, and the args vector still decodes to one default-valued token.
+TEST(LSPDeserGuardTest, FromCallArgsTokenWithAbsentFieldsIsSafe)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto tkOff = CreateToken(b, static_cast<uint8_t>(Cangjie::TokenKind::IDENTIFIER),
+        0, nullptr, nullptr, 0); // value/begin/end omitted
+    auto argsOff = b.CreateVector(std::vector<flatbuffers::Offset<MacroMsgFormat::Token>>{tkOff});
+    auto callOff = CreateMacroCall(b, 0, false, argsOff);
+    b.Finish(callOff);
+    std::vector<uint8_t> buf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+    auto& callFmt = *flatbuffers::GetRoot<MacroMsgFormat::MacroCall>(buf.data());
+
+    auto [signaled, signo] = RunInChild([&] {
+        std::vector<Cangjie::Token> args;
+        MacroEvalMsgSerializer::DeSerializeArgsFromCall(args, callFmt);
+    });
+    EXPECT_FALSE(signaled) << "DeserializeTokenFromTokenBuf crashed on a token with absent "
+                           << "value/begin/end (signal " << signo << ")!";
+    if (signaled) {
+        GTEST_FAIL() << "LSP regression: nullptr dereference on tkBuffer.value()->str() -> SIGSEGV.";
+    }
+
+    std::vector<Cangjie::Token> args;
+    MacroEvalMsgSerializer::DeSerializeArgsFromCall(args, callFmt);
+    ASSERT_EQ(args.size(), 1u);
+    EXPECT_EQ(args[0].Value(), "");
+}
+
+// A MacroCall whose childMsges element omits childName and items: the
+// invalid entry is dropped (aligned with the items drop guard), no empty
+// placeholder with childName="" is left behind.
+TEST(LSPDeserGuardTest, FromCallChildMsgWithAbsentFieldsIsSafe)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto childOff = CreateChildMsg(b); // childName/items omitted
+    auto childrenOff =
+        b.CreateVector(std::vector<flatbuffers::Offset<MacroMsgFormat::ChildMsg>>{childOff});
+    auto callOff = CreateMacroCall(b, 0, false, 0, 0, 0, childrenOff);
+    b.Finish(callOff);
+    std::vector<uint8_t> buf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+    auto& callFmt = *flatbuffers::GetRoot<MacroMsgFormat::MacroCall>(buf.data());
+
+    auto [signaled, signo] = RunInChild([&] {
+        std::vector<Cangjie::ChildMessage> childMsges;
+        MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(childMsges, callFmt);
+    });
+    EXPECT_FALSE(signaled) << "DeSerializeChildMsgesFromCall crashed on a ChildMsg with absent "
+                           << "childName/items (signal " << signo << ")!";
+    if (signaled) {
+        GTEST_FAIL() << "LSP regression: nullptr dereference on childMsg->childName()->str() -> SIGSEGV.";
+    }
+
+    std::vector<Cangjie::ChildMessage> childMsges;
+    MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(childMsges, callFmt);
+    ASSERT_EQ(childMsges.size(), 0u);
+}
+
+// Call-direction guard: invalid ItemInfo entries (absent key or absent union
+// payload) inside a ChildMsg must be dropped so TraverseMacroNode never builds
+// truncated (key, type, value) triples for the runtime.
+TEST(LSPDeserGuardTest, FromCallChildMsgSkipsInvalidItems)
+{
+    flatbuffers::FlatBufferBuilder b(128);
+    auto noKey = CreateItemInfo(b, 0, OptionValue_sValue, b.CreateString("v").Union());
+    auto noValue = CreateItemInfo(b, b.CreateString("noValue"), OptionValue_sValue, 0);
+    auto ok = BuildItemInfo(b, "ok", OptionValue_iValue,
+        b.CreateStruct(MacroMsgFormat::IntValue(7)).Union());
+    auto itemsOff = b.CreateVector(
+        std::vector<flatbuffers::Offset<ItemInfo>>{noKey, noValue, ok});
+    auto childOff = CreateChildMsg(b, b.CreateString("inner"), itemsOff);
+    auto childrenOff =
+        b.CreateVector(std::vector<flatbuffers::Offset<MacroMsgFormat::ChildMsg>>{childOff});
+    auto callOff = CreateMacroCall(b, 0, false, 0, 0, 0, childrenOff);
+    b.Finish(callOff);
+    std::vector<uint8_t> buf(b.GetBufferPointer(), b.GetBufferPointer() + b.GetSize());
+    auto& callFmt = *flatbuffers::GetRoot<MacroMsgFormat::MacroCall>(buf.data());
+
+    std::vector<Cangjie::ChildMessage> childMsges;
+    MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(childMsges, callFmt);
+    ASSERT_EQ(childMsges.size(), 1u);
+    EXPECT_EQ(childMsges[0].childName, "inner");
+    ASSERT_EQ(childMsges[0].items.size(), 1u);
+    EXPECT_EQ(childMsges[0].items[0].key, "ok");
+    EXPECT_EQ(childMsges[0].items[0].kind, Cangjie::ItemKind::INT);
+    EXPECT_EQ(childMsges[0].items[0].iValue, 7);
 }

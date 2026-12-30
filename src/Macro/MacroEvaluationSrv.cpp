@@ -303,13 +303,20 @@ void Cangjie::CompleteLegacyMacroLibPath(MacroCall& call, const std::unordered_s
 
 void MacroEvaluation::DeSerializeMacroCall(const MacroMsgFormat::MacroCall& callFmt)
 {
+    if (callFmt.methodName() == nullptr || callFmt.libPath() == nullptr) {
+        // A call without methodName or libPath cannot be resolved reliably;
+        // treat absent fields as "drop the message" like the result direction
+        // does, instead of falling back to scanning already-opened libraries.
+        Errorln("DeSerializeMacroCall: methodName or libPath is absent, drop the macro call");
+        return;
+    }
     macDecls.emplace_back(CreateMacroExpand(callFmt));
     auto macCall = std::make_unique<MacroCall>(macDecls.back().get());
     MacroEvalMsgSerializer::DeSerializeParentNamesFromCall(macCall->parentNames, callFmt);
     MacroEvalMsgSerializer::DeSerializeChildMsgesFromCall(macCall->childMessages, callFmt);
     macCall->methodName = callFmt.methodName()->str();
-    macCall->packageName = callFmt.packageName()->str();
-    macCall->libPath = callFmt.libPath()->str();
+    macCall->packageName = callFmt.packageName() != nullptr ? callFmt.packageName()->str() : "";
+    macCall->libPath = callFmt.libPath() != nullptr ? callFmt.libPath()->str() : "";
     CompleteLegacyMacroLibPath(*macCall, g_preloadedLibs);
     macCall->ci = ci;
     macCalls.emplace_back(std::move(macCall));
@@ -320,9 +327,13 @@ bool MacroEvaluation::EvalMacroCall(std::vector<uint8_t>& msg)
     if (MacroEvalMsgSerializer::GetMacroMsgContenType(msg) == MacroMsgFormat::MsgContent::MsgContent_multiCalls) {
         // callsOffset->calls() may be empty, but need to wait macrocall eval result for parallel macro.
         auto callsOffset = MacroMsgFormat::GetMacroMsg(msg.data())->content_as_multiCalls();
-        flatbuffers::uoffset_t callSize = callsOffset->calls()->size();
-        for (flatbuffers::uoffset_t i = 0; i < callSize; i++) {
-            DeSerializeMacroCall(*callsOffset->calls()->Get(i));
+        if (callsOffset == nullptr || callsOffset->calls() == nullptr) {
+            Errorln("EvalMacroCall: calls is absent, drop the message");
+        } else {
+            flatbuffers::uoffset_t callSize = callsOffset->calls()->size();
+            for (flatbuffers::uoffset_t i = 0; i < callSize; i++) {
+                DeSerializeMacroCall(*callsOffset->calls()->Get(i));
+            }
         }
     }
     if (macCalls.empty()) {

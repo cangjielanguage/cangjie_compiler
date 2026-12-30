@@ -161,6 +161,10 @@ void MacroCall::TraverseMacroNode(
             }
             std::vector<void*> itemInfo;
             for (auto& it : cm.items) {
+                if (it.kind != ItemKind::STRING && it.kind != ItemKind::INT &&
+                    it.kind != ItemKind::BOOL && it.kind != ItemKind::TKS) {
+                    continue;
+                }
                 itemInfo.emplace_back(it.key.data());
                 if (it.kind == ItemKind::STRING) {
                     itemInfo.emplace_back(it.sValue.data()); // string value
