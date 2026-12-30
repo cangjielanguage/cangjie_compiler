@@ -16,6 +16,8 @@
 #if (defined RELEASE)
 #include "SignalUtil.h"
 
+#include <cstddef>
+
 namespace {
 // standby stack size after stack overflow
 constexpr size_t SIGNAL_STACK_SIZE = 8192;
@@ -24,31 +26,41 @@ constexpr size_t SIGNAL_NUM = 6;
 constexpr int SIGNALS[SIGNAL_NUM] = {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGTRAP};
 const std::vector<std::string> SIGNALS_STR = {"SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV", "SIGTRAP"};
 
+// Upper bound for the threads that lost the race to wait for the reporting thread to exit the process.
+constexpr unsigned int CRASH_REPORT_TIMEOUT_SECONDS = 5;
+std::atomic<bool> g_isReportingCrash{false};
+
 void SignalHandler(int signum)
 {
+    // Only the first crashing thread reports the ICE and deletes temporary files, it then terminates the process.
+    // Other threads must neither write anything nor exit before that.
+    if (g_isReportingCrash.exchange(true)) {
+        for (unsigned int left = CRASH_REPORT_TIMEOUT_SECONDS; left > 0;) {
+            left = sleep(left);
+        }
+        _exit(128 + signum); // Add 128 to return the same error code as if the program crashed.
+    }
     Cangjie::Signal::ConcurrentSynchronousSignalHandler(signum);
 }
 } // namespace
 
-// Save old alternate stack.
-static stack_t g_oldAltStack;
-// Alternative signal stack in case stack overflow happened.
-__attribute__((__used__)) static char g_altStackPointer[SIGNAL_STACK_SIZE] = {0};
-
 namespace Cangjie {
 void CreateAltSignalStack()
 {
+    // The alternate signal stack is a per-thread attribute, so its memory must not be shared between threads.
+    alignas(std::max_align_t) static thread_local char altStack[SIGNAL_STACK_SIZE];
+
     // If there is an existing alternate signal stack, we do not introduce new one.
-    if (sigaltstack(nullptr, &g_oldAltStack) != 0 || (g_oldAltStack.ss_flags & SS_ONSTACK) != 0 ||
-        (g_oldAltStack.ss_sp && g_oldAltStack.ss_size >= SIGNAL_STACK_SIZE)) {
+    stack_t current = {};
+    if (sigaltstack(nullptr, &current) != 0 || (current.ss_flags & SS_ONSTACK) != 0 ||
+        (current.ss_sp && current.ss_size >= SIGNAL_STACK_SIZE)) {
         return;
     }
 
-    stack_t sigstack;
-    sigstack.ss_sp = static_cast<void*>(g_altStackPointer);
+    stack_t sigstack = {};
+    sigstack.ss_sp = static_cast<void*>(altStack);
     sigstack.ss_size = SIGNAL_STACK_SIZE;
-    sigstack.ss_flags = 0;
-    if (sigaltstack(&sigstack, &g_oldAltStack) != 0) {
+    if (sigaltstack(&sigstack, nullptr) != 0) {
         InternalError("Failed to create a backup stack for the thread.");
     }
 }
@@ -58,6 +70,11 @@ void RegisterCrashSignalHandler()
     struct sigaction sa;
     sa.sa_handler = SignalHandler;
     sigemptyset(&sa.sa_mask);
+    // Block the crash signals, so that a fault inside the handler terminates the process.
+    // `SA_RESETHAND` is not an option, a second crashing thread would kill the process during the report.
+    for (auto& sig : SIGNALS) {
+        (void)sigaddset(&sa.sa_mask, sig);
+    }
     sa.sa_flags = SA_ONSTACK;
     for (auto& sig : SIGNALS) {
         if (sigaction(sig, &sa, nullptr) == -1) {

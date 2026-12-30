@@ -20,9 +20,14 @@
 #include <windows.h>
 #endif
 
+#include <condition_variable>
 #include <fstream>
 #include <iostream>
+#include <mutex>
+#include <set>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 using namespace Cangjie;
 
@@ -151,22 +156,29 @@ void VerifyErrorOutput(std::string signalValue, std::string module)
 
 #define MAX_PATH 4096
 
-int ExecuteProcess(std::string signalValue, std::string triggerPoint)
+int ExecuteProcess(
+    std::string signalValue, std::string triggerPoint, std::vector<std::string> cjcArgs = {TEMP_CJ_FILE_NAME})
 {
     std::stringstream ss;
     ss << signalValue << "_" << triggerPoint << "_" << TEMP_ERROR_OUTPUT_NAME;
-    std::string commandLine = ss.str();
     char buffer[MAX_PATH] = {0};
     if (readlink("/proc/self/exe", buffer, MAX_PATH) == -1) {
         return -1;
     }
     std::string exePath = FileUtil::GetDirPath(std::string(buffer)) + "/SignalTestCJC";
+    cjcArgs.insert(cjcArgs.begin(), exePath);
+    cjcArgs.emplace_back(ss.str());
+    std::vector<char*> argv;
+    for (auto& arg : cjcArgs) {
+        argv.emplace_back(arg.data());
+    }
+    argv.emplace_back(nullptr);
     pid_t pid;
     pid_t wpid;
     int status;
     pid = fork();
     if (pid == 0) {
-        if (execl(exePath.c_str(), exePath.c_str(), TEMP_CJ_FILE_NAME.c_str(), commandLine.c_str(), nullptr) == -1) {
+        if (execv(exePath.c_str(), argv.data()) == -1) {
             _exit(1);
         }
     } else if (pid > 0) {
@@ -247,6 +259,62 @@ CT(SIGTRAP, parser)
 CT(SIGBUS, parser)
 #endif
 CTSO(parser)
+
+#ifdef __unix__
+// The alternate signal stack is a per-thread attribute, threads alive at the same time must not share its memory.
+TEST_F(SignalTests, AltSignalStackIsPerThread)
+{
+    constexpr size_t threadsNum = 8;
+    std::mutex mtx;
+    std::condition_variable cv;
+    size_t installed = 0;
+    std::set<void*> stacks;
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < threadsNum; ++i) {
+        threads.emplace_back([&]() {
+            Cangjie::CreateAltSignalStack();
+            stack_t current = {};
+            int ret = sigaltstack(nullptr, &current);
+            std::unique_lock<std::mutex> lock(mtx);
+            EXPECT_EQ(ret, 0);
+            EXPECT_EQ(current.ss_flags & SS_DISABLE, 0);
+            (void)stacks.insert(current.ss_sp);
+            ++installed;
+            cv.notify_all();
+            // Keep the thread alive, otherwise its memory can be reused by another thread.
+            cv.wait(lock, [&]() { return installed == threadsNum; });
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(stacks.size(), threadsNum);
+}
+
+// When several parser threads crash at the same time, exactly one complete ICE message is expected.
+TEST_F(SignalTests, parserParallelStackOverflow)
+{
+    if (std::thread::hardware_concurrency() < 2) {
+        GTEST_SKIP() << "At least 2 parser threads are required.";
+    }
+    constexpr int filesNum = 4; // ParallelStackOverflowCallback in SignalTestCJC.cpp depends on this number.
+    constexpr int repeatTimes = 10;
+    std::vector<std::string> args = {"--jobs", std::to_string(filesNum)};
+    for (int i = 0; i < filesNum; ++i) {
+        std::string fileName = "./parallelSignalTest" + std::to_string(i) + ".cj";
+        std::ofstream(fileName) << "func f" << i << "() {}\n";
+        args.emplace_back(fileName);
+    }
+    for (int i = 0; i < repeatTimes; ++i) {
+        std::ofstream(TEMP_ERROR_OUTPUT_NAME, std::ofstream::trunc).close();
+        EXPECT_EQ(ExecuteProcess("ParallelStackOverflow", "parser", args), STACK_OVERFLOW_RETURN_CODE);
+        VerifyErrorOutput("StackOverflow", "parser");
+    }
+    for (int i = 0; i < filesNum; ++i) {
+        FileUtil::Remove("./parallelSignalTest" + std::to_string(i) + ".cj");
+    }
+}
+#endif
 
 // CT(SIGABRT, sema)
 // CT(SIGFPE, sema)
