@@ -525,6 +525,7 @@ public:
 private:
     bool noColor{false};
     bool jsonFormat{false};
+    mutable std::mutex emitMtx;
     mutable std::map<DiagCategory, std::unordered_set<Diagnostic, hashFunc, equalFunc>> diagnostics;
     mutable std::list<std::string> diagsJsonBuff;
     mutable std::string diagNumJsonBuff;

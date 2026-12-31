@@ -552,6 +552,7 @@ void DiagnosticEngineImpl::IncreaseErrorCount()
 uint64_t DiagnosticEngineImpl::GetWarningCount()
 {
     [[maybe_unused]] std::lock_guard<std::mutex> guard(firstErrorCategoryMtx);
+    [[maybe_unused]] std::lock_guard<std::mutex> countGuard(mux);
     if (firstErrorCategory.has_value()) {
         uint64_t cnt = 0;
         // For warning, the count is total from start to first error category.
@@ -566,6 +567,7 @@ uint64_t DiagnosticEngineImpl::GetWarningCount()
 uint64_t DiagnosticEngineImpl::GetErrorCount()
 {
     [[maybe_unused]] std::lock_guard<std::mutex> guard(firstErrorCategoryMtx);
+    [[maybe_unused]] std::lock_guard<std::mutex> countGuard(mux);
     if (firstErrorCategory.has_value()) {
         // For warning, the count is number of first error category.
         if (auto iter = countByCategory.find(firstErrorCategory.value()); iter != countByCategory.end()) {
@@ -1088,6 +1090,7 @@ void CompilerDiagnosticHandler::HandleDiagnose(Diagnostic& d)
 
 void CompilerDiagnosticHandler::EmitDiagnose(Diagnostic d)
 {
+    std::lock_guard<std::mutex> lock(emitMtx);
     if (!diag.GetIsEmitter()) {
         return;
     }
@@ -1144,6 +1147,9 @@ DiagnosticInfo CompilerDiagnosticHandler::GetDiagnosticInfo(Diagnostic d)
 
 void CompilerDiagnosticHandler::CacheTheCountInJsonFormat()
 {
+    // JSON buffers are written in EmitDiagnose under emitMtx; keep this write in the same
+    // synchronization domain. Callers run after macro workers have been joined.
+    std::lock_guard<std::mutex> lock(emitMtx);
     DiagnosticJsonFormatter formatter(diag);
     diagNumJsonBuff = formatter.FormatDiagnosticCountToJsonString();
 }
@@ -1162,6 +1168,10 @@ void CompilerDiagnosticHandler::EmitDiagnosesInJson() noexcept
     if (!diag.GetIsEmitter()) {
         return;
     }
+    // EmitDiagnosesInJson is invoked after macro workers have been joined (e.g. from the engine
+    // destructor); take emitMtx so buffered JSON state is read in the same synchronization
+    // domain it was written in EmitDiagnose.
+    std::lock_guard<std::mutex> lock(emitMtx);
     std::cerr << DiagnosticJsonFormatter::AssembleDiagnosticJsonString(diagsJsonBuff, diagNumJsonBuff);
 }
 
