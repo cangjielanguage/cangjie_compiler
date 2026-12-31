@@ -90,8 +90,9 @@ public:
      */
     bool IsObfuscationEnabled() const override
     {
-        return enableStringObfuscation || enableConstObfuscation || enableLayoutObfuscation ||
-            enableCFflattenObfuscation || enableCFBogusObfuscation;
+        return enableStringObfuscation.value_or(enableObfAll) || enableConstObfuscation.value_or(enableObfAll) ||
+            enableLayoutObfuscation.value_or(enableObfAll) || enableCFflattenObfuscation.value_or(enableObfAll) ||
+            enableCFBogusObfuscation.value_or(enableObfAll);
     }
 
     std::optional<bool> enableObfExportSyms;
@@ -135,6 +136,7 @@ protected:
 
 private:
     bool CheckObfuscationOptions() const;
+    bool CheckLayoutObfOption(bool hasValue, const char* errorMessage) const;
     bool CheckTargetCPUOption();
     bool SetupSysroot();
     bool CheckRuntimeRPath() const;

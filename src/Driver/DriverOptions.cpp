@@ -177,7 +177,7 @@ bool DriverOptions::ReprocessObfuseOption()
         if (!enableCFBogusObfuscation.has_value()) {
             enableCFBogusObfuscation = true;
         }
-        if (!enableObfLineNumber.has_value() && enableLayoutObfuscation) {
+        if (!enableObfLineNumber.has_value() && enableLayoutObfuscation.value_or(false)) {
             enableObfLineNumber = true;
         }
     }
@@ -199,41 +199,48 @@ bool DriverOptions::PerformPostActions()
     return success;
 }
 
+bool DriverOptions::CheckLayoutObfOption(bool hasValue, const char* errorMessage) const
+{
+    // std::optional<bool> is true when it has a value, even if the value is false.
+    // So the obfuscation switches must be read by value_or(false) instead of a direct boolean test.
+    if (!hasValue || enableLayoutObfuscation.value_or(false)) {
+        return true;
+    }
+    Errorf("%s\n", errorMessage);
+    return false;
+}
+
 bool DriverOptions::CheckObfuscationOptions() const
 {
-    if (enableCompileDebug) {
-        bool obfuscationEnabled = enableStringObfuscation || enableConstObfuscation || enableLayoutObfuscation ||
-            enableCFflattenObfuscation || enableCFBogusObfuscation;
-        if (obfuscationEnabled) {
-            Warningf("Obfuscation options should be used without '-g' or debugging may not work properly.\n");
-        }
+    if (enableCompileDebug && IsObfuscationEnabled()) {
+        Warningf("Obfuscation options should be used without '-g' or debugging may not work properly.\n");
     }
-    if (!enableLayoutObfuscation && layoutObfInputSymMappingFiles.has_value()) {
-        Errorf("Input symbol mapping files can be specified only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(layoutObfInputSymMappingFiles.has_value(),
+        "Input symbol mapping files can be specified only when layout obfuscation is enabled.")) {
         return false;
     }
-    if (!enableLayoutObfuscation && layoutObfOutputSymMappingFile.has_value()) {
-        Errorf("Output symbol mapping file can be specified only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(layoutObfOutputSymMappingFile.has_value(),
+        "Output symbol mapping file can be specified only when layout obfuscation is enabled.")) {
         return false;
     }
-    if (!enableLayoutObfuscation && layoutObfUserMappingFile.has_value()) {
-        Errorf("User-defined symbol mapping file can be specified only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(layoutObfUserMappingFile.has_value(),
+        "User-defined symbol mapping file can be specified only when layout obfuscation is enabled.")) {
         return false;
     }
-    if (!enableLayoutObfuscation && enableObfExportSyms.has_value()) {
-        Errorf("You can set whether to obfuscate export symbols only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(enableObfExportSyms.has_value(),
+        "You can set whether to obfuscate export symbols only when layout obfuscation is enabled.")) {
         return false;
     }
-    if (!enableLayoutObfuscation && enableObfLineNumber.has_value()) {
-        Errorf("You can set whether to obfuscate line number only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(enableObfLineNumber.has_value(),
+        "You can set whether to obfuscate line number only when layout obfuscation is enabled.")) {
         return false;
     }
-    if (!enableLayoutObfuscation && enableObfSourcePath.has_value()) {
-        Errorf("You can set whether to obfuscate source path only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(enableObfSourcePath.has_value(),
+        "You can set whether to obfuscate source path only when layout obfuscation is enabled.")) {
         return false;
     }
-    if (!enableLayoutObfuscation && layoutObfSymPrefix.has_value()) {
-        Errorf("Symbol prefix can be specified only when layout obfuscation is enabled.\n");
+    if (!CheckLayoutObfOption(layoutObfSymPrefix.has_value(),
+        "Symbol prefix can be specified only when layout obfuscation is enabled.")) {
         return false;
     }
 
