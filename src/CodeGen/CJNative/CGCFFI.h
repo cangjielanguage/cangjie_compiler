@@ -13,13 +13,22 @@
 #ifndef CANGJIE_CODEGEN_CGCFFI_H
 #define CANGJIE_CODEGEN_CGCFFI_H
 
+#include <algorithm>
+#include <cstdint>
 #include <unordered_map>
+#include <vector>
 
 #include "IRBuilder.h"
 #include "cangjie/CHIR/IR/Type/Type.h"
 
 namespace Cangjie {
 namespace CodeGen {
+
+/**
+ * How the platform ABI layer lowered a CFunc parameter into LLVM argument slots.
+ * SKIP occupies 0 slots, EXPAND occupies 2 slots, and DIRECT/INDIRECT/NO_PROCESS occupy 1 slot.
+ */
+enum class ProcessKind : uint8_t { NO_PROCESS, SKIP, DIRECT, INDIRECT, EXPAND };
 
 /**
  * A class used for generating code related to the CFFI feature.
@@ -38,6 +47,12 @@ public:
      * @param funcTy It must be CFunc.
      */
     virtual llvm::FunctionType* GetCFuncType(const CHIR::FuncType& chirFuncTy) = 0;
+    /**
+     * Get the ABI processing kind of each CFunc parameter, in the order of
+     * CHIR::FuncType::GetParamTypes(). Returns false when @p chirFuncTy cannot be lowered,
+     * for example when it contains an incomplete struct type.
+     */
+    virtual bool TryGetParamKinds(const CHIR::FuncType& chirFuncTy, std::vector<ProcessKind>& kinds) = 0;
     /**
      * Add necessary attributes for function. It's platform-related.
      *
@@ -93,8 +108,9 @@ public:
         builder.CreateStore(&ret, place);
 
         auto& cgMod = builder.GetCGModule();
-        size_t actualSize = GetTypeSize(cgMod, chirRetTy);
-        builder.CreateMemCpy(&sret, GetAlign(cgMod, chirRetTy), place, GetAlign(cgMod, *retType), actualSize);
+        // Clamp copy length to retType size so trailing-padded DIRECT structs do not over-read `place`.
+        size_t copySize = std::min<size_t>(GetTypeSize(cgMod, chirRetTy), GetTypeSize(cgMod, *retType));
+        builder.CreateMemCpy(&sret, GetAlign(cgMod, chirRetTy), place, GetAlign(cgMod, *retType), copySize);
 
         return &sret;
     }

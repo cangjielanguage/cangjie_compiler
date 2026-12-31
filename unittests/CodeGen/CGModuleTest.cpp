@@ -10,7 +10,13 @@
 #include "CGPkgContext.h"
 #include "CJNative/CHIRSplitter.h"
 #include "CJNative/CJNativeCGCFFI.h"
+#include "Base/CGTypes/CGType.h"
+#include "cangjie/CHIR/IR/DebugLocation.h"
 #include "cangjie/CHIR/IR/Package.h"
+#include "cangjie/CHIR/IR/Type/StructDef.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace Cangjie;
 using namespace CodeGen;
@@ -352,5 +358,157 @@ TEST_F(CGModuleTest, LinuxAmd64FloatVectorSseRegisterAccounting)
         EXPECT_TRUE(fn->getArg(7)->getType()->isPointerTy());
         EXPECT_TRUE(fn->getArg(7)->hasByValAttr());
     }
+}
+
+namespace {
+struct CFFITestFixture {
+    GlobalOptions options;
+    CHIRData data;
+    CHIR::CHIRBuilder builder;
+    CGPkgContext pkgContext;
+    SubCHIRPackage subPackage;
+    CGModule module;
+    size_t nextStructId = 0;
+
+    explicit CFFITestFixture(
+        Triple::ArchType arch = Triple::ArchType::X86_64, Triple::OSType os = Triple::OSType::LINUX)
+        : options(MakeOptions(arch, os)),
+          builder(data.GetCHIRContext()),
+          pkgContext(InitTestPackage(data, builder), options, false, {}),
+          subPackage(1),
+          module(subPackage, pkgContext)
+    {
+    }
+
+    static GlobalOptions MakeOptions(Triple::ArchType arch, Triple::OSType os)
+    {
+        GlobalOptions opts;
+        opts.target.arch = arch;
+        opts.target.os = os;
+        return opts;
+    }
+
+    static CHIRData& InitTestPackage(CHIRData& chirData, CHIR::CHIRBuilder& chirBuilder)
+    {
+        chirData.AppendNewPackage(chirBuilder.CreatePackage("test"));
+        return chirData;
+    }
+
+    CGCFFI& GetCFFI()
+    {
+        return module.GetCGCFFI();
+    }
+
+    CHIR::StructType* MakeCStruct(const std::string& name, const std::vector<CHIR::Type*>& fieldTys)
+    {
+        std::string mangledName = name + "_" + std::to_string(nextStructId++);
+        auto* def = builder.CreateStruct(INVALID_LOCATION, name, mangledName, "test", false);
+        def->SetCStruct(true);
+        for (size_t i = 0; i < fieldTys.size(); ++i) {
+            CHIR::MemberVarInfo info;
+            info.name = "f" + std::to_string(i);
+            info.type = fieldTys[i];
+            info.outerDef = def;
+            def->AddInstanceVar(info);
+        }
+        auto* structTy = builder.GetType<CHIR::StructType>(def);
+        // CGStructType queries StructDef::GetType() during LLVM type lowering.
+        def->SetType(*structTy);
+        return structTy;
+    }
+
+    CHIR::FuncType* MakeCFunc(const std::vector<CHIR::Type*>& paramTys, CHIR::Type* retTy)
+    {
+        return builder.GetType<CHIR::FuncType>(paramTys, retTy, false, true);
+    }
+
+    llvm::Function* CreateDummyFunction(const std::string& name, llvm::ArrayRef<llvm::Type*> params = {})
+    {
+        auto& llvmCtx = module.GetLLVMContext();
+        auto* fnTy = llvm::FunctionType::get(llvm::Type::getVoidTy(llvmCtx), params, false);
+        auto* fn = llvm::Function::Create(fnTy, llvm::Function::ExternalLinkage, name, module.GetLLVMModule());
+        auto* entry = llvm::BasicBlock::Create(llvmCtx, "entry", fn);
+        llvm::IRBuilder<> initBuilder(entry);
+        initBuilder.CreateRetVoid();
+        return fn;
+    }
+};
+} // namespace
+
+TEST_F(CGModuleTest, Amd64TryGetParamKindsLazyAndIncomplete)
+{
+    CFFITestFixture fx;
+    auto* cI8 = fx.builder.GetInt8Ty();
+    auto* cI64 = fx.builder.GetInt64Ty();
+    auto* pad = fx.MakeCStruct("S_LazyPad", {cI8, fx.builder.GetType<CHIR::VArrayType>(cI64, 0)});
+    auto* s24 = fx.MakeCStruct("S_Lazy24", {cI64, cI64, cI64});
+    auto* freshFn = fx.MakeCFunc({pad, s24}, cI64);
+    std::vector<ProcessKind> kinds;
+    ASSERT_TRUE(fx.GetCFFI().TryGetParamKinds(*freshFn, kinds));
+    ASSERT_EQ(kinds.size(), 2U);
+    EXPECT_EQ(kinds[0], ProcessKind::DIRECT);
+    EXPECT_EQ(kinds[1], ProcessKind::INDIRECT);
+
+    class IncompleteCFFI : public LinuxAmd64CJNativeCGCFFI {
+    public:
+        using LinuxAmd64CJNativeCGCFFI::LinuxAmd64CJNativeCGCFFI;
+        llvm::FunctionType* GetCFuncType(const CHIR::FuncType&) override
+        {
+            return nullptr;
+        }
+    };
+    IncompleteCFFI incompleteCFFI(fx.module);
+    std::vector<ProcessKind> incompleteKinds;
+    EXPECT_FALSE(incompleteCFFI.TryGetParamKinds(*freshFn, incompleteKinds));
+}
+
+TEST_F(CGModuleTest, Amd64ProcessRetValueEdges)
+{
+    CFFITestFixture fx;
+    auto& ctx = fx.module.GetLLVMContext();
+    auto* cI64 = fx.builder.GetInt64Ty();
+    auto* pad = fx.MakeCStruct("S_PadScalar", {fx.builder.GetInt8Ty(), fx.builder.GetType<CHIR::VArrayType>(cI64, 0)});
+    auto* padLLVMTy = CGType::GetOrCreate(fx.module, pad)->GetLLVMType();
+
+    auto* fnMatch = fx.CreateDummyFunction("test_ret_match_struct");
+    IRBuilder2 mb(fx.module, &fnMatch->getEntryBlock());
+    mb.SetInsertPoint(fnMatch->getEntryBlock().getTerminator());
+    auto* matchAlloca = mb.CreateEntryAlloca(padLLVMTy, nullptr, "src");
+    auto* matchLoad = llvm::dyn_cast<llvm::LoadInst>(fx.GetCFFI().ProcessRetValue(*padLLVMTy, *matchAlloca, mb));
+    ASSERT_NE(matchLoad, nullptr);
+    EXPECT_EQ(matchLoad->getPointerOperand(), matchAlloca);
+    EXPECT_FALSE(llvm::verifyFunction(*fnMatch, &llvm::errs()));
+
+    auto* as1PtrTy = llvm::Type::getInt8PtrTy(ctx, 1);
+    auto* fnAs = fx.CreateDummyFunction("test_ret_addrspace", {as1PtrTy});
+    IRBuilder2 ab(fx.module, &fnAs->getEntryBlock());
+    ab.SetInsertPoint(fnAs->getEntryBlock().getTerminator());
+    auto* asLoad = llvm::dyn_cast<llvm::LoadInst>(
+        fx.GetCFFI().ProcessRetValue(*llvm::Type::getInt64Ty(ctx), *fnAs->getArg(0), ab));
+    ASSERT_NE(asLoad, nullptr);
+    EXPECT_EQ(asLoad->getPointerOperand()->getType()->getPointerAddressSpace(), 1U);
+    EXPECT_FALSE(llvm::verifyFunction(*fnAs, &llvm::errs()));
+}
+
+TEST_F(CGModuleTest, TryGetParamKindsCrossTarget)
+{
+    CFFITestFixture winFx(Triple::ArchType::X86_64, Triple::OSType::WINDOWS);
+    auto* winEmpty = winFx.MakeCStruct("WinEmpty", {});
+    auto* winFnTy = winFx.MakeCFunc({winEmpty, winFx.builder.GetInt8Ty()}, winFx.builder.GetInt64Ty());
+    std::vector<ProcessKind> winKinds;
+    ASSERT_TRUE(winFx.GetCFFI().TryGetParamKinds(*winFnTy, winKinds));
+    ASSERT_EQ(winKinds.size(), 2U);
+    EXPECT_EQ(winKinds[0], ProcessKind::INDIRECT);
+
+    CFFITestFixture armFx(Triple::ArchType::AARCH64, Triple::OSType::LINUX);
+    auto* armI64 = armFx.builder.GetInt64Ty();
+    auto* armEmpty = armFx.MakeCStruct("ArmEmpty", {});
+    auto* armS24 = armFx.MakeCStruct("ArmS24", {armI64, armI64, armI64});
+    auto* armFnTy = armFx.MakeCFunc({armEmpty, armS24, armFx.builder.GetInt8Ty()}, armI64);
+    std::vector<ProcessKind> armKinds;
+    ASSERT_TRUE(armFx.GetCFFI().TryGetParamKinds(*armFnTy, armKinds));
+    ASSERT_EQ(armKinds.size(), 3U);
+    EXPECT_EQ(armKinds[0], ProcessKind::SKIP);
+    EXPECT_EQ(armKinds[1], ProcessKind::INDIRECT);
 }
 #endif

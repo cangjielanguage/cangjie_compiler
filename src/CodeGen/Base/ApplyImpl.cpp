@@ -39,13 +39,25 @@ bool IsSubWordIntType(const CHIR::Type& chirTy, const llvm::Type& loweredTy)
     return intTy != nullptr && intTy->getBitWidth() < SUB_WORD_INT_BIT_WIDTH;
 }
 
-void AddSubWordIntParamAttrs(
-    const CGModule& cgMod, const CHIR::FuncType& funcTy, llvm::CallBase& callInst, bool sret)
+unsigned ParamSlotCount(ProcessKind kind)
+{
+    if (kind == ProcessKind::SKIP) {
+        return 0;
+    }
+    return kind == ProcessKind::EXPAND ? 2U : 1U;
+}
+
+void AddSubWordIntParamAttrs(const CGModule& cgMod, const CHIR::FuncType& funcTy, llvm::CallBase& callInst, bool sret,
+    const std::vector<ProcessKind>* kinds)
 {
     unsigned callArgIdx = sret ? 1U : 0U;
-    for (auto chirParamTy : funcTy.GetParamTypes()) {
+    auto chirParamTys = funcTy.GetParamTypes();
+    CJC_ASSERT(!kinds || kinds->size() == chirParamTys.size());
+    for (size_t i = 0; i < chirParamTys.size(); ++i) {
+        auto chirParamTy = chirParamTys[i];
         CJC_NULLPTR_CHECK(chirParamTy);
-        if (IsZeroSizedTypeInC(cgMod, *chirParamTy)) {
+        bool occupiesNoSlot = kinds ? (*kinds)[i] == ProcessKind::SKIP : IsZeroSizedTypeInC(cgMod, *chirParamTy);
+        if (occupiesNoSlot) {
             continue; // no register slot: GetCFuncType skipped it when building the args
         }
         if (callArgIdx >= callInst.arg_size()) {
@@ -56,7 +68,41 @@ void AddSubWordIntParamAttrs(
             AddParamAttr(&callInst, callArgIdx, llvm::Attribute::NoUndef);
             AddParamAttr(&callInst, callArgIdx, extendAttr);
         }
-        callArgIdx++;
+        callArgIdx += kinds ? ParamSlotCount((*kinds)[i]) : 1U;
+    }
+}
+
+// Map each CHIR parameter to its LLVM argument slot through the platform ABI kinds and attach
+// byval to INDIRECT parameters. A CHIR parameter can occupy 0, 1, or 2 LLVM slots, so deriving
+// its index from the CHIR parameter list or from LLVM type sizes misplaces attributes.
+void AddByValAttrsForWrapperCall(const CGModule& cgMod, const CHIR::FuncType& funcTy,
+    const llvm::FunctionType* varFuncTy, llvm::Function* func, llvm::CallBase& callInst, bool sret,
+    const std::vector<ProcessKind>& kinds)
+{
+    auto chirParamTys = funcTy.GetParamTypes();
+    CJC_ASSERT(kinds.size() == chirParamTys.size());
+    unsigned idx = sret ? 1U : 0U;
+    for (size_t i = 0; i < chirParamTys.size(); ++i) {
+        if (kinds[i] == ProcessKind::INDIRECT) {
+            CJC_ASSERT(idx < varFuncTy->getNumParams() && idx < callInst.arg_size());
+            CJC_ASSERT(idx + 1 < func->arg_size());
+            if (idx >= varFuncTy->getNumParams() || idx >= callInst.arg_size() || idx + 1 >= func->arg_size()) {
+                break;
+            }
+            auto paramType = varFuncTy->getParamType(idx);
+            CJC_ASSERT(!IsLitStructPtrType(paramType) && IsStructPtrType(paramType));
+            if (IsLitStructPtrType(paramType) || !IsStructPtrType(paramType)) {
+                idx += ParamSlotCount(kinds[i]);
+                continue;
+            }
+            // 1 means the actual callee.
+            auto argument = func->getArg(idx + 1);
+            AddByValAttribute(argument, GetTypeAlignment(cgMod, *argument->getType()));
+            auto byValAttr =
+                llvm::Attribute::getWithByValType(cgMod.GetLLVMContext(), GetPointerElementType(paramType));
+            callInst.addParamAttr(idx, byValAttr);
+        }
+        idx += ParamSlotCount(kinds[i]);
     }
 }
 
@@ -70,7 +116,9 @@ void AddAttributeForWrapper(const IRBuilder2& builder, const CHIR::FuncType& fun
     auto& context = builder.GetCGContext();
     auto& options = context.GetCompileOptions();
     auto& cgMod = builder.GetCGModule();
-    AddSubWordIntParamAttrs(cgMod, funcTy, callInst, sret);
+    std::vector<ProcessKind> kinds;
+    bool hasKinds = cgMod.GetCGCFFI().TryGetParamKinds(funcTy, kinds);
+    AddSubWordIntParamAttrs(cgMod, funcTy, callInst, sret, hasKinds ? &kinds : nullptr);
     if (sret) {
         callInst.addParamAttr(0, llvm::Attribute::NoAlias);
         AddSRetAttribute(func->arg_begin());
@@ -91,36 +139,10 @@ void AddAttributeForWrapper(const IRBuilder2& builder, const CHIR::FuncType& fun
         SetZExtAttrForCFunc(callInst);
     }
 
-    if (options.target.os == Triple::OSType::WINDOWS) {
+    if (options.target.os == Triple::OSType::WINDOWS || !hasKinds) {
         return;
     }
-
-    unsigned sretOffset = sret ? 1 : 0;
-    unsigned cumulativeOffset = 0;
-    auto chirParamTys = funcTy.GetParamTypes();
-    for (unsigned i = 0; i < chirParamTys.size(); i++) {
-        CJC_ASSERT(i < chirParamTys.size() && chirParamTys[i]);
-        auto chirParamTy = chirParamTys[i];
-        if (!IsCommonStruct(*chirParamTy)) {
-            continue;
-        }
-        if (IsZeroSizedTypeInC(cgMod, *chirParamTy)) {
-            cumulativeOffset--;
-            continue;
-        }
-        unsigned idx = i + cumulativeOffset + sretOffset;
-        auto paramType = varFuncTy->getParamType(idx);
-        if (!IsLitStructPtrType(paramType) && IsStructPtrType(paramType)) {
-            // 1 means the actual callee.
-            auto argument = func->getArg(idx + 1);
-            AddByValAttribute(argument, GetTypeAlignment(cgMod, *argument->getType()));
-            auto byValAttr =
-                llvm::Attribute::getWithByValType(context.GetLLVMContext(), GetPointerElementType(paramType));
-            callInst.addParamAttr(idx, byValAttr);
-        } else if (GetTypeSize(cgMod, *paramType) < GetTypeSize(cgMod, *chirParamTy)) {
-            cumulativeOffset++;
-        }
-    }
+    AddByValAttrsForWrapperCall(cgMod, funcTy, varFuncTy, func, callInst, sret, kinds);
 }
 
 void GenerateWrapperFuncBody(IRBuilder2& builder, const CHIR::FuncType& funcTy, llvm::FunctionType* varFuncTy,
@@ -339,9 +361,9 @@ CGValue* HandleVarargTypePromotion(IRBuilder2& irBuilder, CGValue* argVal)
     CJC_NULLPTR_CHECK(argVal);
     using CHIRTypeKind = CHIR::Type::TypeKind;
     auto& cgMod = irBuilder.GetCGModule();
-    auto chirArgTy = argVal->GetCGType()->GetOriginal();
+    const auto& chirArgTy = argVal->GetCGType()->GetOriginal();
     llvm::Value* ret = nullptr;
-    if (chirArgTy.IsFloat()) {
+    if (chirArgTy.IsFloat() && chirArgTy.GetTypeKind() != CHIRTypeKind::TYPE_FLOAT64) {
         ret = irBuilder.CreateFPExt(argVal->GetRawValue(), llvm::Type::getDoubleTy(cgMod.GetLLVMContext()));
     } else if (Utils::In(chirArgTy.GetTypeKind(), {CHIRTypeKind::TYPE_INT8, CHIRTypeKind::TYPE_INT16})) {
         ret = irBuilder.CreateSExt(argVal->GetRawValue(), llvm::Type::getInt32Ty(cgMod.GetLLVMContext()));
@@ -357,37 +379,36 @@ CGValue* HandleVarargTypePromotion(IRBuilder2& irBuilder, CGValue* argVal)
     return cgMod.CreateGhostCFuncArgValue(*ret, *cgType);
 }
 
-void HandleForeignFuncCall(IRBuilder2& irBuilder, const CHIR::FuncType& chirFuncTy, std::vector<CGValue*>& argsVal)
+std::vector<CGValue*> CollectCFuncCallArgs(
+    IRBuilder2& irBuilder, const CHIRApplyWrapper& apply, const CHIR::FuncType& chirFuncTy)
 {
-    // Only foreign functions can have variable-length arguments.
-    if (!chirFuncTy.HasVarArg()) {
-        return;
-    }
+    auto& cgMod = irBuilder.GetCGModule();
+    auto chirArgs = apply.GetArgs();
+    const size_t fixedParamCount = chirFuncTy.GetParamTypes().size();
+    CJC_ASSERT(chirArgs.size() >= fixedParamCount);
+    CJC_ASSERT(chirFuncTy.HasVarArg() || chirArgs.size() == fixedParamCount);
 
-    size_t argCount = 0;
-    size_t paramSize = chirFuncTy.GetParamTypes().size();
-    for (auto& arg : argsVal) {
-        argCount++;
-        if (IsZeroSizedTypeInC(irBuilder.GetCGModule(), arg->GetCGType()->GetOriginal())) {
+    std::vector<CGValue*> argsVal;
+    argsVal.reserve(chirArgs.size());
+    for (size_t i = 0; i < chirArgs.size(); ++i) {
+        auto arg = chirArgs[i];
+        if (IsZeroSizedTypeInC(cgMod, *arg->GetType())) {
             continue;
         }
-        if (argCount > paramSize) {
-            arg = HandleVarargTypePromotion(irBuilder, arg);
+        CGValue* argVal = cgMod | arg;
+        if (chirFuncTy.HasVarArg() && i >= fixedParamCount) {
+            argVal = HandleVarargTypePromotion(irBuilder, argVal);
         }
+        argsVal.emplace_back(argVal);
     }
+    return argsVal;
 }
 
 llvm::Value* HandleApplyCFunc(
     IRBuilder2& irBuilder, const CHIRApplyWrapper& apply, const CHIR::FuncType& chirFuncTy, const CGValue& callee)
 {
     auto& cgMod = irBuilder.GetCGModule();
-    std::vector<CGValue*> argsVal;
-    for (auto arg : apply.GetArgs()) {
-        if (!IsZeroSizedTypeInC(cgMod, *arg->GetType())) {
-            argsVal.emplace_back(cgMod | arg);
-        }
-    }
-    HandleForeignFuncCall(irBuilder, chirFuncTy, argsVal);
+    auto argsVal = CollectCFuncCallArgs(irBuilder, apply, chirFuncTy);
     bool handleRet = cgMod.GetCGCFFI().ProcessInvocation(chirFuncTy, argsVal, irBuilder);
     auto actualCallee = UpdateCFuncCalleeAndArgs(irBuilder, chirFuncTy, callee.GetRawValue(), argsVal);
     auto chirRetTy = chirFuncTy.GetReturnType();
