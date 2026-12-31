@@ -11,6 +11,8 @@
  */
 
 #include "cangjie/Driver/Toolchains/ToolChain.h"
+#include "cangjie/Basic/DiagnosticEngine.h"
+#include "cangjie/Basic/Print.h"
 #include "cangjie/Driver/Utils.h"
 #include "cangjie/Driver/TempFileManager.h"
 
@@ -297,11 +299,28 @@ TempFileInfo ToolChain::CreateNewFileInfoWrapper(const std::vector<TempFileInfo>
     return TempFileManager::Instance().CreateNewFileInfo(optionalInfo, kind);
 }
 
+void ToolChain::WarnUnusedLinkerInputs() const
+{
+    if (driverOptions.inputObjs.empty()) {
+        return;
+    }
+    DiagnosticEngine diag;
+    diag.RegisterHandler(driverOptions.diagFormat);
+    for (const auto& inputObj : driverOptions.inputObjs) {
+        (void)diag.DiagnoseRefactor(DiagKindRefactor::driver_warning_linker_input_unused,
+            MakeRange(DEFAULT_POSITION, DEFAULT_POSITION), inputObj);
+    }
+    if (driverOptions.diagFormat == DiagFormat::JSON) {
+        diag.ReportErrorAndWarningCount();
+    }
+}
+
 void ToolChain::GenerateObjTool(const std::vector<TempFileInfo>& objFiles)
 {
     if (objFiles.empty()) {
         return;
     }
+    WarnUnusedLinkerInputs();
     std::string srcFile = objFiles[0].filePath;
     TempFileInfo finalFileInfo = TempFileManager::Instance().CreateNewFileInfo(objFiles[0], TempFileKind::O_OBJ);
     std::string destFile = finalFileInfo.filePath;

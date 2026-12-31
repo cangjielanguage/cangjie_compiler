@@ -61,6 +61,8 @@ public:
      */
     virtual bool ProcessGeneration(std::vector<TempFileInfo>& input) = 0;
 
+    void WarnUnusedLinkerInputs() const;
+
 protected:
     const Cangjie::Driver& driver;
     const DriverOptions& driverOptions;

@@ -96,4 +96,8 @@ ERROR(driver_pgo_invalid_profile_extension, "Not a .profdata file: '%s'")
 ERROR(not_a_valid_plugin, "'%s' is not a valid compiler plugin to be loaded or executed")
 ERROR(plugin_throws_exception, "exception occurs while executing compiler plugin(s)")
 
+// linker input warning
+WARNING(driver_warning_linker_input_unused, DRIVER_ARG,
+    "'%s': linker input file unused because linking not done")
+
 ERROR(driver_diag_end, "")

@@ -140,6 +140,19 @@ bool CJNATIVEBackend::ProcessGeneration()
                                                     : ProcessGenerationOfNormalCompile(bitCodeFiles);
 }
 
+bool CJNATIVEBackend::StopAtOptForLTOStaticLib()
+{
+    // By default, compiling a static library in LTO mode stops at the opt stage.
+    // On Apple platforms an explicit opt-in allows the toolchain to continue
+    // and preserve the LTO-generated native object emitted by the linker flow.
+    if (driverOptions.outputMode != GlobalOptions::OutputMode::STATIC_LIB ||
+        (driverOptions.ShouldEmitStaticLibInLTO() && driverOptions.target.os == Triple::OSType::IOS)) {
+        return false;
+    }
+    TC->WarnUnusedLinkerInputs();
+    return true;
+}
+
 bool CJNATIVEBackend::ProcessGenerationOfNormalCompile(const std::vector<TempFileInfo>& bitCodeFiles)
 {
     if (driverOptions.IsLTOEnabled() && driverOptions.enIncrementalCompilation) {
@@ -158,12 +171,7 @@ bool CJNATIVEBackend::ProcessGenerationOfNormalCompile(const std::vector<TempFil
         }
         auto processedFrontendFiles = GeneratePreprocessTools(frontendOutputFiles);
         preprocessedFiles.insert(preprocessedFiles.end(), processedFrontendFiles.begin(), processedFrontendFiles.end());
-        // By default, compiling a static library in LTO mode stops at the opt stage.
-        // On Apple platforms an explicit opt-in allows the toolchain to continue
-        // and preserve the LTO-generated native object emitted by the linker flow.
-        if (driverOptions.outputMode == GlobalOptions::OutputMode::STATIC_LIB &&
-            !(driverOptions.ShouldEmitStaticLibInLTO() &&
-                driverOptions.target.os == Triple::OSType::IOS)) {
+        if (StopAtOptForLTOStaticLib()) {
             return true;
         }
         // In LTO mode, compilation is not performed using llc.
@@ -225,9 +233,7 @@ bool CJNATIVEBackend::ProcessGenerationOfIncrementalNoChangeCompile(const std::v
             preprocessorInputs.emplace_back(tempFile);
         }
         auto preprocessedFiles = GeneratePreprocessTools(preprocessorInputs);
-        if (driverOptions.outputMode == GlobalOptions::OutputMode::STATIC_LIB &&
-            !(driverOptions.ShouldEmitStaticLibInLTO() &&
-                driverOptions.target.os == Triple::OSType::IOS)) {
+        if (StopAtOptForLTOStaticLib()) {
             return true;
         }
         return TC->ProcessGeneration(preprocessedFiles);

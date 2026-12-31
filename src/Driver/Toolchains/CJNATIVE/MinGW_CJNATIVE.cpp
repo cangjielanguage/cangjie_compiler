@@ -121,6 +121,8 @@ void MinGW_CJNATIVE::GenerateArchiveTool(const std::vector<TempFileInfo>& objFil
         for (const auto& inputObj : driverOptions.inputObjs) {
             tool->AppendArg(inputObj);
         }
+    } else {
+        WarnUnusedLinkerInputs();
     }
     backendCmds.emplace_back(MakeSingleToolBatch({std::move(tool)}));
 }
