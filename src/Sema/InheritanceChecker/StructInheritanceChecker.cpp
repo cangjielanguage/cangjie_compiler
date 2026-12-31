@@ -47,6 +47,105 @@ void RemoveMembersShouldNotInherit(MemberMap& members)
     }
 }
 
+// A free type parameter can still match, but substitution cannot change the
+// nominal declaration or the arity of an already constructed type.
+bool CannotMatchArgument(DataTy expected, DataTy actual)
+{
+    if (!Ty::IsTyCorrect(expected) || !Ty::IsTyCorrect(actual) || expected->IsGeneric() || actual->IsGeneric()) {
+        return false;
+    }
+    if (!expected->HasGeneric() && !actual->HasGeneric()) {
+        return expected != actual;
+    }
+    if (expected->kind != actual->kind) {
+        return true;
+    }
+    if (expected->IsNominal() && Ty::GetDeclPtrOfTy(expected) != Ty::GetDeclPtrOfTy(actual)) {
+        return true;
+    }
+    const auto& left = expected->TyArgs();
+    const auto& right = actual->TyArgs();
+    return left.size() != right.size() || !std::equal(left.begin(), left.end(), right.begin(),
+        [](DataTy a, DataTy b) { return !CannotMatchArgument(a, b); });
+}
+
+bool HasConflictingFixedArguments(const ExtendDecl& ed, const std::vector<DataTy>& actual)
+{
+    if (!ed.extendedType || !ed.extendedType->GetTy().IsCorrect()) {
+        return false;
+    }
+    const auto& expected = ed.extendedType->GetTy()->TyArgs();
+    if (expected.size() != actual.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (CannotMatchArgument(expected[i], actual[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An open superclass may still have a fixed argument that rules out an extension.
+// Defer only bounds whose subject or upper bound still depends on a type parameter.
+bool IsInapplicableExtension(TypeManager& tm, ExtendDecl& ed, Ty& base)
+{
+    if (!base.HasGeneric()) {
+        return !tm.CheckGenericDeclInstantiation(&ed, base.TyArgs());
+    }
+    if (HasConflictingFixedArguments(ed, base.TyArgs())) {
+        return true;
+    }
+    auto generic = ed.GetGeneric();
+    if (!generic || generic->genericConstraints.empty()) {
+        return false;
+    }
+    auto mapping = GenerateTypeMapping(ed, base.TyArgs());
+    for (const auto& constraint : generic->genericConstraints) {
+        if (!constraint || !constraint->type || !constraint->type->GetTy().IsCorrect()) {
+            continue;
+        }
+        auto subject = tm.GetInstantiatedTy(constraint->type->DataTy(), mapping);
+        if (!Ty::IsTyCorrect(subject) || subject->HasGeneric()) {
+            continue;
+        }
+        for (const auto& bound : constraint->upperBounds) {
+            if (!bound || !bound->GetTy().IsCorrect()) {
+                continue;
+            }
+            auto upper = tm.GetInstantiatedTy(bound->DataTy(), mapping);
+            if (Ty::IsTyCorrect(upper) && !upper->HasGeneric() && !tm.IsSubtype(subject, upper)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// An intermediate generic class can cache members from an ancestor's conditional extension.
+// Recheck them for the concrete superclass without modifying the shared member cache.
+void RemoveInapplicableAncestorMembers(TypeManager& typeManager, MemberMap& members, Ty& baseTy)
+{
+    MultiTypeSubst mapping;
+    Utils::EraseIf(members, [&](const auto& entry) {
+        auto ed = DynamicCast<ExtendDecl*>(entry.second.decl->outerDecl);
+        if (!ed || !ed->extendedType) {
+            return false;
+        }
+        auto target = GetRealTarget(ed->extendedType->GetTarget());
+        if (!target || !target->GetTy().IsCorrect() || !target->GetTy()->HasGeneric()) {
+            return false;
+        }
+        if (mapping.empty()) {
+            typeManager.GenerateGenericMapping(mapping, baseTy);
+        }
+        auto actual = typeManager.GetInstantiatedTys(target->GetTy(), mapping);
+        return !actual.empty() && std::all_of(actual.begin(), actual.end(), [&](auto ty) {
+            return ty.IsCorrect() && IsInapplicableExtension(typeManager, *ed, *ty);
+        });
+    });
+}
+
 /** Remove members which is only visible in defined package. */
 void RemoveInvisibleMember(MemberMap& members, const std::string& currentPkg)
 {
@@ -76,6 +175,19 @@ bool AreFuncParameterNameIdentical(const FuncDecl& parent, const FuncDecl& child
         }
     }
     return true;
+}
+
+void DiagnoseAbstractInterfaceOverride(DiagnosticEngine& diag, const Decl& member, const Decl& child)
+{
+    auto type = DeclKindToString(member);
+    auto builder = diag.Diagnose(
+        child, DiagKind::sema_invalid_override_or_redefine_member_in_interface, type, child.identifier.Val(), type);
+    auto owner = DynamicCast<InterfaceDecl>(member.outerDecl);
+    if (owner) {
+        builder.AddNote(member, "cannot override non-abstract member in interface '" + owner->identifier.Val() + "'");
+    } else {
+        builder.AddNote(member, "non-abstract member declared here");
+    }
 }
 
 void DiagnoseParameterName(DiagnosticEngine& diag, const FuncDecl& parent, const FuncDecl& child)
@@ -488,6 +600,9 @@ MemberMap StructInheritanceChecker::GetInheritedSuperMembers(
         MergeInheritedMembers(members, it->second, baseTy.Ty());
     }
     RemoveInvisibleMember(members, curFile.curPackage->fullPackageName);
+    if (baseTy->IsClass()) {
+        RemoveInapplicableAncestorMembers(typeManager, members, *baseTy);
+    }
     if (ignoreExtends) {
         return members;
     }
@@ -499,6 +614,9 @@ MemberMap StructInheritanceChecker::GetInheritedSuperMembers(
             continue;
         }
         if (!importManager.IsExtendAccessible(curFile, *extend)) {
+            continue;
+        }
+        if (IsInapplicableExtension(typeManager, *extend, *baseTy)) {
             continue;
         }
         CheckMembersWithInheritedDecls(*extend);
@@ -1278,8 +1396,7 @@ void StructInheritanceChecker::CheckInheritanceAttributes(const MemberSignature&
             // CheckInheritanceForInterface receives the inherited interface member as the child rather
             // than the abstract redeclaration, so the error is missed and compilation proceeds to VTable
             // generation where it crashes. Report it here instead.
-            diag.Diagnose(child, DiagKind::sema_invalid_override_or_redefine_member_in_interface, type,
-                child.identifier.Val(), type);
+            DiagnoseAbstractInterfaceOverride(diag, *parentDecl, child);
         }
     }
 }
@@ -1293,10 +1410,8 @@ void StructInheritanceChecker::CheckInheritanceForInterface(
         (interfaceMember->astKind != ASTKind::PROP_DECL && !interfaceMember->IsFunc())) {
         return;
     }
-    std::string type = DeclKindToString(*interfaceMember);
     if (childDecl->TestAttr(Attribute::ABSTRACT) && !interfaceMember->TestAttr(Attribute::ABSTRACT)) {
-        diag.Diagnose(*childDecl, DiagKind::sema_invalid_override_or_redefine_member_in_interface, type,
-            childDecl->identifier.Val(), type);
+        DiagnoseAbstractInterfaceOverride(diag, *interfaceMember, *childDecl);
     }
     // Mark child member implment abstract function of inherted interface. Used to determine whether child needs to
     // be exported.

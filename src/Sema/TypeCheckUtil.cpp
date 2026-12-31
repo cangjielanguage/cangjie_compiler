@@ -54,7 +54,67 @@ template <typename T> T& UnwrapParenExprImpl(T& expr)
     }
     return *value;
 }
+
+// A package import binds the package itself, not each member exposed through a qualified name.
+bool HasQualifiedImport(const ImportManager& im, const File& file, const std::string& name, const Decl& member)
+{
+    auto manager = im.GetCjoManager();
+    for (const auto& spec : file.imports) {
+        if (spec->hidesFromNameLookup || !manager->IsImportPackage(*spec)) {
+            continue;
+        }
+        auto package = manager->GetPackage(manager->GetPackageNameByImport(*spec));
+        if (!package) {
+            continue;
+        }
+        const auto& members = im.GetPackageMembersByName(*package, name, &file);
+        if (Utils::In(members, [&member](auto decl) { return decl.get() == &member; })) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
+
+bool HasExpressionImport(const ImportManager& im, const Expr& expr, const std::string& packageName,
+    std::initializer_list<std::string> memberNames)
+{
+    if (expr.GetFullPackageName() == packageName) {
+        return true;
+    }
+    auto file = expr.curFile;
+    if (!file || !file->curPackage) {
+        return false;
+    }
+    auto cjoManager = im.GetCjoManager();
+    auto importsPackage = [file, cjoManager, &packageName](const File& source) {
+        for (const auto& import : source.imports) {
+            if ((&source == file || import->IsReExport()) && !import->hidesFromNameLookup &&
+                cjoManager->GetPackageNameByImport(*import) == packageName) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (importsPackage(*file)) {
+        return true;
+    }
+    // A visible re-export can also provide the required declaration through another package.
+    const auto& imports = im.GetImportsOfDecl(file->curPackage->fullPackageName);
+    auto isVisible = [file](auto spec) { return spec->curFile == file || spec->IsReExport(); };
+    for (const auto& name : memberNames) {
+        for (auto member : cjoManager->GetPackageMembersByName(packageName, name)) {
+            auto found = imports.find(member);
+            if ((found != imports.end() && Utils::In(found->second, isVisible)) ||
+                HasQualifiedImport(im, *file, name, *member)) {
+                return true;
+            }
+        }
+    }
+    return Utils::In(file->curPackage->files, [file, &importsPackage](const auto& other) {
+        return other.get() != file && importsPackage(*other);
+    });
+}
 
 Expr& UnwrapParenExpr(Expr& expr)
 {

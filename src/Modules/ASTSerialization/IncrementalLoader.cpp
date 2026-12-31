@@ -41,18 +41,24 @@ inline bool DoNotLoadCache(const Decl& decl)
 
 /**
  * Local const vars and funcs are lifted to globals by AST2CHIR, which needs their typed bodies.
- * As bodies of unchanged functions are dropped before CHIR generation, the owner has to be recompiled.
+ * Recheck their owner even when a lambda in a variable initializer contains the local declaration.
  */
 bool HasLocalConstDecl(const Decl& decl)
 {
-    auto func = DynamicCast<FuncDecl>(&decl);
-    if (func == nullptr || func->funcBody == nullptr || func->funcBody->body == nullptr ||
-        func->TestAttr(Attribute::GENERIC) || func->outerDecl != nullptr) {
+    Ptr<const Node> root = nullptr;
+    if (auto func = DynamicCast<FuncDecl>(&decl); func && func->funcBody &&
+        !func->TestAttr(Attribute::GENERIC) && !func->outerDecl) {
+        // Include parameter defaults, whether still in assignment or lowered to desugarDecl.
+        root = func->funcBody.get();
+    } else if (auto var = DynamicCast<VarDeclAbstract>(&decl)) {
+        root = var->initializer.get();
+    }
+    if (!root) {
         return false;
     }
     bool hasLocalConst = false;
-    ConstWalker walker{func->funcBody->body.get(), [&hasLocalConst](Ptr<const Node> node) -> VisitAction {
-        if ((Is<VarDecl>(*node) || Is<FuncDecl>(*node)) && StaticCast<Decl>(node)->IsConst()) {
+    ConstWalker walker{root, [&hasLocalConst](Ptr<const Node> node) -> VisitAction {
+        if ((Is<VarDeclAbstract>(node) || Is<FuncDecl>(node)) && StaticCast<Decl>(node)->IsConst()) {
             hasLocalConst = true;
             return VisitAction::STOP_NOW;
         }
@@ -61,6 +67,37 @@ bool HasLocalConstDecl(const Decl& decl)
     walker.Walk();
     return hasLocalConst;
 }
+
+// Recheck every field in the same initialization group. Otherwise cache restoration
+// marks fields assigned by init as already initialized before their first assignment.
+void MarkInitializerGroup(Decl& owner, bool isStatic)
+{
+    for (const auto& member : owner.GetMemberDecls()) {
+        if (member->TestAttr(Attribute::STATIC) != isStatic || member->TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
+            continue;
+        }
+        if (member->TestAttr(Attribute::CONSTRUCTOR) || member->astKind == ASTKind::VAR_DECL) {
+            member->toBeCompiled = true;
+        }
+    }
+}
+
+struct LocalConstRechecks {
+    std::set<std::pair<Ptr<Decl>, bool>> initializerGroups;
+
+    void Collect(Decl& decl)
+    {
+        // A cached exported function already keeps its body. Fields still need their constructor.
+        if ((decl.toBeCompiled && decl.astKind != ASTKind::VAR_DECL) || !HasLocalConstDecl(decl)) {
+            return;
+        }
+        decl.toBeCompiled = true;
+        if (decl.astKind == ASTKind::VAR_DECL && decl.outerDecl && decl.outerDecl->IsNominalDecl() &&
+            !decl.TestAttr(Attribute::ENUM_CONSTRUCTOR)) {
+            initializerGroups.emplace(decl.outerDecl, decl.TestAttr(Attribute::STATIC));
+        }
+    }
+};
 } // namespace
 
 /** For incremental compilation to loading cached types. */
@@ -286,6 +323,43 @@ bool ASTLoader::ASTLoaderImpl::HasInlineDefaultParamFunc(const PackageFormat::De
     return false;
 }
 
+static bool HasExportedDefinition(const PackageFormat::Decl& decl, bool canInline)
+{
+    // The next CJO must retain exported bodies, including const functions and frozen accessors.
+    if (auto info = decl.info_as_FuncInfo()) {
+        return (info->funcBody() && info->funcBody()->body() != INVALID_FORMAT_INDEX) ||
+            (info->isInline() && canInline);
+    }
+    if (auto var = decl.info_as_VarInfo()) {
+        return var->initializer() != INVALID_FORMAT_INDEX;
+    }
+    if (auto pattern = decl.info_as_VarWithPatternInfo()) {
+        return pattern->initializer() != INVALID_FORMAT_INDEX;
+    }
+    if (auto alias = decl.info_as_AliasInfo()) {
+        return alias->aliasedTy() != INVALID_FORMAT_INDEX;
+    }
+    auto param = decl.info_as_ParamInfo();
+    return param && param->defaultVal() != INVALID_FORMAT_INDEX;
+}
+
+void ASTLoader::ASTLoaderImpl::RestoreCachedDecl(const PackageFormat::Decl& decl, Ptr<Decl> source,
+    uoffset_t index, std::unordered_set<std::string>& unfounded)
+{
+    if (auto mainDecl = DynamicCast<MainDecl*>(source)) {
+        LoadDesugarDecl(*mainDecl, index);
+    } else if (auto macroDecl = DynamicCast<MacroDecl*>(source)) {
+        LoadDesugarDecl(*macroDecl, index);
+    } else {
+        LoadCachedTypeForDecl(decl, *source);
+        CollectRemovedDefaultImpl(*source, decl, unfounded);
+        (void)allLoadedDecls.emplace(index, source);
+        if (HasExportedDefinition(decl, cjoManager.GetCanInline()) || HasInlineDefaultParamFunc(decl)) {
+            source->toBeCompiled = true;
+        }
+    }
+}
+
 // Should be called after import package, before typecheck.
 std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPackage(
     const Package& sourcePackage, const std::map<std::string, Ptr<Decl>>& mangledName2DeclMap)
@@ -308,12 +382,19 @@ std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPacka
     // NOTE: 'ASTDiff' guarantees files in previous compilation are same as the current compilation.
     //       So the 'fileID' is same with the 'fileIndex'.
     PrepareForLoadTypeCache(sourcePackage);
-    // 3. Load type cache for decls which are not changed, and collect some unfounded for incr compile to remove
+    return RestoreCachedTypes(mangledName2DeclMap);
+}
+
+std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::RestoreCachedTypes(
+    const std::map<std::string, Ptr<Decl>>& mangledName2DeclMap)
+{
+    // Restore unchanged declarations and collect removed names for incremental compilation.
     auto& logger = IncrementalCompilationLogger::GetInstance();
     logger.LogLn("[LoadCachedTypeForPackage] begin collect some unfounded for incr compile to remove:");
     std::vector<uoffset_t> instantiatedDeclIndexes;
     std::vector<uoffset_t> genericIdx;
     std::unordered_set<std::string> unfounded;
+    LocalConstRechecks rechecks;
     for (uoffset_t i = 0; i < package->allDecls()->size(); i++) {
         // Only toplevel decls are loaded.
         // NOTE: FormattedIndex is vector offset plus 1.
@@ -342,26 +423,8 @@ std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPacka
             }
             continue;
         }
-        if (auto mainDecl = DynamicCast<MainDecl*>(found->second)) {
-            LoadDesugarDecl(*mainDecl, realIdx);
-        } else if (auto macroDecl = DynamicCast<MacroDecl*>(found->second)) {
-            LoadDesugarDecl(*macroDecl, realIdx);
-        } else {
-            LoadCachedTypeForDecl(*decl, *found->second);
-            CollectRemovedDefaultImpl(*found->second, *decl, unfounded);
-            (void)allLoadedDecls.emplace(realIdx, found->second);
-            // If the decl's definition body was exported, it should be marked as re-compiled.
-            auto info = decl->info_as_FuncInfo();
-            auto index = decl->info_as_VarInfo()     ? decl->info_as_VarInfo()->initializer()
-                : decl->info_as_VarWithPatternInfo() ? decl->info_as_VarWithPatternInfo()->initializer()
-                : decl->info_as_AliasInfo()          ? decl->info_as_AliasInfo()->aliasedTy()
-                : decl->info_as_ParamInfo()          ? decl->info_as_ParamInfo()->defaultVal()
-                                                     : INVALID_FORMAT_INDEX;
-            if (index != INVALID_FORMAT_INDEX || (info && info->isInline() && cjoManager.GetCanInline()) ||
-                HasInlineDefaultParamFunc(*decl) || HasLocalConstDecl(*found->second)) {
-                found->second->toBeCompiled = true;
-            }
-        }
+        RestoreCachedDecl(*decl, found->second, realIdx, unfounded);
+        rechecks.Collect(*found->second);
     }
     // 3. Clear instantiated cache, and remove generic index from 'allLoadedDecls'
     ClearInstantiatedCache(instantiatedDeclIndexes, unfounded);
@@ -372,5 +435,9 @@ std::unordered_set<std::string> ASTLoader::ASTLoaderImpl::LoadCachedTypeForPacka
     // NOT support LSP situation for now.
     allTypes.resize(package->allTypes()->size(), nullptr);
     LoadRefs();
+    // Do not let a newly marked sibling affect cache loading order.
+    for (const auto& [owner, isStatic] : rechecks.initializerGroups) {
+        MarkInitializerGroup(*owner, isStatic);
+    }
     return unfounded;
 }

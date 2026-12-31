@@ -20,6 +20,7 @@
 #include "cangjie/AST/Match.h"
 #include "cangjie/AST/Node.h"
 #include "cangjie/AST/Walker.h"
+#include "cangjie/Option/Option.h"
 #include "cangjie/Utils/CastingTemplate.h"
 #include "cangjie/Utils/ConstantsUtils.h"
 #include "cangjie/Utils/FloatFormat.h"
@@ -801,6 +802,42 @@ bool IsArkTSPrepared(const Decl& decl)
             return false;
     }
 }
+
+namespace {
+bool IsFrozenFuncCompiledHere(const FuncDecl& funcDecl, const GlobalOptions& opts)
+{
+    return opts.IsCHIROptimizationLevelOverO2() && funcDecl.isFrozen && !funcDecl.TestAttr(Attribute::ABSTRACT);
+}
+} // namespace
+
+bool IsSrcImportedDecl(const Decl& decl, const GlobalOptions& opts)
+{
+    if (!decl.TestAttr(Attribute::IMPORTED)) {
+        return false;
+    }
+    // 1. imported const func or var
+    if (decl.IsConst()) {
+        return true;
+    }
+    // 2. imported frozen func
+    if (decl.astKind == ASTKind::FUNC_DECL) {
+        if (IsFrozenFuncCompiledHere(StaticCast<const FuncDecl&>(decl), opts)) {
+            return true;
+        }
+    }
+    // 3. static member var, need to check static init func
+    if (decl.TestAttr(Attribute::STATIC) && decl.astKind == ASTKind::VAR_DECL && decl.outerDecl != nullptr &&
+        decl.outerDecl->IsNominalDecl()) {
+        for (auto& member : decl.outerDecl->GetMemberDecls()) {
+            if (member->TestAttr(Attribute::CONSTRUCTOR) && member->TestAttr(Attribute::STATIC) &&
+                IsSrcImportedDecl(*member, opts)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace Cangjie::AST
 
 namespace Cangjie::Interop::Java {

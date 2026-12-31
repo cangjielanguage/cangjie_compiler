@@ -13,10 +13,12 @@
 #include "cangjie/Modules/CjoManager.h"
 
 #include <queue>
+#include <sstream>
 
 #include "CjoManagerImpl.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/AST/Walker.h"
+#include "cangjie/Driver/StdlibMap.h"
 #include "cangjie/Modules/ASTSerialization.h"
 #include "cangjie/Modules/ModulesUtils.h"
 #include "cangjie/Utils/CheckUtils.h"
@@ -343,41 +345,140 @@ bool CjoManager::LoadFilesOfCommonPart(Ptr<Package> pkg)
     return true;
 }
 
+namespace {
+using PackageQueue = std::queue<Ptr<CjoManagerImpl::PackageInfo>>;
+
+std::vector<std::string> GetExplicitImports(const CjoManager& manager, CjoManagerImpl& impl, const std::string& name)
+{
+    auto pkg = manager.GetPackage(name);
+    if (!pkg) {
+        auto path = manager.GetPackageCjoPath(name);
+        if (path.empty()) {
+            return {};
+        }
+        auto loader = impl.ReadCjo(name, path, manager, false);
+        return loader ? loader->ReadExplicitImports() : std::vector<std::string>{};
+    }
+    std::vector<std::string> imports;
+    for (const auto& file : pkg->files) {
+        for (const auto& spec : file->imports) {
+            if (spec->IsImportMulti() || spec->TestAttr(Attribute::IMPLICIT_ADD)) {
+                continue;
+            }
+            // An import omitted from public type information still contributes a package dependency.
+            const auto& content = spec->content;
+            if (pkg->TestAttr(Attribute::IMPORTED)) {
+                imports.push_back(content.isDecl ? content.GetPrefixPath() : content.GetImportedPackageName());
+            } else {
+                imports.push_back(manager.GetPackageNameByImport(*spec));
+            }
+        }
+    }
+    return imports;
+}
+
+struct PackageFrame {
+    std::string name;
+    std::vector<std::string> imports;
+    size_t next{0};
+};
+
+std::string FormatPackageCycle(const std::vector<PackageFrame>& stack, size_t start)
+{
+    std::ostringstream cycle;
+    for (auto i = start; i < stack.size(); ++i) {
+        cycle << stack[i].name << " -> ";
+    }
+    cycle << stack[start].name;
+    return cycle.str();
+}
+
+void CheckPackageCycles(const CjoManager& manager, CjoManagerImpl& impl, const std::vector<Ptr<Package>>& packages)
+{
+    std::unordered_set<std::string> visited;
+    std::unordered_map<std::string, size_t> active;
+    std::vector<PackageFrame> stack;
+    auto enter = [&active, &stack, &manager, &impl](const std::string& name) {
+        active.emplace(name, stack.size());
+        stack.push_back({name, GetExplicitImports(manager, impl, name)});
+    };
+    for (auto pkg : packages) {
+        if (pkg->TestAttr(Attribute::IMPORTED) || !visited.insert(pkg->fullPackageName).second) {
+            continue;
+        }
+        enter(pkg->fullPackageName);
+        while (!stack.empty()) {
+            auto& frame = stack.back();
+            if (frame.next == frame.imports.size()) {
+                active.erase(frame.name);
+                stack.pop_back();
+                continue;
+            }
+            const auto& name = frame.imports[frame.next++];
+            // Self-import and standard library dependencies have their own diagnostics.
+            if (name.empty() || name == frame.name || STANDARD_LIBS.count(name) ||
+                name.find_first_of("/\\") != std::string::npos || name.find("..") != std::string::npos) {
+                continue;
+            }
+            if (auto it = active.find(name); it != active.end()) {
+                impl.GetDiag().DiagnoseRefactor(DiagKindRefactor::module_unsupport_circular_dependencies,
+                    DEFAULT_POSITION, FormatPackageCycle(stack, it->second));
+                return;
+            }
+            if (visited.insert(name).second) {
+                enter(name);
+            }
+        }
+    }
+}
+
+void AddDirectPackageLoaders(const CjoManager& manager, CjoManagerImpl& impl, const Package& pkg, PackageQueue& q)
+{
+    for (auto& file : pkg.files) {
+        for (auto& import : file->imports) {
+            auto pkgName = manager.GetPackageNameByImport(*import);
+            if (!pkgName.empty()) {
+                q.push(impl.GetPackageInfo(pkgName));
+            }
+        }
+    }
+}
+
+void LoadCommonParts(const CjoManager& manager, const GlobalOptions& opts, const std::vector<Ptr<Package>>& packages,
+    std::vector<Ptr<ASTLoader>>& loaders, std::vector<Ptr<Package>>& loadedPackages)
+{
+    if (!opts.IsCompilingCJMPSpecific() && opts.commonPartCjos.empty()) {
+        return;
+    }
+    for (auto pkg : packages) {
+        for (Ptr<ASTLoader> commonLoader : manager.GetCommonPartCjos(pkg->fullPackageName)) {
+            commonLoader->LoadPackageDecls();
+            loaders.emplace_back(commonLoader);
+            if (!Utils::In(loadedPackages, [pkg](Ptr<Package> loaded) { return loaded == pkg; })) {
+                loadedPackages.push_back(pkg);
+            }
+        }
+    }
+}
+} // namespace
+
 void CjoManager::LoadPackageDeclsOnDemand(const std::vector<Ptr<Package>>& packages, bool fromLsp) const
 {
     Utils::ProfileRecorder recorder("ResolveImportedPackages", "LoadPackageDeclsOnDemand");
-    // Add all directly imported package's loader.
-    std::queue<Ptr<CjoManagerImpl::PackageInfo>> q;
+    if (!fromLsp && impl->GetDiag().GetErrorCount() == 0) {
+        CheckPackageCycles(*this, *impl, packages);
+    }
+    PackageQueue q;
     for (auto pkg : packages) {
         if (fromLsp) {
             q.push(impl->GetPackageInfo(pkg->fullPackageName));
         }
-        for (auto& file : pkg->files) {
-            for (auto& import : file->imports) {
-                auto pkgName = GetPackageNameByImport(*import);
-                if (!pkgName.empty()) {
-                    q.push(impl->GetPackageInfo(pkgName));
-                }
-            }
-        }
+        AddDirectPackageLoaders(*this, *impl, *pkg, q);
     }
-
     std::vector<Ptr<ASTLoader>> loaders;
     std::vector<Ptr<Package>> loadedPackages;
     loaders.reserve(q.size());
-    // Load common part cjo
-    for (auto pkg : packages) {
-        if (impl->GetGlobalOptions().IsCompilingCJMPSpecific() || !impl->GetGlobalOptions().commonPartCjos.empty()) {
-            std::string expectedPackageName = pkg->fullPackageName;
-            for (Ptr<ASTLoader> commonLoader : GetCommonPartCjos(expectedPackageName)) {
-                commonLoader->LoadPackageDecls();
-                loaders.emplace_back(commonLoader);
-                if (!Utils::In(loadedPackages, [pkg](Ptr<Package> loaded) { return loaded == pkg; })) {
-                    loadedPackages.push_back(pkg);
-                }
-            }
-        }
-    }
+    LoadCommonParts(*this, impl->GetGlobalOptions(), packages, loaders, loadedPackages);
 
     Utils::ProfileRecorder::Start("LoadPackageDeclsOnDemand", "LoadPackageDecls");
     while (!q.empty()) {

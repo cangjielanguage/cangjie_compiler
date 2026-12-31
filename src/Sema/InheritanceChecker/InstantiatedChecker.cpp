@@ -54,6 +54,25 @@ std::pair<ModalTy, Ptr<Decl>> GetRealReferenceType(const Node& node)
     }
     return {baseTy, target};
 }
+
+// Alias parameters intentionally satisfy arbitrary subtype checks. They cannot prove
+// that two independent extensions apply until the alias arguments are substituted.
+bool HasUnresolvedArgument(DataTy ty)
+{
+    if (!Ty::IsTyCorrect(ty)) {
+        return true;
+    }
+    if (!ty->HasGeneric()) {
+        return false;
+    }
+    for (auto param : GetAllGenericTys(ty)) {
+        auto generic = DynamicCast<GenericsTy*>(param);
+        if (!generic || generic->isAliasParam || generic->isPlaceholder) {
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace
 
 bool StructInheritanceChecker::CheckDefaultPair(MemberSignature& previous, const MemberSignature& candidate)
@@ -89,11 +108,6 @@ void StructInheritanceChecker::CheckDefaultConflicts(const MemberMap& defaults, 
 void StructInheritanceChecker::CheckExtensionDefaults(const InheritableDecl& decl, const std::vector<DataTy>& instTys,
     std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts)
 {
-    // A generic alias may name A<T> before its actual constraints are known.
-    auto isOpen = [](DataTy ty) { return !Ty::IsTyCorrect(ty) || ty->HasGeneric(); };
-    if (std::any_of(instTys.begin(), instTys.end(), isOpen)) {
-        return;
-    }
     const auto& extensions = GetVisibleExtendsForInstantiation(decl, instTys);
     if (extensions.size() <= 1) {
         return;
@@ -137,7 +151,9 @@ void StructInheritanceChecker::CheckInstMemberSignatures(
     }
     auto typeMapping = GenerateTypeMapping(decl, instTys);
     CheckMembersWithInheritedDecls(decl);
-    if (decl.IsNominalDecl()) {
+    // Open references are checked at their definition before applying the caller's substitution.
+    auto isOpen = [](DataTy ty) { return !Ty::IsTyCorrect(ty) || ty->HasGeneric(); };
+    if (decl.IsNominalDecl() && std::none_of(instTys.begin(), instTys.end(), isOpen)) {
         CheckExtensionDefaults(decl, instTys, checked->second);
     }
     MemberMap members;
@@ -297,6 +313,36 @@ bool StructInheritanceChecker::WillCauseInfiniteInstantiation(
     return hasSelfRecursion;
 }
 
+// A caller may be visited before the generic definition. Check its original bounds first so
+// a conflict proven at the definition is reported there, once, rather than at each caller.
+bool StructInheritanceChecker::HasConflictingBoundDefaults(
+    Node& node, Decl& target, const std::vector<DataTy>& args)
+{
+    if (!target.IsNominalDecl() || !Ty::ExistGeneric(args)) {
+        return false;
+    }
+    if (reportedBoundConflicts.count(&node) != 0) {
+        return true;
+    }
+    if (std::any_of(args.begin(), args.end(), HasUnresolvedArgument)) {
+        return false;
+    }
+    InstantiatedContext context(*this, &node, &target, args, true);
+    // An extend header declares the extension. Its inherited members are checked separately.
+    for (auto extend : GetVisibleExtendsForInstantiation(target, args)) {
+        if (extend->extendedType.get() == &node) {
+            return false;
+        }
+    }
+    std::vector<std::pair<MemberSignature, MemberSignature>> conflicts;
+    CheckExtensionDefaults(*RawStaticCast<InheritableDecl*>(&target), args, conflicts);
+    if (conflicts.empty()) {
+        return false;
+    }
+    reportedBoundConflicts.emplace(&node);
+    return true;
+}
+
 VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node, Ptr<const Decl> extensionTarget)
 {
     if (infiniteInstantiationOccured) {
@@ -339,6 +385,9 @@ VisitAction StructInheritanceChecker::CheckInstDupFuncsRecursively(Node& node, P
     // If current instantiation will cause infinite instantiation, return now.
     if (WillCauseInfiniteInstantiation(node, *target, instTys, reference->second, target == extensionTarget)) {
         return VisitAction::STOP_NOW;
+    }
+    if (HasConflictingBoundDefaults(node, *target, instTys)) {
+        return VisitAction::WALK_CHILDREN;
     }
     if (!institutionMaps.empty()) {
         // Update instTys by current typeMapping.

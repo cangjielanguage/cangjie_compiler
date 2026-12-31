@@ -845,6 +845,17 @@ void TypeChecker::TypeCheckerImpl::DesugarForInString(ASTContext& ctx, AST::ForI
     forInExpr.desugarExpr = std::move(blockExpr);
 }
 
+static bool IsUnitStep(const Expr& step)
+{
+    // The implicit step is a synthesized integer literal without the isConst flag.
+    if (!step.isConst && step.astKind != ASTKind::LIT_CONST_EXPR) {
+        return false;
+    }
+    auto value = step.constNumValue.asInt.Int64();
+    constexpr int64_t unitStep = 1;
+    return value == unitStep || value == -unitStep;
+}
+
 /// Returns true if range expr \ref expr has step ±1 and types of both start and stop exprs are integer.
 /// A range expr without step expression equals step 1.
 static bool IsStepOne(const RangeExpr& expr)
@@ -855,11 +866,7 @@ static bool IsStepOne(const RangeExpr& expr)
     if (expr.stopExpr->GetTy()->IsInvalid() || !expr.stopExpr->GetTy()->IsInteger()) {
         return false;
     }
-    if (!expr.stepExpr) {
-        return true;
-    }
-    return expr.stepExpr->isConst && (expr.stepExpr->constNumValue.asInt.Int64() == 1 ||
-        expr.stepExpr->constNumValue.asInt.Int64() == -1);
+    return !expr.stepExpr || IsUnitStep(*expr.stepExpr);
 }
 
 void TypeChecker::TypeCheckerImpl::DesugarForInExpr(ASTContext& ctx, ForInExpr& forInExpr)
@@ -911,23 +918,18 @@ static bool IsCallRangeConstructor(const CallExpr& call)
             return false;
         }
     }
-    if (auto step = DynamicCast<LitConstExpr>(&*call.args[rangeConstructorIntLength - 1]->expr)) {
-        if (auto cvalue = step->constNumValue.asInt.Int64(); cvalue != 1 && cvalue != -1) {
-            return false;
-        }
-    } else {
+    const auto& step = *call.args[rangeConstructorIntLength - 1]->expr;
+    if (!IsUnitStep(step)) {
         return false;
     }
+    // CHIR only evaluates the endpoints. Keep calls with computed flags on the iterator path.
     for (size_t i{rangeConstructorIntLength}; i < rangeConstructorParamSize; ++i) {
-        if (call.args[i]->DataTy() != b) {
+        auto flag = DynamicCast<LitConstExpr>(call.args[i]->expr.get());
+        if (call.args[i]->DataTy() != b || !flag || !flag->constNumValue.asBoolean) {
             return false;
         }
     }
-    if (auto isClosed = DynamicCast<LitConstExpr>(&*call.args[rangeConstructorParamSize - 1]->expr)) {
-        return isClosed->constNumValue.asBoolean;
-    } else {
-        return false;
-    }
+    return true;
 }
 
 bool ForInExpr::IsClosedRangeOne() const

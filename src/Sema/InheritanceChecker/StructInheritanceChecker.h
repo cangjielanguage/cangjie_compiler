@@ -134,6 +134,7 @@ private:
      */
     void CheckInstDupFuncsInNominalDecls();
     VisitAction CheckInstDupFuncsRecursively(Node& node, Ptr<const Decl> extensionTarget = nullptr);
+    bool HasConflictingBoundDefaults(Node& node, Decl& target, const std::vector<DataTy>& args);
     void CheckInstMemberSignatures(const InheritableDecl& decl, const std::vector<DataTy>& instTys);
     void CheckDefaultConflicts(const MemberMap& defaults, const std::string& name, const MemberSignature& candidate,
         std::vector<std::pair<MemberSignature, MemberSignature>>& conflicts);
@@ -191,6 +192,7 @@ private:
     std::vector<Ptr<const Decl>> checkingDecls;
     // Only suppress a second diagnostic for the same property at the same superclass reference.
     std::set<std::pair<Ptr<const Node>, std::string>> reportedSuperPropConflicts;
+    std::unordered_set<Ptr<const Node>> reportedBoundConflicts;
     /** Following members are used to cache instantiation checking status. */
     using InstanceUse = std::tuple<Ptr<const Decl>, std::vector<DataTy>, Ptr<const File>>;
     // A shared wrapper can trigger different nested extensions in each importing file.

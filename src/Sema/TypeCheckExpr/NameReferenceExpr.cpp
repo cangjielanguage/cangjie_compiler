@@ -1517,14 +1517,14 @@ Ptr<Decl> TypeChecker::TypeCheckerImpl::GetObjMemberAccessTarget(
             auto targets = FieldLookup(ctx, interfaceTy.declPtr, ma.field, {{&interfaceTy}, ma.curFile});
             return FilterAndGetTargetsOfObjAccess(ctx, ma, targets);
         },
-        [this, &ctx, &ma, searchExtend](const StructTy& structTy) {
+        [this, &ctx, &ma, searchExtend](StructTy& structTy) {
             auto targets = FieldLookup(
-                ctx, structTy.declPtr, ma.field, {.file = ma.curFile, .lookupExtend = searchExtend});
+                ctx, structTy.declPtr, ma.field, {{&structTy}, ma.curFile, true, searchExtend});
             return FilterAndGetTargetsOfObjAccess(ctx, ma, targets);
         },
-        [this, &ctx, &ma, searchExtend](const EnumTy& enumTy) {
+        [this, &ctx, &ma, searchExtend](EnumTy& enumTy) {
             auto targets = FieldLookup(
-                ctx, enumTy.declPtr, ma.field, {.file = ma.curFile, .lookupExtend = searchExtend});
+                ctx, enumTy.declPtr, ma.field, {{&enumTy}, ma.curFile, true, searchExtend});
             return FilterAndGetTargetsOfObjAccess(ctx, ma, targets);
         },
         [this, &ctx, &ma](ArrayTy& arrayTy) {

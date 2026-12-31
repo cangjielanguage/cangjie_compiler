@@ -38,9 +38,12 @@ public:
     /** Generic instantiation package entrance. */
     void GenericInstantiatePackage(AST::Package& pkg) const;
     /**
-     * Get the instantiated decl corresponding to the genericInfo:
+     * Get the instantiated declaration for the given generic arguments.
      * @param genericInfo [in] generic decl instantiation parameters.
-     * @param pkg [in] current processing package. MUST given, if call this api outside genericInstantiation step.
+     * @param pkg [in] package being processed.
+     * @return The instantiated declaration, or nullptr if instantiation fails or is skipped to
+     *         prevent unbounded recursion. Callers must check the result before dereferencing it.
+     *         When recursion is detected, keep the generic reference for runtime dispatch.
      */
     Ptr<AST::Decl> GetInstantiatedDeclWithGenericInfo(const GenericInfo& genericInfo, AST::Package& pkg) const;
     /** Get set of instantiated decl of given generic decl */

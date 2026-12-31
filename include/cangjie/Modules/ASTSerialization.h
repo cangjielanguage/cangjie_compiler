@@ -80,6 +80,7 @@ public:
     std::unordered_set<std::string> LoadCachedTypeForPackage(
         const AST::Package& sourcePackage, const std::map<std::string, Ptr<AST::Decl>>& mangledName2DeclMap);
     std::string LoadPackageDepInfo() const;
+    std::vector<std::string> ReadExplicitImports() const;
     void LoadRefs() const;
     std::string GetImportedPackageName() const;
     void SetImportSourceCode(bool enable) const;

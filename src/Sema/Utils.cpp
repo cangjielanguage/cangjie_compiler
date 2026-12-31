@@ -29,141 +29,434 @@ using namespace Sema;
 using namespace TypeCheckUtil;
 
 namespace {
-bool IsInitRef(const Node& node)
+struct ConstructorDependency {
+    Ptr<Node> site;
+    Ptr<FuncBody> callee;
+    bool fromField{false};
+    Ptr<CallExpr> call{nullptr};
+    Ptr<FuncParam> defaultParam{nullptr};
+};
+
+using ConstructorDependencies = std::vector<ConstructorDependency>;
+
+// Follow only calls whose implementation is known in this compilation. Reading a function
+// value (including a lambda stored in a field) does not execute its body.
+Ptr<FuncBody> GetCalledBody(Expr& base)
 {
-    const auto target = node.GetTarget();
-    return target && IsInstanceConstructor(*target);
+    auto expr = &UnwrapParenExpr(base);
+    std::unordered_set<Ptr<Decl>> aliases;
+    while (auto var = DynamicCast<VarDecl*>(expr->GetTarget())) {
+        if (var->isVar || !var->initializer || !aliases.emplace(var).second) {
+            return nullptr;
+        }
+        expr = &UnwrapParenExpr(*var->initializer);
+    }
+    if (auto lambda = DynamicCast<LambdaExpr*>(expr)) {
+        return lambda->funcBody.get();
+    }
+    auto func = DynamicCast<FuncDecl*>(expr->GetTarget());
+    if (!func || !func->funcBody || func->TestAttr(Attribute::IMPORTED) || func->IsOpen()) {
+        return nullptr;
+    }
+    return func->funcBody.get();
 }
 
-std::vector<Ptr<Node>> CollectInitRefsInVar(const std::vector<OwnedPtr<Decl>>& decls)
+// Follow calls in executable bodies only. A throw in a protected block can be
+// handled locally, but a throw in a handler or finally block can still escape.
+bool MayThrowFromBody(Block& body, std::vector<Ptr<FuncBody>>& pending)
 {
-    std::vector<Ptr<Node>> initRefsInVar;
-    for (auto& decl : decls) {
-        CJC_NULLPTR_CHECK(decl);
-        // Constructors don't depend on static variables.
-        if (auto vd = DynamicCast<const VarDeclAbstract*>(decl.get()); vd && !vd->TestAttr(Attribute::STATIC)) {
-            Walker(vd->initializer.get(), [&initRefsInVar](auto node) {
-                if (IsInitRef(*node)) {
-                    (void)initRefsInVar.emplace_back(node);
-                }
-                return VisitAction::WALK_CHILDREN;
-            }).Walk();
+    std::unordered_set<Ptr<Node>> protectedBlocks;
+    bool exits = false;
+    Walker(&body, [&](Ptr<Node> node) {
+        if (protectedBlocks.count(node) || node->astKind == ASTKind::FUNC_DECL ||
+            node->astKind == ASTKind::LAMBDA_EXPR || node->astKind == ASTKind::ANNOTATION) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (auto attempt = DynamicCast<TryExpr*>(node); attempt && !attempt->catchBlocks.empty()) {
+            protectedBlocks.emplace(attempt->tryBlock.get());
+        }
+        auto call = DynamicCast<CallExpr*>(node);
+        if (node->astKind == ASTKind::THROW_EXPR || (call && call->GetTy() && call->GetTy()->IsNothing())) {
+            exits = true;
+            return VisitAction::STOP_NOW;
+        }
+        if (call && call->baseFunc) {
+            if (auto callee = GetCalledBody(*call->baseFunc)) {
+                pending.push_back(callee);
+            }
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+    return exits;
+}
+
+bool MayExitThroughCall(CallExpr& call)
+{
+    if (call.GetTy() && call.GetTy()->IsNothing()) {
+        return true;
+    }
+    std::vector<Ptr<FuncBody>> pending;
+    if (call.baseFunc) {
+        pending.push_back(GetCalledBody(*call.baseFunc));
+    }
+    std::unordered_set<Ptr<FuncBody>> visited;
+    while (!pending.empty()) {
+        auto callee = pending.back();
+        pending.pop_back();
+        if (callee && callee->body && visited.emplace(callee).second && MayThrowFromBody(*callee->body, pending)) {
+            return true;
         }
     }
-    return initRefsInVar;
+    return false;
 }
 
-std::vector<Ptr<Node>> CollectInitRefsInVar(const Decl& typeDecl)
+bool MayExitBlock(Node& statement)
 {
-    if (typeDecl.astKind == ASTKind::STRUCT_DECL) {
-        const auto& sd = StaticCast<const StructDecl&>(typeDecl);
-        CJC_NULLPTR_CHECK(sd.body);
-        return CollectInitRefsInVar(sd.body->decls);
-    } else if (typeDecl.astKind == ASTKind::CLASS_DECL) {
-        const auto& cd = StaticCast<const ClassDecl&>(typeDecl);
-        CJC_NULLPTR_CHECK(cd.body);
-        return CollectInitRefsInVar(cd.body->decls);
-    } else {
-        return {};
+    bool exits = false;
+    std::unordered_set<Ptr<Node>> nestedLoops;
+    Walker(&statement, [&exits, &nestedLoops](Ptr<Node> node) {
+        if (node->astKind == ASTKind::FUNC_DECL || node->astKind == ASTKind::LAMBDA_EXPR) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (node->IsLoopExpr()) {
+            nestedLoops.emplace(node);
+        }
+        if (auto jump = DynamicCast<JumpExpr*>(node)) {
+            // A jump consumed by a loop inside this statement cannot bypass the next statement.
+            exits = !nestedLoops.count(jump->refLoop);
+        } else if (auto call = DynamicCast<CallExpr*>(node)) {
+            exits = MayExitThroughCall(*call);
+        } else {
+            exits = node->astKind == ASTKind::RETURN_EXPR || node->astKind == ASTKind::THROW_EXPR;
+        }
+        return exits ? VisitAction::STOP_NOW : VisitAction::WALK_CHILDREN;
+    }).Walk();
+    return exits;
+}
+
+// A call following a possible early exit is not on every path through the block.
+void MarkConditionalTail(Block& block, std::unordered_set<Ptr<Node>>& conditional)
+{
+    bool mayExit = false;
+    for (auto& statement : block.body) {
+        if (mayExit) {
+            conditional.emplace(statement.get());
+            continue;
+        }
+        if (statement.get() == block.body.back().get()) {
+            break;
+        }
+        mayExit = MayExitBlock(*statement);
+    }
+}
+
+// A factory can select different constructors for different inputs. For indirect cycles,
+// follow the condition or selector itself, but do not assume a particular branch runs.
+bool IsConditionalCallSite(Node& node, std::unordered_set<Ptr<Node>>& conditional)
+{
+    if (conditional.erase(&node) || node.astKind == ASTKind::MATCH_CASE || node.astKind == ASTKind::MATCH_CASE_OTHER) {
+        return true;
+    }
+    if (auto block = DynamicCast<Block*>(&node)) {
+        MarkConditionalTail(*block, conditional);
+    } else if (auto attempt = DynamicCast<TryExpr*>(&node)) {
+        for (auto& handler : attempt->catchBlocks) {
+            conditional.emplace(handler.get());
+        }
+    } else if (auto branch = DynamicCast<IfExpr*>(&node)) {
+        conditional.emplace(branch->thenBody.get());
+        conditional.emplace(branch->elseBody.get());
+    } else if (auto loop = DynamicCast<WhileExpr*>(&node)) {
+        conditional.emplace(loop->body.get());
+    } else if (auto forIn = DynamicCast<ForInExpr*>(&node)) {
+        conditional.emplace(forIn->patternGuard.get());
+        conditional.emplace(forIn->body.get());
+    } else if (auto binary = DynamicCast<BinaryExpr*>(&node)) {
+        if (binary->op == TokenKind::AND || binary->op == TokenKind::OR || binary->op == TokenKind::COALESCING) {
+            conditional.emplace(binary->rightExpr.get());
+        }
+    }
+    return false;
+}
+
+// Skip a static call when its receiver is a type parameter (T.hook()), or when an
+// unqualified hook() in an open type can resolve to a subtype's redefinition.
+// A call qualified by a concrete type (Base.hook()) keeps its declared target.
+bool HasUncertainStaticTarget(const Node& site, Ptr<Decl> owner)
+{
+    auto target = site.GetTarget();
+    if (!target || !target->TestAttr(Attribute::STATIC)) {
+        return false;
+    }
+    if (auto access = DynamicCast<const MemberAccess*>(&site)) {
+        auto base = access->baseExpr->GetTy();
+        return base && base->IsGeneric();
+    }
+    return owner && owner->IsOpen() && target->outerDecl && target->outerDecl->IsOpen();
+}
+
+bool CallsParameter(FuncBody& body, const FuncParam& param)
+{
+    bool called = false;
+    std::unordered_set<Ptr<Node>> conditional;
+    Walker(body.body.get(), [&conditional, &param, &called](Ptr<Node> node) {
+        if (node->astKind == ASTKind::LAMBDA_EXPR || node->astKind == ASTKind::FUNC_DECL ||
+            node->astKind == ASTKind::ANNOTATION || IsConditionalCallSite(*node, conditional)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        auto call = DynamicCast<CallExpr*>(node);
+        if (call && call->baseFunc && UnwrapParenExpr(*call->baseFunc).GetTarget() == &param) {
+            called = true;
+            return VisitAction::STOP_NOW;
+        }
+        return VisitAction::WALK_CHILDREN;
+    }).Walk();
+    return called;
+}
+
+// Resolve callbacks at the call site. A cached callee body can have different lambda
+// arguments at each use, and merely storing a closure does not execute it.
+void CollectCallDependencies(ConstructorDependencies& calls, const ConstructorDependency& edge, bool directOnly)
+{
+    calls.push_back(edge);
+    if (directOnly) {
+        return;
+    }
+    auto& body = *edge.callee;
+    auto& call = *edge.call;
+    if (!body.body || body.paramLists.empty()) {
+        return;
+    }
+    auto& params = body.paramLists.front()->params;
+    for (size_t i = 0; i < params.size(); ++i) {
+        auto arg = call.desugarArgs && i < call.desugarArgs->size() ? (*call.desugarArgs)[i] :
+            (i < call.args.size() ? call.args[i].get() : nullptr);
+        if (!arg || !arg->expr) {
+            continue;
+        }
+        auto& expr = UnwrapParenExpr(*arg->expr);
+        if (expr.astKind != ASTKind::LAMBDA_EXPR && expr.astKind != ASTKind::REF_EXPR) {
+            continue;
+        }
+        auto callback = GetCalledBody(expr);
+        if (callback && CallsParameter(body, *params[i])) {
+            calls.push_back({&expr, callback, edge.fromField, nullptr, edge.defaultParam});
+        }
+    }
+}
+
+Ptr<FuncBody> GetPropertyDependency(Node& site, Ptr<Decl> owner)
+{
+    auto prop = DynamicCast<PropDecl*>(site.GetTarget());
+    if (!prop || prop->TestAttr(Attribute::IMPORTED) || HasUncertainStaticTarget(site, owner)) {
+        return nullptr;
+    }
+    // An overridable property may dispatch to a different implementation at runtime.
+    if (prop->IsOpen()) {
+        return nullptr;
+    }
+    auto accessor = GetUsableAccessorForProperty(*prop, !site.TestAttr(Attribute::LEFT_VALUE));
+    return accessor ? accessor->funcBody.get() : nullptr;
+}
+
+void CollectConstructorCalls(Node& root, ConstructorDependencies& calls, bool fromField, bool directOnly,
+    Ptr<FuncParam> param = nullptr, Ptr<Decl> owner = nullptr)
+{
+    std::unordered_set<Ptr<Node>> conditional;
+    auto visit = [directOnly, &conditional, &calls, fromField, param, owner](Ptr<Node> node) {
+        if (!directOnly && IsConditionalCallSite(*node, conditional)) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (node->astKind == ASTKind::LAMBDA_EXPR || node->astKind == ASTKind::FUNC_DECL ||
+            node->astKind == ASTKind::ANNOTATION) {
+            return VisitAction::SKIP_CHILDREN;
+        }
+        if (auto call = DynamicCast<CallExpr*>(node); call && call->baseFunc) {
+            auto& base = UnwrapParenExpr(*call->baseFunc);
+            if (auto callee = GetCalledBody(base); callee && !HasUncertainStaticTarget(base, owner)) {
+                ConstructorDependency edge{&base, callee, fromField, call, param};
+                CollectCallDependencies(calls, edge, directOnly);
+            }
+        } else if (auto accessor = GetPropertyDependency(*node, owner)) {
+            calls.push_back({node, accessor, fromField, nullptr, param});
+        }
+        return VisitAction::WALK_CHILDREN;
+    };
+    Walker(&root, visit).Walk();
+}
+
+bool IsConstructorBody(const FuncBody& body)
+{
+    return body.funcDecl && IsInstanceConstructor(*body.funcDecl);
+}
+
+bool UsesDefaultArgument(const CallExpr& call, const FuncParam& param)
+{
+    return std::none_of(call.args.begin(), call.args.end(), [&param](const auto& arg) {
+        return arg->name == param.identifier;
+    });
+}
+
+// Default expressions of helpers run at the call site. Keep the cached helper body
+// independent of omitted arguments, including when one default calls another helper.
+void CollectHelperDefaults(ConstructorDependencies& calls)
+{
+    std::set<std::pair<Ptr<FuncParam>, Ptr<FuncParam>>> expanded;
+    for (size_t i = 0; i < calls.size(); ++i) {
+        // CollectConstructorCalls may grow the worklist.
+        const auto edge = calls[i];
+        auto& body = *edge.callee;
+        if (!edge.call || IsConstructorBody(body) || body.paramLists.empty()) {
+            continue;
+        }
+        for (auto& param : body.paramLists.front()->params) {
+            if (!param->assignment || !UsesDefaultArgument(*edge.call, *param) ||
+                !expanded.emplace(param.get(), edge.defaultParam).second) {
+                continue;
+            }
+            CollectConstructorCalls(*param->assignment, calls, edge.fromField, false, edge.defaultParam,
+                body.funcDecl ? body.funcDecl->outerDecl : nullptr);
+        }
     }
 }
 
 struct RecursiveCtorCtx {
-    std::unordered_set<Ptr<const Node>> finished;
-    std::unordered_set<Ptr<const Node>> visited;
-    std::unordered_set<Ptr<const Node>> ignored;
-    // A map from struct/class declaration to its dependencies.
-    std::unordered_map<Ptr<const Decl>, std::vector<Ptr<Node>>> typeDeclToInitRefsInVar;
-    std::vector<Ptr<const Node>> path; // A stack to keep track of the cycle.
-    bool foundCycle = false;
+    std::unordered_map<Ptr<FuncBody>, ConstructorDependencies> dependencies;
+    std::unordered_map<Ptr<Decl>, ConstructorDependencies> fields;
+    std::unordered_set<Ptr<FuncBody>> finished;
+    bool directOnly{false};
+    bool hasIndirectCall{false};
 
-    const std::vector<Ptr<Node>>& GetDependencies(const Decl& init)
+    const ConstructorDependencies& GetFieldCalls(Decl& type)
     {
-        auto typeDecl = init.outerDecl;
-        CJC_NULLPTR_CHECK(typeDecl);
-        auto iter = typeDeclToInitRefsInVar.find(typeDecl);
-        if (iter == typeDeclToInitRefsInVar.cend()) {
-            iter = typeDeclToInitRefsInVar.emplace(typeDecl, CollectInitRefsInVar(*typeDecl)).first;
+        auto [it, inserted] = fields.try_emplace(&type);
+        if (inserted) {
+            for (auto& member : type.GetMemberDecls()) {
+                auto var = DynamicCast<VarDecl*>(member.get());
+                if (var && !var->TestAttr(Attribute::STATIC) && var->initializer) {
+                    CollectConstructorCalls(*var->initializer, it->second, true, directOnly, nullptr, &type);
+                }
+            }
         }
-        return iter->second;
+        return it->second;
+    }
+
+    void CollectDefaultCalls(FuncBody& body, ConstructorDependencies& calls) const
+    {
+        for (auto& list : body.paramLists) {
+            for (auto& param : list->params) {
+                if (param->assignment) {
+                    CollectConstructorCalls(*param->assignment, calls, false, directOnly, param.get(),
+                        body.funcDecl ? body.funcDecl->outerDecl : nullptr);
+                }
+            }
+        }
+    }
+
+    const ConstructorDependencies& GetCalls(FuncBody& body)
+    {
+        auto [it, inserted] = dependencies.try_emplace(&body);
+        if (!inserted) {
+            return it->second;
+        }
+        if (IsConstructorBody(body) && body.funcDecl->outerDecl) {
+            it->second = GetFieldCalls(*body.funcDecl->outerDecl);
+        }
+        // Preserve the original direct-constructor check. For indirect paths, keep the
+        // parameter on each dependency so that explicit arguments can bypass its default.
+        if (directOnly && IsConstructorBody(body)) {
+            CollectConstructorCalls(body, it->second, false, directOnly);
+        } else if (body.body) {
+            CollectConstructorCalls(*body.body, it->second, false, directOnly, nullptr,
+                body.funcDecl ? body.funcDecl->outerDecl : nullptr);
+            if (IsConstructorBody(body)) {
+                CollectDefaultCalls(body, it->second);
+            }
+            CollectHelperDefaults(it->second);
+        }
+        return it->second;
     }
 };
 
-VisitAction VisitRecursiveCtorCtx(RecursiveCtorCtx& ctx, const Node& node)
+struct ConstructorFrame {
+    Ptr<FuncBody> body;
+    const ConstructorDependencies& calls;
+    size_t next{0};
+};
+
+// A recursive helper is legal unless the cycle itself contains a constructor.
+std::vector<Ptr<const Node>> GetConstructorCycle(const std::vector<ConstructorFrame>& stack, size_t start)
 {
-    ctx.path.emplace_back(&node);
-    if (Utils::In(&node, ctx.finished)) {
-        return VisitAction::SKIP_CHILDREN;
+    std::vector<Ptr<const Node>> path;
+    bool hasConstructor = false;
+    for (size_t i = start; i < stack.size(); ++i) {
+        const auto& frame = stack[i];
+        auto param = frame.calls[frame.next - 1].defaultParam;
+        const auto& caller = i == start ? stack.back() : stack[i - 1];
+        auto call = caller.calls[caller.next - 1].call;
+        if (param && (!call || !UsesDefaultArgument(*call, *param))) {
+            return {};
+        }
+        if (IsConstructorBody(*frame.body)) {
+            hasConstructor = true;
+            path.emplace_back(frame.body->funcDecl);
+        }
+        path.emplace_back(frame.calls[frame.next - 1].site);
     }
-    if (Utils::In(&node, ctx.visited)) {
-        ctx.foundCycle = true;
-        return VisitAction::STOP_NOW;
+    if (!hasConstructor) {
+        return {};
     }
-    (void)ctx.visited.emplace(&node);
-    return VisitAction::WALK_CHILDREN;
+    // Preserve the diagnostic location of a field initializer preceding its constructor.
+    const auto& first = stack[start];
+    const auto& edge = first.calls[first.next - 1];
+    if (IsConstructorBody(*first.body) && edge.fromField &&
+        (first.body->funcDecl->TestAttr(Attribute::COMPILER_ADD) || edge.site->begin < first.body->funcDecl->begin)) {
+        std::rotate(path.begin(), path.begin() + 1, path.end());
+    }
+    path.push_back(path.front());
+    return path;
 }
 
-// Use DFS to detect cycle for constructor calls.
-// The dependency graph is embedded in the AST so we don't have to build the graph explicitly.
-// There are two kinds of vertices in the dependency graph:
-// 1. Constructor declarations, judged by `IsInstanceConstructor`.
-// 2. Constructor references, judged by `IsInitRef`.
-// We use these two predicates to skip irrelevant nodes in the AST.
-bool CheckRecursiveCtorFoundCycle(RecursiveCtorCtx& ctx, Node& decl)
+std::vector<Ptr<const Node>> FindConstructorCycle(RecursiveCtorCtx& ctx, FuncBody& root)
 {
-    auto postVisit = [&ctx](const auto node) {
-        if (IsInstanceConstructor(*node) || IsInitRef(*node)) {
-            ctx.path.pop_back();
-            (void)ctx.finished.emplace(node);
-        }
-        return VisitAction::SKIP_CHILDREN;
+    std::unordered_map<Ptr<FuncBody>, size_t> active;
+    std::unordered_set<Ptr<FuncBody>> visited;
+    std::vector<ConstructorFrame> stack;
+    auto enter = [&active, &stack, &visited, &ctx](FuncBody& body) {
+        active.emplace(&body, stack.size());
+        visited.emplace(&body);
+        stack.push_back({&body, ctx.GetCalls(body)});
     };
-    auto preVisit = [&ctx](const auto node) {
-        if (Utils::In<Ptr<const Node>>(node, ctx.ignored)) {
-            return VisitAction::SKIP_CHILDREN;
+    enter(root);
+    bool recursiveHelper = false;
+    while (!stack.empty()) {
+        auto& frame = stack.back();
+        if (frame.next == frame.calls.size()) {
+            active.erase(frame.body);
+            if (!recursiveHelper) {
+                ctx.finished.emplace(frame.body);
+            }
+            stack.pop_back();
+            continue;
         }
-        if (auto d = DynamicCast<const Decl*>(node); d && d->annotationsArray) {
-            // Annotations are not dependencies.
-            (void)ctx.ignored.emplace(d->annotationsArray.get());
-            for (auto& anno : d->annotations) {
-                (void)ctx.ignored.emplace(anno.get());
-            }
+        auto next = frame.calls[frame.next++].callee;
+        if (ctx.directOnly && !IsConstructorBody(*next)) {
+            ctx.hasIndirectCall = true;
+            continue;
         }
-        if (IsInstanceConstructor(*node)) {
-            const Decl& init = StaticCast<const Decl&>(*node);
-            // There must be syntax error if `decl.outerDecl` is null.
-            if (init.outerDecl == nullptr) {
-                return VisitAction::STOP_NOW;
+        if (auto it = active.find(next); it != active.end()) {
+            auto cycle = GetConstructorCycle(stack, it->second);
+            if (!cycle.empty()) {
+                ctx.finished.insert(visited.begin(), visited.end());
+                return cycle;
             }
-            auto action = VisitRecursiveCtorCtx(ctx, init);
-            if (action != VisitAction::WALK_CHILDREN) {
-                return action;
-            }
-            // Member variables are initialized before constructor call. So for each constructor declaration,
-            // there is an arc from the declaration to the initializer in the dependency graph.
-            for (Ptr<Node> ref : ctx.GetDependencies(init)) {
-                if (CheckRecursiveCtorFoundCycle(ctx, *ref)) {
-                    return VisitAction::STOP_NOW;
-                }
-            }
-        } else if (IsInitRef(*node)) {
-            auto action = VisitRecursiveCtorCtx(ctx, *node);
-            if (action != VisitAction::WALK_CHILDREN) {
-                return action;
-            }
-            // Reference expressions depend on the constructor declarations.
-            // So there is an arc from the reference to the target.
-            Ptr<Node> target = node->GetTarget();
-            CJC_NULLPTR_CHECK(target);
-            if (CheckRecursiveCtorFoundCycle(ctx, *target)) {
-                return VisitAction::STOP_NOW;
-            }
+            // A later constructor may enter the same recursive group at a different member.
+            recursiveHelper = true;
+        } else if (!ctx.finished.count(next) && !visited.count(next)) {
+            enter(*next);
         }
-        // There may be more arcs in the children.
-        return VisitAction::WALK_CHILDREN;
-    };
-    Walker(&decl, preVisit, postVisit).Walk();
-    return ctx.foundCycle;
+    }
+    return {};
 }
 
 Range MakeRangeForRecursiveConstructorCall(const Node& node)
@@ -497,21 +790,40 @@ void TypeChecker::TypeCheckerImpl::GetTypeArgsOfType(Ptr<Type> type, std::vector
 
 void TypeChecker::TypeCheckerImpl::CheckRecursiveConstructorCall(const std::vector<OwnedPtr<Decl>>& decls)
 {
-    if (decls.empty()) {
-        return;
-    }
-    CJC_NULLPTR_CHECK(decls.front()->outerDecl);
+    // Preserve declaration-order diagnostics for direct cycles. Bodies of other functions
+    // (including top-level functions in another file) may not have been resolved yet.
     RecursiveCtorCtx ctx;
-    for (auto& decl : decls) {
-        CJC_NULLPTR_CHECK(decl);
-        if ((decl->astKind == ASTKind::VAR_DECL && !decl->TestAttr(Attribute::STATIC)) ||
-            IsInstanceConstructor(*decl)) {
-            if (CheckRecursiveCtorFoundCycle(ctx, *decl)) {
-                DiagRecursiveConstructorCall(diag, ctx.path);
-                return;
-            }
+    ctx.directOnly = true;
+    for (auto& member : decls) {
+        auto init = DynamicCast<FuncDecl*>(member.get());
+        if (!init || !IsInstanceConstructor(*init) || !init->funcBody) {
+            continue;
+        }
+        ctx.hasIndirectCall = false;
+        auto cycle = FindConstructorCycle(ctx, *init->funcBody);
+        if (!cycle.empty()) {
+            DiagRecursiveConstructorCall(diag, cycle);
+            return;
+        }
+        if (ctx.hasIndirectCall) {
+            pendingConstructorCalls.emplace_back(init->funcBody.get());
         }
     }
+}
+
+void TypeChecker::TypeCheckerImpl::CheckPendingConstructorCalls()
+{
+    RecursiveCtorCtx ctx;
+    for (auto body : pendingConstructorCalls) {
+        if (ctx.finished.count(body)) {
+            continue;
+        }
+        auto cycle = FindConstructorCycle(ctx, *body);
+        if (!cycle.empty()) {
+            DiagRecursiveConstructorCall(diag, cycle);
+        }
+    }
+    pendingConstructorCalls.clear();
 }
 
 bool TypeChecker::TypeCheckerImpl::IsDeprecatedStrict(const Ptr<Decl> decl) const

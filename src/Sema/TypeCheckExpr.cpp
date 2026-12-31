@@ -365,10 +365,9 @@ TypeSubst TypeChecker::TypeCheckerImpl::GenerateTypeMappingForTypeAliasDeclVisit
         if (body.GetTy()->IsFunc()) {
             return typeMapping;
         }
-        for (auto ty : body.GetTy()->TyArgs()) {
-            if (ty->IsGeneric()) {
-                typeMapping[StaticCast<GenericsTy*>(ty)] = ty;
-            }
+        // Include parameters nested in arguments such as Box<Array<X>> before substituting the next alias.
+        for (auto ty : body.GetTy()->GetGenericTyArgs()) {
+            typeMapping[StaticCast<GenericsTy*>(ty.Ty())] = ty.Ty();
         }
         return typeMapping;
     }
@@ -388,6 +387,16 @@ TypeSubst TypeChecker::TypeCheckerImpl::GenerateTypeMappingForTypeAliasDeclVisit
     return typeMapping;
 }
 
+static void MarkOmittedAliasArguments(TypeManager& manager, NameReferenceExpr& ref)
+{
+    // Preserve explicitly supplied outer type variables. Only omitted arguments need inference placeholders.
+    for (auto& arg : ref.typeArguments) {
+        if (arg && arg->GetTy().IsCorrect()) {
+            arg->SetTy(manager.SubstituteTypeAliasInTy(arg->GetTy(), true, {}));
+        }
+    }
+}
+
 void TypeChecker::TypeCheckerImpl::HandleAlias(Ptr<Expr> expr, std::vector<Ptr<Decl>>& targets)
 {
     for (auto& target : targets) {
@@ -399,17 +408,32 @@ void TypeChecker::TypeCheckerImpl::HandleAlias(Ptr<Expr> expr, std::vector<Ptr<D
             continue;
         }
         auto innerTypeAliasTarget = GetLastTypeAliasTarget(*aliasDecl);
-        if (auto realTarget = UnwrapParenType(*innerTypeAliasTarget->type).GetTarget(); realTarget) {
-            target = realTarget;
-            if (auto ref = DynamicCast<NameReferenceExpr*>(expr)) {
-                auto wasEmpty = ref->typeArguments.empty();
-                auto typeMapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, *ref);
-                SubstituteTypeArguments(*innerTypeAliasTarget, ref->typeArguments, typeMapping);
-                // Try to insert new typeArguments to ref's instTys.
-                UpdateInstTysWithTypeArgs(*ref);
-                if (wasEmpty && !ref->typeArguments.empty()) {
-                    ref->compilerAddedTyArgs = true;
-                }
+        auto realTarget = UnwrapParenType(*innerTypeAliasTarget->type).GetTarget();
+        if (!realTarget) {
+            continue;
+        }
+        if (auto ref = DynamicCast<NameReferenceExpr*>(expr); ref && Is<CallExpr>(ref->callOrPattern) &&
+            realTarget->astKind == ASTKind::GENERIC_PARAM_DECL) {
+            // Preserve the alias arguments for conversions such as Identity<Int64>(x).
+            auto mapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, *ref);
+            auto ty = typeManager.SubstituteTypeAliasInTy(
+                typeManager.GetInstantiatedTy(aliasDecl->type->GetTy(), mapping));
+            if (ty.IsCorrect() && (ty->IsNumeric() || ty->IsRune())) {
+                continue;
+            }
+        }
+        target = realTarget;
+        if (auto ref = DynamicCast<NameReferenceExpr*>(expr)) {
+            auto wasEmpty = ref->typeArguments.empty();
+            auto typeMapping = GenerateTypeMappingForTypeAliasUse(*aliasDecl, *ref);
+            SubstituteTypeArguments(*innerTypeAliasTarget, ref->typeArguments, typeMapping);
+            if (wasEmpty && aliasDecl->generic && !typeMapping.empty()) {
+                MarkOmittedAliasArguments(typeManager, *ref);
+            }
+            // Try to insert new typeArguments to ref's instTys.
+            UpdateInstTysWithTypeArgs(*ref);
+            if (wasEmpty && !ref->typeArguments.empty()) {
+                ref->compilerAddedTyArgs = true;
             }
         }
     }

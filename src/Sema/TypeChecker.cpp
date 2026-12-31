@@ -693,25 +693,22 @@ bool TypeChecker::TypeCheckerImpl::ChkInoutMemberAccess(const MemberAccess& ma)
     if (!ma.target) {
         return false;
     }
-    bool meetContraints = true;
+    bool meetsConstraints = true;
     if (ma.target->astKind == ASTKind::VAR_DECL) {
         auto vd = StaticAs<ASTKind::VAR_DECL>(ma.target);
         if (!vd->isVar) {
             auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_must_be_var_variable, ma.field.Begin());
             builder.AddMainHintArguments(std::string(INOUT_IMMUTABLE));
-            meetContraints = false;
+            meetsConstraints = false;
         }
         if (vd->TestAttr(Attribute::STATIC)) {
-            return meetContraints;
+            return meetsConstraints;
         }
     } else {
         auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_must_be_var_variable, ma);
-        if (ma.target->astKind == ASTKind::FUNC_DECL) {
-            builder.AddMainHintArguments("function declaration");
-        } else {
-            builder.AddMainHintArguments(std::string(INOUT_TEMP_VALUE));
-        }
-        meetContraints = false;
+        builder.AddMainHintArguments(
+            ma.target->astKind == ASTKind::FUNC_DECL ? "function declaration" : std::string(INOUT_TEMP_VALUE));
+        meetsConstraints = false;
     }
     auto& be = ma.baseExpr;
     if (be->GetTy().IsCorrect() && MaybeClassLike(*be->GetTy())) {
@@ -719,14 +716,16 @@ bool TypeChecker::TypeCheckerImpl::ChkInoutMemberAccess(const MemberAccess& ma)
         return false;
     }
     if (be->astKind == ASTKind::REF_EXPR) {
-        return ChkInoutRefExpr(static_cast<RefExpr&>(*be), true) && meetContraints;
+        auto target = GetRealTarget(be.get(), be->GetTarget());
+        bool isPackage = target && target->astKind == ASTKind::PACKAGE_DECL;
+        return (isPackage || ChkInoutRefExpr(static_cast<RefExpr&>(*be), true)) && meetsConstraints;
     }
     if (be->astKind == ASTKind::MEMBER_ACCESS) {
         if (auto beTarget = GetRealTarget(be.get(), be->GetTarget());
             beTarget && beTarget->astKind != ASTKind::PACKAGE_DECL) {
-            return ChkInoutMemberAccess(static_cast<MemberAccess&>(*be)) && meetContraints;
+            return ChkInoutMemberAccess(static_cast<MemberAccess&>(*be)) && meetsConstraints;
         }
-        return false;
+        return meetsConstraints;
     }
     auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_inout_must_be_var_variable, *be);
     builder.AddMainHintArguments(std::string(INOUT_TEMP_VALUE));
@@ -1692,12 +1691,13 @@ bool TypeChecker::TypeCheckerImpl::CheckAndCache(ASTContext& ctx, ModalTy target
 }
 
 namespace {
-/**  Check if a class has a non-parameter constructor. */
+// Return true if a non-private instance constructor matches the required receiver mode and
+// takes no arguments or has defaults for every parameter.
 bool HasNonParamCtorForClass(const ClassDecl& classDecl, ModalInfo requiredModal)
 {
     for (auto& decl : classDecl.body->decls) {
         auto fd = DynamicCast<FuncDecl*>(decl.get());
-        if (!fd || !IsInstanceConstructor(*fd)) {
+        if (!fd || !IsInstanceConstructor(*fd) || fd->TestAttr(Attribute::PRIVATE)) {
             continue;
         }
         if (fd->funcBody->paramLists.empty()) {
@@ -1708,24 +1708,7 @@ bool HasNonParamCtorForClass(const ClassDecl& classDecl, ModalInfo requiredModal
         if (thisParamTy.Mode() != requiredModal) {
             continue;
         }
-        if (params.empty()) {
-            if (fd->TestAttr(Attribute::PRIVATE)) {
-                return false;
-            }
-            return true;
-        }
-        bool allHasDefaultValue{true};
-        for (auto& param : params) {
-            if (!(param->assignment)) {
-                allHasDefaultValue = false;
-                break;
-            }
-        }
-        if (allHasDefaultValue) {
-            if (fd->TestAttr(Attribute::PRIVATE)) {
-                // There may exist another constructor with different number of parameters which all have default value.
-                continue;
-            }
+        if (std::all_of(params.begin(), params.end(), [](const auto& param) { return param->assignment != nullptr; })) {
             return true;
         }
     }
@@ -2321,6 +2304,9 @@ void TypeChecker::TypeCheckerImpl::TypeCheck(ASTContext& ctx, Package& pkg)
     if (pkg.TestAttr(Attribute::IMPORTED)) {
         TypeCheckImportedGenericMember(ctx);
     }
+
+    // A constructor can call a helper declared later, including in another file.
+    CheckPendingConstructorCalls();
 
     // For lsp, need to find the target of all macrocalls, include case: var a = call(@M(1)).
     std::function<VisitAction(Ptr<Node>)> visitMacrocall = [this, &visitMacrocall, &ctx](

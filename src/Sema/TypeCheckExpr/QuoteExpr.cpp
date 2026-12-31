@@ -4,6 +4,7 @@
 //
 // See https://cangjie-lang.cn/pages/LICENSE for license information.
 
+#include "TypeCheckUtil.h"
 #include "TypeCheckerImpl.h"
 
 #include "Diags.h"
@@ -14,14 +15,8 @@ using namespace Sema;
 namespace {
 void ChkIfImportLibAST(DiagnosticEngine& diag, const ImportManager& im, const QuoteExpr& qe)
 {
-    if (qe.GetFullPackageName() == AST_PACKAGE_NAME) {
+    if (TypeCheckUtil::HasExpressionImport(im, qe, AST_PACKAGE_NAME, {"Tokens"})) {
         return;
-    }
-    auto importedPkgs = im.GetAllImportedPackages();
-    for (auto& importedPkg : importedPkgs) {
-        if (importedPkg->srcPackage && importedPkg->srcPackage->fullPackageName == AST_PACKAGE_NAME) {
-            return;
-        }
     }
     diag.DiagnoseRefactor(DiagKindRefactor::sema_use_expr_without_import, qe, "std.ast", "quote");
 }

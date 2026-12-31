@@ -489,6 +489,41 @@ ASTLoader::CjoVersionTriplet ASTLoader::ASTLoaderImpl::GetCjoVersion(bool& hasVe
     return result;
 }
 
+// Private dependencies need not be present to import a library's public declarations.
+// Inspect a discoverable CJO without registering its files, symbols or transitive imports.
+std::vector<std::string> ASTLoader::ReadExplicitImports() const
+{
+    const auto& data = pImpl->data;
+    if (data.size() < sizeof(flatbuffers::uoffset_t)) {
+        return {};
+    }
+    flatbuffers::Verifier verifier(data.data(), data.size(), FB_MAX_DEPTH, FB_MAX_TABLES);
+    if (!PackageFormat::VerifyPackageBuffer(verifier)) {
+        return {};
+    }
+    auto pkg = PackageFormat::GetPackage(data.data());
+    pImpl->package = pkg;
+    if (!pkg->fullPkgName() || pkg->fullPkgName()->str() != pImpl->importedPackageName ||
+        !pImpl->CheckCjoVersion(false) || !pkg->allFileImports()) {
+        return {};
+    }
+    std::vector<std::string> imports;
+    for (auto file : *pkg->allFileImports()) {
+        if (!file->importSpecs()) {
+            continue;
+        }
+        for (auto spec : *file->importSpecs()) {
+            if (spec->isImplicitAdd() || !spec->identifier() || !spec->prefixPaths() || !spec->asIdentifier()) {
+                continue;
+            }
+            ImportContent content;
+            pImpl->LoadImportContent(content, *spec);
+            imports.push_back(content.isDecl ? content.GetPrefixPath() : content.GetImportedPackageName());
+        }
+    }
+    return imports;
+}
+
 std::string ASTLoader::LoadPackageDepInfo() const
 {
     CJC_NULLPTR_CHECK(pImpl);

@@ -26,6 +26,7 @@
 #include "cangjie/AST/Match.h"
 #include "cangjie/AST/Utils.h"
 #include "cangjie/Basic/SourceManager.h"
+#include "cangjie/Basic/Utils.h"
 #include "cangjie/CHIR/Interpreter/BCHIR.h"
 #include "cangjie/Frontend/CompilerInstance.h"
 #include "cangjie/Modules/ASTSerialization.h"
@@ -288,8 +289,16 @@ std::string Jsonfy(const std::map<std::string, std::set<std::string>>& dependenc
     return out.str();
 }
 
-void CollectStdDependency(std::map<std::string, std::set<std::string>>& stdDependencies, const std::string& stdpkg,
-    const ImportManager& importMgr, CjoManager& cjoManager)
+struct StdDependencyCollector {
+    const ImportManager& importMgr;
+    CjoManager& cjoManager;
+    std::vector<std::string> path;
+    std::map<std::string, std::set<std::string>> stdDependencies{{"std.core", {}}};
+
+    void Collect(const std::string& stdpkg);
+};
+
+void StdDependencyCollector::Collect(const std::string& stdpkg)
 {
     if (stdDependencies.find(stdpkg) != stdDependencies.end()) {
         return;
@@ -299,6 +308,14 @@ void CollectStdDependency(std::map<std::string, std::set<std::string>>& stdDepen
     // cjo under third_party/flatbuffers/modules, no libcangjie-std-flatbuffers)
     // must not appear in std-dependencies or cjpm will emit a missing -l.
     if (STANDARD_LIBS.find(stdpkg) == STANDARD_LIBS.end()) {
+        return;
+    }
+    // Only a back edge on the current path is a cycle. Completed dependencies may be shared.
+    if (auto it = std::find(path.begin(), path.end(), stdpkg); it != path.end()) {
+        std::vector<std::string> cycle(it, path.end());
+        cycle.emplace_back(stdpkg);
+        importMgr.GetDiagnosticEngine().DiagnoseRefactor(DiagKindRefactor::module_unsupport_circular_dependencies,
+            DEFAULT_POSITION, Utils::JoinStrings(cycle, " -> "));
         return;
     }
     std::string cjoPath = FileUtil::FindSerializationFile(
@@ -323,9 +340,11 @@ void CollectStdDependency(std::map<std::string, std::set<std::string>>& stdDepen
             importInfo.emplace(imported);
         }
     }
-    for (auto& importRes : importInfo) {
-        CollectStdDependency(stdDependencies, importRes, importMgr, cjoManager);
+    path.emplace_back(stdpkg);
+    for (const auto& importRes : importInfo) {
+        Collect(importRes);
     }
+    path.pop_back();
     stdDependencies.emplace(stdpkg, std::move(importInfo));
     return;
 }
@@ -334,19 +353,20 @@ std::map<std::string, std::set<std::string>> GetStdDependency(
     const std::map<std::string, DependencyInfoItem>& dependencies, const Package& pkg, bool exportCJO,
     const ImportManager& importMgr, CjoManager& cjoManager)
 {
-    std::map<std::string, std::set<std::string>> stdDependencies{{"std.core", {}}};
+    // Seed the active path so a dependency back to the source package is diagnosed.
+    StdDependencyCollector collector{importMgr, cjoManager, {pkg.fullPackageName}};
     if (exportCJO) {
         for (const auto& stdpkg : pkg.GetAllDependentStdPkgs()) {
-            CollectStdDependency(stdDependencies, stdpkg, importMgr, cjoManager);
+            collector.Collect(stdpkg);
         }
     } else {
         for (const auto& [_, dependInfo] : dependencies) {
             if (dependInfo.isStd) {
-                CollectStdDependency(stdDependencies, dependInfo.package, importMgr, cjoManager);
+                collector.Collect(dependInfo.package);
             }
         }
     }
-    return stdDependencies;
+    return std::move(collector.stdDependencies);
 }
 
 Range GetPackageNameRange(const CjoManager& cjoManager, const ImportSpec& import)

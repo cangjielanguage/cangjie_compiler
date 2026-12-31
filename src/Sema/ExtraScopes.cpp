@@ -232,33 +232,58 @@ bool InstCtxScope::GenerateExtendGenericTypeMapping(
     return true;
 }
 
+// Alias expansion wraps each omitted parameter in a singleton intersection.
+// Bind the alias parameter once per candidate, including occurrences nested in other types.
+ModalTy InstCtxScope::BindAliasPlaceholders(SubstPack& aliasMaps, ModalTy ty) const
+{
+    if (auto intersection = DynamicCast<IntersectionTy*>(ty.Ty())) {
+        if (intersection->tys.size() != 1) {
+            return ty;
+        }
+        auto param = DynamicCast<GenericsTy*>(*intersection->tys.begin());
+        if (!param || param->isPlaceholder) {
+            return ty;
+        }
+        tyMgr.MakeInstTyVar(aliasMaps, *param);
+        return {aliasMaps.u2i.at(param), ty.Mode()};
+    }
+    auto args = ty->typeArgs;
+    for (auto& arg : args) {
+        if (arg->HasIntersectionTy()) {
+            arg = BindAliasPlaceholders(aliasMaps, arg);
+        }
+    }
+    return tyMgr.SubstituteTypeArgs(ty, args);
+}
+
 void InstCtxScope::GenerateSubstPackByTyArgs(
     SubstPack& tmaps, const std::vector<Ptr<Type>>& typeArgs, const Generic& generic) const
 {
-    // Add u2i mapping anyway
-    // Add inst mapping when we can get the type parameters and type arguments.
-    auto tyParamSize = generic.typeParameters.size();
-    // Error case. Maybe shouldn't reach here.
-    if (tyParamSize < typeArgs.size()) {
+    if (generic.typeParameters.size() < typeArgs.size()) {
         return;
     }
-    for (size_t i = 0; i < tyParamSize; ++i) {
-        if (!generic.typeParameters[i]) {
+    for (const auto& param : generic.typeParameters) {
+        if (param && param->GetTy().IsCorrect()) {
+            tyMgr.MakeInstTyVar(tmaps, *StaticCast<GenericsTy*>(param->DataTy()));
+        }
+    }
+    for (size_t i = 0; i < typeArgs.size(); ++i) {
+        const auto& param = generic.typeParameters[i];
+        if (!param || !param->GetTy().IsCorrect() || !typeArgs[i] || !typeArgs[i]->GetTy().IsCorrect()) {
             continue;
         }
-        auto uTy = generic.typeParameters[i]->DataTy();
-        if (Ty::IsTyCorrect(uTy)) {
-            auto uGenTy = StaticCast<GenericsTy*>(uTy);
-            if (tmaps.u2i.count(uGenTy) == 0) {
-                auto iGenTy = tyMgr.AllocTyVar();
-                tmaps.u2i.emplace(uGenTy, iGenTy);
-            }
-            if (i >= typeArgs.size()) {
+        auto variable = StaticCast<GenericsTy*>(param->DataTy());
+        auto& instance = tmaps.u2i.at(variable);
+        auto arg = typeArgs[i]->GetTy();
+        if (arg->HasIntersectionTy()) {
+            arg = BindAliasPlaceholders(tmaps, arg);
+            if (arg->IsGeneric()) {
+                instance = arg.Ty();
                 continue;
             }
-            if (typeArgs[i] && typeArgs[i]->GetTy().IsCorrect() && !typeArgs[i]->GetTy()->HasIntersectionTy()) {
-                tmaps.inst[StaticCast<GenericsTy*>(tmaps.u2i[uGenTy])] = {typeArgs[i]->DataTy()};
-            }
+        }
+        if (!arg->HasIntersectionTy()) {
+            tmaps.inst[StaticCast<GenericsTy*>(instance)] = {arg.Ty()};
         }
     }
 }

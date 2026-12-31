@@ -264,6 +264,31 @@ static bool HasSimpleInitialiser(const AST::VarDecl& decl)
     return false;
 }
 
+static void PrepareCachedDeclForSema(Decl& decl)
+{
+    // NOTE: Avoid some sema rules to be rechecked.
+    // To guarantee the member decls will be checked, the type decl cannot be marked with following attributes.
+    if (!decl.IsNominalDecl() && decl.astKind != ASTKind::PROP_DECL) {
+        decl.EnableAttr(Attribute::IS_CHECK_VISITED, Attribute::INITIALIZED, Attribute::INITIALIZATION_CHECKED,
+            Attribute::INCRE_COMPILE);
+    }
+    // Remove body to avoid walker walk-in.
+    if (auto fd = DynamicCast<FuncDecl*>(&decl); fd && fd->funcBody) {
+        fd->funcBody->body.reset();
+        return;
+    }
+    if (auto vd = DynamicCast<VarDecl*>(&decl)) {
+        if (!vd->initializer) {
+            return;
+        }
+        vd->EnableAttr(Attribute::DEFAULT);
+        if (HasSimpleInitialiser(*vd)) {
+            vd->DisableAttr(Attribute::IS_CHECK_VISITED);
+        }
+    }
+    // PropDecl's getter/setter will be counted separately and should not be cleared from propDecl.
+}
+
 bool IncrementalCompilerInstance::PerformSema()
 {
     Utils::ProfileRecorder recorder("Main Stage", "Semantic");
@@ -287,34 +312,11 @@ bool IncrementalCompilerInstance::PerformSema()
     }
     Sema::MarkIncrementalCheckForCtor(declsToBeReCompiled);
 
-    auto visit = [](Decl& decl) {
-        // NOTE: Avoid some sema rules to be rechecked.
-        // To guarantee the member decls will be checked, the type decl cannot be marked with following attributes.
-        if (!decl.IsNominalDecl() && decl.astKind != ASTKind::PROP_DECL) {
-            decl.EnableAttr(Attribute::IS_CHECK_VISITED, Attribute::INITIALIZED, Attribute::INITIALIZATION_CHECKED,
-                Attribute::INCRE_COMPILE);
-        }
-        // Remove body to avoid walker walk-in.
-        if (auto fd = DynamicCast<FuncDecl*>(&decl); fd && fd->funcBody) {
-            fd->funcBody->body.reset();
-            return;
-        }
-        if (auto vd = DynamicCast<VarDecl*>(&decl)) {
-            if (!vd->initializer) {
-                return;
-            }
-            vd->EnableAttr(Attribute::DEFAULT);
-            if (HasSimpleInitialiser(*vd)) {
-                vd->DisableAttr(Attribute::IS_CHECK_VISITED);
-            }
-        }
-        // PropDecl's getter/setter will be counted separately and should not be cleared from propDecl.
-    };
     for (auto& [_, decl] : mangledName2DeclMap) {
         if (!decl->toBeCompiled && !IsInDeclWithAttribute(*decl, Attribute::GENERIC) && decl->GetTy().IsCorrect() &&
             (decl->astKind != ASTKind::FUNC_DECL || !decl->TestAttr(Attribute::DEFAULT))) {
             // NOTE: for now, generic definitions and default implementations should be kept for code re-generation.
-            visit(*decl);
+            PrepareCachedDeclForSema(*decl);
         }
     }
     return CompilerInstance::PerformSema();

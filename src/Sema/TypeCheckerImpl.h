@@ -1614,6 +1614,8 @@ private:
      */
     void CheckValueTypeRecursive(const AST::Package& pkg);
     void CheckRecursiveConstructorCall(const std::vector<OwnedPtr<AST::Decl>>& decls);
+    void CheckPendingConstructorCalls();
+    std::vector<Ptr<AST::FuncBody>> pendingConstructorCalls;
 
     /** ======== Generic assumption related functions implemented in src/Sema/Assumption.cpp. ======== */
     /**

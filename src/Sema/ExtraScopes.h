@@ -84,6 +84,7 @@ private:
         const ASTContext& ctx, const AST::FuncDecl& fd, const AST::CallExpr& ce, SubstPack& typeMapping);
     bool GenerateTypeMappingByCallContext(
         const ASTContext& ctx, const AST::FuncDecl& fd, const AST::CallExpr& ce, SubstPack& typeMapping);
+    AST::ModalTy BindAliasPlaceholders(SubstPack& aliasMaps, AST::ModalTy ty) const;
     void GenerateSubstPackByTyArgs(
         SubstPack& tmaps, const std::vector<Ptr<AST::Type>>& typeArgs, const AST::Generic& generic) const;
 };
