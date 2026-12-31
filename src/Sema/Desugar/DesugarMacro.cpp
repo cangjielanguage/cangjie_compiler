@@ -616,38 +616,8 @@ void AddMacroFuncDecl(File& curFile, const Position& pos, const std::string& ide
 
 OwnedPtr<Expr> CreateToTokensMethod(const OwnedPtr<Expr>& expr)
 {
-    // For case: quote($(Token(RPAREN))), need to add position.
-    auto desugarTokenInQuote = [](Ptr<Node> curNode) -> VisitAction {
-        if (curNode->astKind != ASTKind::CALL_EXPR) {
-            return VisitAction::WALK_CHILDREN;
-        }
-        auto ce = StaticAs<ASTKind::CALL_EXPR>(curNode);
-        if (ce->baseFunc && ce->baseFunc->astKind == ASTKind::REF_EXPR) {
-            auto re = StaticAs<ASTKind::REF_EXPR>(ce->baseFunc.get());
-            if (re->ref.identifier == "Token") {
-                auto uint32Ty = ModalTy{TypeManager::GetPrimitiveTy(TypeKind::TYPE_UINT32)};
-                auto int32Ty = ModalTy{TypeManager::GetPrimitiveTy(TypeKind::TYPE_INT32)};
-                std::vector<OwnedPtr<FuncArg>> args;
-                args.emplace_back(CreateFuncArg(ASTCloner::Clone(Ptr(ce))));
-                args.emplace_back(CreateFuncArg(
-                    CreateLitConstExpr(LitConstKind::INTEGER, std::to_string(ce->begin.fileID), uint32Ty)));
-                args.emplace_back(CreateFuncArg(
-                    CreateLitConstExpr(LitConstKind::INTEGER, std::to_string(ce->begin.line), int32Ty)));
-                args.emplace_back(CreateFuncArg(
-                    CreateLitConstExpr(LitConstKind::INTEGER, std::to_string(ce->begin.column), int32Ty)));
-                auto refreshExpr = CreateRefExprInAST("refreshPos");
-                auto callExpr = CreateCallExpr(std::move(refreshExpr), std::move(args));
-                ce->desugarExpr = std::move(callExpr);
-                return VisitAction::SKIP_CHILDREN;
-            }
-        }
-        return VisitAction::WALK_CHILDREN;
-    };
-    Walker walker(expr.get(), desugarTokenInQuote);
-    walker.Walk();
-    if (expr->desugarExpr) {
-        return CreateMemberAccess(std::move(expr->desugarExpr), "toTokens");
-    }
+    // Token calls are desugared with position refresh after type checking, so user-defined Token
+    // conversions are kept untouched here.
     return CreateMemberAccess(ASTCloner::Clone(expr.get(), SetIsClonedSourceCode), "toTokens");
 }
 
