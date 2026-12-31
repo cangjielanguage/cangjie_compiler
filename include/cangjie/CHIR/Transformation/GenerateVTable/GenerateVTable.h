@@ -14,6 +14,7 @@
 #define CANGJIE_CHIR_GENERATE_VTABLE_H
 
 #include "cangjie/CHIR/IR/CHIRBuilder.h"
+#include "cangjie/CHIR/Transformation/GenerateVTable/WrapMutFunc.h"
 #include "cangjie/IncrementalCompilation/IncrementalScopeAnalysis.h"
 #include "cangjie/Option/Option.h"
 
@@ -58,15 +59,14 @@ public:
     void UpdateFuncCall();
 
 private:
-    Function* GetMutFuncWrapper(const Type& thisType, const std::vector<Value*>& args,
-        const std::vector<Type*>& instTypeArgs, Type& retType, const Function& callee);
+    Function* GetMutFuncWrapper(const ApplyBase& apply, const Function& callee);
 
     const Package& package;
     const std::vector<CustomTypeDef*>& candidateDefs;
     CHIRBuilder& builder;
     const GlobalOptions& opts;
     std::string passName;
-    std::unordered_map<std::string, Function*> mutFuncWrappers;
+    WrapMutFunc::WrapperMap mutFuncWrappers;
 };
 } // namespace CHIR
 } // namespace Cangjie

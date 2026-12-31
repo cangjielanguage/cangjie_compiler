@@ -359,8 +359,8 @@ flatbuffers::Offset<CHIRFormat::MemberVarInfo> CHIRSerializer::CHIRSerializerImp
 template <>
 flatbuffers::Offset<CHIRFormat::EnumCtorInfo> CHIRSerializer::CHIRSerializerImpl::Serialize(const EnumCtorInfo& obj)
 {
-    return CHIRFormat::CreateEnumCtorInfoDirect(
-        builder, obj.name.data(), obj.mangledName.data(), GetId<Type>(obj.funcType));
+    return CHIRFormat::CreateEnumCtorInfoDirect(builder, obj.name.data(), obj.mangledName.data(),
+        GetId<Type>(obj.funcType), Serialize<CHIRFormat::AnnoInfo>(obj.annoInfo));
 }
 
 // ========================== Type Serializers =================================

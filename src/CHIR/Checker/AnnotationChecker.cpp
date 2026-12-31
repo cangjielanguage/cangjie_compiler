@@ -98,7 +98,10 @@ void AnnotationChecker::CheckAnnotationTargets()
     // we need to check all functions in current package, including pure abstract functions
     // because pure abstract function can be marked with custom annotation.
     for (auto func : pkg.GetGlobalFunctions(true)) {
-        if (func->TestAttr(Attribute::IMPORTED)) {
+        // FOREIGN functions use IMPORTED for their external implementation, even
+        // when the declaration and its annotations belong to the current package.
+        const bool localForeign = func->TestAttr(Attribute::FOREIGN) && func->GetPackageName() == pkg.GetName();
+        if (func->TestAttr(Attribute::IMPORTED) && !localForeign) {
             continue;
         }
         CheckTargetsOnGlobalFunc(*func);

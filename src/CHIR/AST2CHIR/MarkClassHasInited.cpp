@@ -9,6 +9,7 @@
 #include "cangjie/CHIR/Utils/CHIRCasting.h"
 #include "cangjie/CHIR/IR/Expression/Terminator.h"
 #include "cangjie/CHIR/IR/Type/ClassDef.h"
+#include "cangjie/CHIR/Utils/Visitor/Visitor.h"
 #include "cangjie/Utils/ProfileRecorder.h"
 
 using namespace Cangjie::CHIR;
@@ -180,18 +181,24 @@ void MarkClassHasInited::AssignHasInitedFlagToTrueInConstructorExit(Function& co
     auto thisArg = constructor.GetParam(0);
     CJC_NULLPTR_CHECK(thisArg);
     auto boolTy = builder.WithModal(builder.GetBoolTy(), thisArg->GetType()->StripAllRefs()->GetModalInfo());
-    for (auto block : constructor.GetBody()->GetBlocks()) {
-        auto terminator = block->GetTerminator();
-        if (!terminator || terminator->GetExprKind() != ExprKind::EXIT) {
-            continue;
+    Visitor::Visit(constructor, [&](Expression& expr) {
+        // Exclave bodies still contain constructor exits before memory-region lowering.
+        // A lambda's exit returns from the lambda, not from the constructor.
+        if (expr.GetExprKind() == ExprKind::LAMBDA) {
+            return VisitResult::SKIP;
         }
+        if (expr.GetExprKind() != ExprKind::EXIT) {
+            return VisitResult::CONTINUE;
+        }
+        auto block = expr.GetParentBlock();
         auto trueVal = builder.CreateConstantExpression<BoolLiteral>(boolTy, block, true);
-        trueVal->MoveBefore(terminator);
+        trueVal->MoveBefore(&expr);
         auto path = std::vector<std::string>{ Cangjie::HAS_INITED_IDENT };
         auto storeRef =
             builder.CreateExpression<StoreElementByName>(builder.GetUnitTy(), trueVal->GetResult(), thisArg, path, block);
-        storeRef->MoveBefore(terminator);
-    }
+        storeRef->MoveBefore(&expr);
+        return VisitResult::CONTINUE;
+    });
 }
 
 void MarkClassHasInited::RunOnPackage(const Package& package)

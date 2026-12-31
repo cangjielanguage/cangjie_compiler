@@ -17,94 +17,13 @@ using namespace Cangjie::CHIR;
 using namespace Cangjie;
 
 namespace {
-/**
- * DFS for a path from `cur` to `targetParent` (same ClassType object identity) in the inheritance graph.
- * On success, `outPath` is [target, ..., cur] with instantiated types.
- */
-bool FindPathToTarget(ClassType& cur, ClassType& targetParent, CHIRBuilder& builder,
-    const std::unordered_map<const GenericType*, Type*>& replaceTable, std::vector<ClassType*>& outPath,
-    std::unordered_set<ClassType*>& onPath)
-{
-    if (&cur == &targetParent) {
-        outPath.push_back(StaticCast<ClassType*>(ReplaceRawGenericArgType(cur, replaceTable, builder)));
-        return true;
-    }
-    if (!onPath.insert(&cur).second) {
-        return false;
-    }
-
-    auto unwindAndRecord =
-        [&](ClassType& child, const std::unordered_map<const GenericType*, Type*>& childReplaceTable) {
-        if (FindPathToTarget(child, targetParent, builder, childReplaceTable, outPath, onPath)) {
-            outPath.push_back(StaticCast<ClassType*>(ReplaceRawGenericArgType(cur, replaceTable, builder)));
-            return true;
-        }
-        return false;
-    };
-
-    auto instantiated = StaticCast<ClassType*>(ReplaceRawGenericArgType(cur, replaceTable, builder));
-    for (const auto& extend : instantiated->GetApplicableExtends(builder)) {
-        for (auto interface : extend.extendDef->GetImplementedInterfaceTys()) {
-            if (unwindAndRecord(*interface, extend.genericTypeMap)) {
-                onPath.erase(&cur);
-                return true;
-            }
-        }
-    }
-    for (auto interface : cur.GetImplementedInterfaceTys(&builder)) {
-        if (unwindAndRecord(*interface, replaceTable)) {
-            onPath.erase(&cur);
-            return true;
-        }
-    }
-    if (cur.GetSuperClassTy(&builder) != nullptr) {
-        auto superClass = cur.GetSuperClassTy(&builder);
-        if (unwindAndRecord(*superClass, replaceTable)) {
-            onPath.erase(&cur);
-            return true;
-        }
-    }
-    onPath.erase(&cur);
-    return false;
-}
-
-std::vector<ClassType*> GetTargetInheritanceList(CustomTypeDef& curDef, ClassType& targetParent, CHIRBuilder& builder)
-{
-    std::vector<ClassType*> path;
-    std::unordered_set<ClassType*> onPath;
-    std::unordered_map<const GenericType*, Type*> emptyTable;
-
-    auto tryFrom = [&](ClassType& start) -> bool {
-        path.clear();
-        onPath.clear();
-        return FindPathToTarget(start, targetParent, builder, emptyTable, path, onPath);
-    };
-
-    auto structTy = StaticCast<StructType*>(curDef.GetType());
-    for (auto iface : structTy->GetImplementedInterfaceTys(&builder)) {
-        if (tryFrom(*iface)) {
-            return path;
-        }
-    }
-    CJC_ASSERT(false);
-    return path;
-}
-
 std::unordered_map<const GenericType*, Type*> CollectReplaceTable(
-    CustomTypeDef& curDef, ClassType& targetParent, Function& rawFunc, CHIRBuilder& builder)
+    const Function& rawFunc, const Type& instParentType)
 {
-    auto inheritanceList = GetTargetInheritanceList(curDef, targetParent, builder);
-    std::unordered_map<const GenericType*, Type*> replaceTable;
-    bool found = false;
-    auto targetParentDef = rawFunc.GetParentCustomTypeDef();
-    for (auto parent : inheritanceList) {
-        if (parent->GetCustomTypeDef() != targetParentDef) {
-            continue;
-        }
-        std::tie(found, replaceTable) = parent->GetCustomTypeDef()->GetType()->CalculateGenericTyMapping(*parent);
-        CJC_ASSERT(found);
-        break;
-    }
+    auto parentType = rawFunc.GetParentCustomTypeOrExtendedType();
+    CJC_NULLPTR_CHECK(parentType);
+    auto [matched, replaceTable] = parentType->CalculateGenericTyMapping(instParentType);
+    CJC_ASSERT(matched);
     return replaceTable;
 }
 
@@ -132,11 +51,16 @@ std::vector<GenericType*> CreateWrapperFuncGenericParams(Function& rawFunc, cons
 }
 } // namespace
 
-void WrapMutFunc::CreateMutFuncWrapper(Function& rawFunc, CustomTypeDef& curDef, ClassType& srcClassTy)
+Function* WrapMutFunc::CreateMutFuncWrapper(
+    Function& rawFunc, CustomTypeDef& curDef, ClassType& srcClassTy, const Type& instParentType)
 {
-    // create the wrapper func
-    auto replaceTable = CollectReplaceTable(curDef, srcClassTy, rawFunc, builder);
+    // The vtable records the implementation's exact instance, including for sibling interfaces.
+    auto replaceTable = CollectReplaceTable(rawFunc, instParentType);
     auto funcIdentifier = CHIRMangling::GenerateVirtualFuncMangleName(&rawFunc, curDef, &srcClassTy, false);
+    // Split overflow entries share one user-defined method and one forwarding wrapper.
+    if (auto it = wrapperFuncs.find(funcIdentifier); it != wrapperFuncs.end()) {
+        return it->second;
+    }
     auto wrapperGenericParams = CreateWrapperFuncGenericParams(rawFunc, funcIdentifier, replaceTable, builder);
 
     auto instFuncTy = StaticCast<FuncType*>(ReplaceRawGenericArgType(*rawFunc.GetFuncType(), replaceTable, builder));
@@ -160,7 +84,7 @@ void WrapMutFunc::CreateMutFuncWrapper(Function& rawFunc, CustomTypeDef& curDef,
 
     if (curDef.TestAttr(Attribute::IMPORTED)) {
         func->EnableAttr(Attribute::IMPORTED);
-        return;
+        return func;
     }
 
     func->DisableAttr(Attribute::IMPORTED);
@@ -179,11 +103,7 @@ void WrapMutFunc::CreateMutFuncWrapper(Function& rawFunc, CustomTypeDef& curDef,
         Cangjie::CHIR::CreateAndAppendExpression<Allocate>(builder, builder.GetType<RefType>(retTy), retTy, entry);
     func->SetReturnValue(*ret->GetResult());
 
-    auto rawFuncFirstArgType = rawFunc.GetFuncType()->GetParamType(0)->StripAllRefs();
-    auto firstArgType = GetInstSubType(*rawFuncFirstArgType, srcClassTy, builder);
-    if (!firstArgType->IsValueType() || rawFunc.TestAttr(Attribute::MUT)) {
-        firstArgType = builder.GetType<RefType>(firstArgType);
-    }
+    auto firstArgType = instFuncTy->GetParamType(0);
     auto [castedArg0, castedArg0Exprs] =
         Cangjie::CHIR::TypeCastOrBoxIfNeeded(*args[0], *firstArgType, builder, *entry, INVALID_LOCATION);
     entry->AppendExpressions(castedArg0Exprs);
@@ -202,6 +122,7 @@ void WrapMutFunc::CreateMutFuncWrapper(Function& rawFunc, CustomTypeDef& curDef,
         builder, builder.GetUnitTy(), apply->GetResult(), func->GetReturnValue(), entry);
 
     entry->AppendExpression(builder.CreateTerminator<Exit>(entry));
+    return func;
 }
 
 void WrapMutFunc::Run(CustomTypeDef& customTypeDef)
@@ -218,7 +139,9 @@ void WrapMutFunc::Run(CustomTypeDef& customTypeDef)
         return;
     }
     for (auto& vtableIt : customTypeDef.GetDefVTable().GetTypeVTables()) {
-        for (auto& methodInfo : vtableIt.GetVirtualMethods()) {
+        const auto& methods = vtableIt.GetVirtualMethods();
+        for (size_t offset = 0; offset < methods.size(); ++offset) {
+            const auto& methodInfo = methods[offset];
             if (methodInfo.GetVirtualMethod()->IsPureAbstract()) {
                 continue;
             }
@@ -233,7 +156,10 @@ void WrapMutFunc::Run(CustomTypeDef& customTypeDef)
                 ex && ex->GetExtendedCustomTypeDef() == rawFunc->GetParentCustomTypeDef()) {
                 continue;
             }
-            CreateMutFuncWrapper(*rawFunc, customTypeDef, *vtableIt.GetSrcParentType());
+            auto wrapper = CreateMutFuncWrapper(
+                *rawFunc, customTypeDef, *vtableIt.GetSrcParentType(), *methodInfo.GetInstParentType());
+            // Register every slot, including overflow aliases sharing an existing wrapper.
+            wrappers.emplace(std::make_tuple(&customTypeDef, vtableIt.GetSrcParentType(), offset), wrapper);
         }
     }
 }
@@ -242,7 +168,7 @@ WrapMutFunc::WrapMutFunc(CHIRBuilder& b) : builder(b)
 {
 }
 
-std::unordered_map<std::string, Function*>&& WrapMutFunc::GetWrappers()
+WrapMutFunc::WrapperMap&& WrapMutFunc::GetWrappers()
 {
-    return std::move(wrapperFuncs);
+    return std::move(wrappers);
 }

@@ -13,7 +13,6 @@
 #include "cangjie/CHIR/Transformation/GenerateVTable/WrapVirtualFunc.h"
 #include "cangjie/CHIR/Utils/Utils.h"
 #include "cangjie/CHIR/Utils/Visitor/Visitor.h"
-#include "cangjie/Mangle/CHIRManglingUtils.h"
 #include "cangjie/Utils/ProfileRecorder.h"
 #include "cangjie/Utils/TaskQueue.h"
 
@@ -134,25 +133,56 @@ void GenerateVTable::CreateMutFuncWrapper()
     mutFuncWrappers = wrapper.GetWrappers();
 }
 
-Function* GenerateVTable::GetMutFuncWrapper(const Type& thisType, const std::vector<Value*>& args,
-    const std::vector<Type*>& instTypeArgs, Type& retType, const Function& callee)
+Function* GenerateVTable::GetMutFuncWrapper(const ApplyBase& apply, const Function& callee)
 {
-    std::vector<Type*> paramTypes;
-    for (auto arg : args) {
-        paramTypes.emplace_back(arg->GetType());
+    auto parentDef = callee.GetParentCustomTypeDef();
+    // Overrides retain the slot of the interface that originally declared the method.
+    // Search every section, then instantiate that section in the callee's parent context.
+    ClassType* sourceParent = nullptr;
+    size_t offset = 0;
+    for (const auto& table : parentDef->GetDefVTable().GetTypeVTables()) {
+        const auto& methods = table.GetVirtualMethods();
+        auto method = std::find_if(methods.begin(), methods.end(), [&callee](const VirtualMethodInfo& info) {
+            return info.GetVirtualMethod() == &callee;
+        });
+        if (method != methods.end()) {
+            sourceParent = table.GetSrcParentType();
+            offset = static_cast<size_t>(std::distance(methods.begin(), method));
+            break;
+        }
     }
-    auto funcCallType = FuncCallType {
-        .funcName = callee.GetSrcCodeIdentifier(),
-        .funcType = builder.GetType<FuncType>(paramTypes, &retType),
-        .genericTypeArgs = instTypeArgs
+    CJC_NULLPTR_CHECK(sourceParent);
+    auto calleeParent = apply.GetInstParentCustomTyOfCallee(builder);
+    auto [matchedParent, parentMapping] = parentDef->GetType()->CalculateGenericTyMapping(*calleeParent);
+    CJC_ASSERT(matchedParent);
+    auto instParentType = ReplaceRawGenericArgType(*sourceParent, parentMapping, builder);
+    auto receiverType = StaticCast<StructType*>(apply.GetThisType()->StripAllRefs());
+    auto findWrapper = [&](const CustomTypeDef& def, const auto& replaceTable) -> Function* {
+        for (const auto& table : def.GetDefVTable().GetTypeVTables()) {
+            auto srcParentType = table.GetSrcParentType();
+            if (ReplaceRawGenericArgType(*srcParentType, replaceTable, builder) != instParentType) {
+                continue;
+            }
+            // The cache is in the definition's generic context, e.g. I<T> for S<T>.
+            auto it = mutFuncWrappers.find(std::make_tuple(&def, srcParentType, offset));
+            CJC_ASSERT(it != mutFuncWrappers.end());
+            return it->second;
+        }
+        return nullptr;
     };
-    auto vtableRes = GetFuncIndexInVTable(*thisType.StripAllRefs(), funcCallType, builder);
-    CJC_ASSERT(vtableRes.size() == 1);
-    auto wrapperName = CHIRMangling::GenerateVirtualFuncMangleName(
-        &callee, *vtableRes[0].originalDef, vtableRes[0].halfInstSrcParentType, false);
-    auto it = mutFuncWrappers.find(wrapperName);
-    CJC_ASSERT(it != mutFuncWrappers.end());
-    return it->second;
+    auto receiverDef = receiverType->GetCustomTypeDef();
+    auto [matched, receiverMapping] = receiverDef->GetType()->CalculateGenericTyMapping(*receiverType);
+    CJC_ASSERT(matched);
+    if (auto wrapper = findWrapper(*receiverDef, receiverMapping)) {
+        return wrapper;
+    }
+    for (const auto& extend : receiverType->GetApplicableExtends(builder)) {
+        if (auto wrapper = findWrapper(*extend.extendDef, extend.genericTypeMap)) {
+            return wrapper;
+        }
+    }
+    CJC_ABORT();
+    return nullptr;
 }
 
 void GenerateVTable::UpdateFuncCall()
@@ -181,8 +211,7 @@ void GenerateVTable::UpdateFuncCall()
         } else if (auto apply = DynamicCast<ApplyBase*>(&e)) {
             auto callee = DynamicCast<Function*>(apply->GetCallee());
             if (CalleeIsMutFuncFromParent(apply->GetThisType(), callee, *e.GetTopLevelFunc())) {
-                auto wrapperFunc = GetMutFuncWrapper(*apply->GetThisType(), apply->GetArgs(),
-                    apply->GetInstantiatedTypeArgs(), *apply->GetResult()->GetType(), *callee);
+                auto wrapperFunc = GetMutFuncWrapper(*apply, *callee);
                 apply->ReplaceOperand(callee, wrapperFunc);
             }
         }

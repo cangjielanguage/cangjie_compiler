@@ -544,6 +544,10 @@ Value* Translator::TranslateThisObjectForNonStaticMemberFuncCall(const AST::Call
     auto thisObjTy = thisObj->GetType();
     CJC_ASSERT(thisObjTy->IsReferenceTypeWithRefDims(CLASS_REF_DIM) || thisObjTy->IsReferenceTypeWithRefDims(1) ||
         thisObjTy->IsValueOrGenericTypeWithRefDims(1) || thisObjTy->IsValueOrGenericTypeWithRefDims(0));
+    // Immutable value types can inherit a default mut method without having mutable receiver storage.
+    // Pass them by value for the subsequent interface conversion; structs and generics still need storage.
+    auto receiverType = thisObjTy->StripAllRefs();
+    needsMutableThis = needsMutableThis && (receiverType->IsStruct() || receiverType->IsGeneric());
     if (!needsMutableThis) {
         if (thisObjTy->IsReferenceTypeWithRefDims(CLASS_REF_DIM) || thisObjTy->IsValueOrGenericTypeWithRefDims(1)) {
             auto pureThisObjTy = thisObjTy->StripAllRefs();

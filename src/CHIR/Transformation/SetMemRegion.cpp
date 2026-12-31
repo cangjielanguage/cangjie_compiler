@@ -226,10 +226,12 @@ std::unordered_set<BlockGroup*> SetMemRegion::CollectFunctionRegionBlockGroup(co
                 scopeNeedsRegion.emplace(body);
             }
         } else if (Is<AllocateBase>(expr) || Is<Tuple>(expr)) {
-            // 6. Non-trivial enums and unknown generic values can require local backing storage.
+            // 6. Non-trivial enums and generic-related values can require local backing storage.
+            // Composite types such as (T, T) are not GenericType, but their layout can still be
+            // unknown, so CodeGen allocates their backing storage in the local region at runtime.
             auto resultType = expr.GetResult()->GetType()->StripAllRefs();
             if (resultType->IsLocalRegion(builder) &&
-                (resultType->IsGeneric() || (resultType->IsEnum() &&
+                (resultType->IsGenericRelated() || (resultType->IsEnum() &&
                     !StaticCast<EnumType*>(resultType)->GetEnumDef()->IsAllCtorsTrivial())) &&
                 !AllReturnValuesInExclave(*expr.GetResult())) {
                 auto body = expr.GetFuncOrLambdaBody();

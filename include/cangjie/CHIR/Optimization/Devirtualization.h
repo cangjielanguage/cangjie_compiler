@@ -67,12 +67,8 @@ private:
 
     Function* ResolveStaticCallee(InvokeStaticBase& invoke) const;
 
-    /// Whether subtypeMap[@p def] is a complete subtype set (closed world).
+    /// Whether all subtypes of @p def are visible in this compilation.
     bool IsSubtypeSetComplete(const CustomTypeDef& def) const;
-
-    /// Collect transitive subtypes of @p specific when the set is closed-world;
-    /// otherwise return an empty vector.
-    std::vector<Type*> CollectAllSubTypes(ClassType& specific) const;
 
     /// Create an instantiated function for @p func if possible; may clear @p context.instTypeArgs.
     Function* CreateInstFuncIfPossible(Function* func, FuncCallContext& context);

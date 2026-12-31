@@ -135,12 +135,6 @@ bool VirtualMethodInfo::FuncSigIsMatched(const FuncSigInfo& other, bool isStatic
     return FuncSigIsMatchedImpl(funcInfo, isStatic, replaceTable, builder);
 }
 
-bool VirtualMethodInfo::FuncSigIsMatched(const FuncCallType& other,
-    bool isStatic, std::unordered_map<const GenericType*, Type*> replaceTable, CHIRBuilder& builder) const
-{
-    return FuncSigIsMatchedImpl(other, isStatic, replaceTable, builder);
-}
-
 void VirtualMethodInfo::UpdateMethodInfo(const VirtualMethodInfo& newInfo)
 {
     instance = newInfo.instance;

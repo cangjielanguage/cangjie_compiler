@@ -32,9 +32,8 @@ namespace Cangjie::CHIR {
  * Closed-world policy lives in Devirtualization (IsSubtypeSetComplete), not here.
  */
 struct DevirtualizationInfo {
-    using InheritanceInfo = InheritanceInfoCollector::InheritanceInfo;
-    using SubTypeMap = InheritanceInfoCollector::SubTypeMap;
-    using DefsMap = InheritanceInfoCollector::DefsMap;
+    using ParentTypeMap = InheritanceInfoCollector::ParentTypeMap;
+    using DirectSubTypeMap = InheritanceInfoCollector::DirectSubTypeMap;
     using ReturnTypeMap = ReturnTypeMapCollector::ReturnTypeMap;
     using ConstMemberMapType = ConstMemberVarCollector::ConstMemberMapType;
 
@@ -48,9 +47,9 @@ struct DevirtualizationInfo {
     void Collect();
 
     ReturnTypeMap returnTypeMap;
-    SubTypeMap subtypeMap;
+    ParentTypeMap parentTypePatterns;
+    DirectSubTypeMap directSubtypes;
     ConstMemberMapType constMemberTypeMap;
-    DefsMap defsMap;
 
 private:
     const Package* package;

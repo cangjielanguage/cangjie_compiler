@@ -21,25 +21,33 @@
 
 namespace Cangjie::CHIR {
 namespace {
-// Instantiated Lambda::genericDecl is copied as the original pointer. If this generic
-// Lambda and instantiated Lambda were cloned into another block group, retarget the copy at the cloned generic.
-void RemapLambdaGenericDecl(const std::vector<Block*>& blocks, const std::unordered_map<Value*, Value*>& valueMap)
+// Lambda links initially refer to the source values. Retarget them only after all
+// cloned parameters and results have been collected, including forward references.
+void RemapLambdaMetadata(const std::vector<Block*>& blocks, const std::unordered_map<Value*, Value*>& valueMap)
 {
-    for (auto block : blocks) {
-        for (auto expr : block->GetExpressions()) {
-            auto lambda = DynamicCast<Lambda*>(expr);
-            if (lambda == nullptr) {
-                continue;
-            }
-            if (auto generic = lambda->GetGenericDecl()) {
-                auto it = valueMap.find(generic->GetResult());
-                if (it != valueMap.end()) {
-                    auto clonedGeneric = StaticCast<Lambda*>(StaticCast<LocalVar*>(it->second)->GetExpr());
-                    lambda->SetGenericDecl(clonedGeneric);
-                }
-            }
-            RemapLambdaGenericDecl(lambda->GetBody()->GetBlocks(), valueMap);
+    auto remap = [&valueMap](Expression& expr) {
+        auto lambda = DynamicCast<Lambda*>(&expr);
+        if (lambda == nullptr) {
+            return VisitResult::CONTINUE;
         }
+        if (auto generic = lambda->GetGenericDecl()) {
+            auto it = valueMap.find(generic->GetResult());
+            if (it != valueMap.end()) {
+                auto clonedGeneric = StaticCast<Lambda*>(StaticCast<LocalVar*>(it->second)->GetExpr());
+                lambda->SetGenericDecl(clonedGeneric);
+            }
+        }
+        if (auto host = lambda->GetParamDftValHostParam()) {
+            auto it = valueMap.find(host);
+            if (it != valueMap.end()) {
+                // The setter also reconnects the cloned parameter to this default-value lambda.
+                lambda->SetParamDftValHostParam(*StaticCast<Parameter*>(it->second));
+            }
+        }
+        return VisitResult::CONTINUE;
+    };
+    for (auto block : blocks) {
+        Visitor::Visit(*block, remap);
     }
 }
 } // namespace
@@ -56,7 +64,7 @@ std::pair<std::vector<Block*>, LocalVar*> BlockGroupCopyHelper::CloneBlockGroup(
     std::unordered_map<Value*, Value*> valueMap;
     std::unordered_set<Expression*> newDebugs;
     CollectValueMap(oldBG, newBlocks, valueMap, newDebugs);
-    RemapLambdaGenericDecl(newBlocks, valueMap);
+    RemapLambdaMetadata(newBlocks, valueMap);
     ReplaceExprOperands(newBlocks, valueMap);
     for (auto dbg : newDebugs) {
         dbg->RemoveSelfFromBlock();
@@ -209,7 +217,7 @@ void BlockGroupCopyHelper::GetInstMapFromFuncCall(Function& func, Type* thisTy,
     instMap.clear();
     auto customDef = func.GetParentCustomTypeDef();
     if (customDef != nullptr && customDef->IsGenericDef()) {
-        auto instParentCustomType = GetInstParentCustomTyOfCallee(func, args, thisTy, builder);
+        auto instParentCustomType = GetInstParentCustomTyOfCallee(func, args, thisTy, builder, instTypeArgs);
         if (instParentCustomType == nullptr) {
             instParentCustomType = customDef->IsExtend()
                 ? StaticCast<ExtendDef*>(customDef)->GetExtendedType()

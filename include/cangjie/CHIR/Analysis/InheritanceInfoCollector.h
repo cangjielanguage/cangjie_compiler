@@ -13,6 +13,8 @@
 #ifndef CANGJIE_CHIR_ANALYSIS_INHERITANCE_INFO_COLLECTOR_H
 #define CANGJIE_CHIR_ANALYSIS_INHERITANCE_INFO_COLLECTOR_H
 
+#include <functional>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -24,20 +26,22 @@ namespace Cangjie::CHIR {
 
 class InheritanceInfoCollector {
 public:
-    struct InheritanceInfo {
-        ClassType* parentType;
-        Type* subType;
-    };
-
-    using SubTypeMap = std::unordered_map<ClassDef*, std::vector<InheritanceInfo>>;
-    using DefsMap = std::unordered_map<const Type*, std::vector<CustomTypeDef*>>;
+    using ParentTypeMap = std::unordered_map<ClassDef*, std::vector<ClassType*>>;
+    using DirectSubTypeMap = std::unordered_map<ClassType*, std::vector<Type*>>;
 
     explicit InheritanceInfoCollector(const Package* package) : package(package)
     {
     }
 
     /// Record all parent→child edges visible in this package (no closed-world filter).
-    void Collect(SubTypeMap& subtypeMap, DefsMap& defsMap) const;
+    void Collect(ParentTypeMap& parentTypePatterns, DirectSubTypeMap& directSubtypes) const;
+
+    /// Traverse the direct inheritance indexes for this parent type. Stop and
+    /// return nullopt as soon as completeness cannot be proved. Multiple receiver
+    /// types are retained so the caller can compare their method implementations.
+    static std::optional<std::vector<Type*>> CollectCandidates(ClassType& parentType,
+        const ParentTypeMap& parentTypePatterns, const DirectSubTypeMap& directSubtypes, CHIRBuilder& builder,
+        const std::function<bool(const CustomTypeDef&)>& isSubtypeSetComplete);
 
 private:
     const Package* package;

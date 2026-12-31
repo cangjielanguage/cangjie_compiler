@@ -114,8 +114,18 @@ const Bchir& BCHIRInterpreter::GetBchir() const
 void BCHIRInterpreter::Interpret()
 {
     CJC_ASSERT(pc == baseIndex);
+    // Bound constant-evaluation recursion without restricting the runtime interpreter
+    // or rejecting terminating computations with many instructions.
+    constexpr size_t maxConstEvalDepth = 65536;
     // no bound variables in the top-level thunk
     while (!interpreterError) {
+        if (isConstEval && interpStack.CtrlSize() > maxConstEvalDepth) {
+            auto sourcePc = interpStack.CtrlIsEmpty() ? pc : interpStack.CtrlTop().byteCodePtr;
+            FailWith(sourcePc, "constant evaluation exceeded its recursion depth limit",
+                DiagKind::sema_diag_report_error_message,
+                "constant evaluation exceeded its recursion depth limit (65536 calls)");
+            return;
+        }
         auto current = static_cast<OpCode>(bchir.Get(pc));
 #ifndef NDEBUG
         PrintDebugInfo(pc);
@@ -621,6 +631,12 @@ void BCHIRInterpreter::Interpret()
                 continue;
             }
             case OpCode::INSTANCEOF: {
+                auto targetId = bchir.Get(pc + 1);
+                if (targetId == Bchir::BYTECODE_CONTENT_MAX) {
+                    FailWith(pc, "unsupported constant type test", DiagKind::sema_diag_report_error_message,
+                        "constant evaluation does not support this generic or function type test");
+                    return;
+                }
                 auto ptr = interpStack.ArgsPop<IPointer>();
                 auto& obj = IValUtils::Get<IObject>(*ptr.content);
                 auto actual = IsInstanceOf(obj.typeId, bchir.Get(pc + 1));

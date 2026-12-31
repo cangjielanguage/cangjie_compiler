@@ -15,14 +15,17 @@
 #include "cangjie/AST/Walker.h"
 #include "cangjie/Basic/DiagnosticEngine.h"
 #include "cangjie/Sema/GenericInstantiationManager.h"
+#include "cangjie/Sema/TypeManager.h"
 
 namespace Cangjie::CHIR {
 class GlobalDeclAnalysis {
 public:
-    GlobalDeclAnalysis(DiagnosticEngine& ciDiag, const GenericInstantiationManager* gim, IncreKind kind,
-        const ElementList<Ptr<const AST::Decl>>& funcsAndVars, const ElementList<Ptr<const AST::Decl>>& localConstVars,
-        const StaticInitInfoMap& staticInitFuncInfoMap, bool outputChir = false, bool mergingSpecific = false)
+    GlobalDeclAnalysis(DiagnosticEngine& ciDiag, TypeManager& types, const GenericInstantiationManager* gim,
+        IncreKind kind, const ElementList<Ptr<const AST::Decl>>& funcsAndVars,
+        const ElementList<Ptr<const AST::Decl>>& localConstVars, const StaticInitInfoMap& staticInitFuncInfoMap,
+        bool outputChir = false, bool mergingSpecific = false)
         : diag(ciDiag),
+          types(types),
           gim(gim),
           kind(kind),
           funcsAndVars(funcsAndVars),
@@ -47,7 +50,15 @@ public:
         CompilationCache& cachedInfo, const ElementList<Ptr<const AST::FuncDecl>>& localConstFuncs);
 
 private:
+    using InstantiatedCallContext = std::pair<Ptr<const AST::FuncDecl>, TypeSubst>;
+
     bool SkipDependencyTo(const AST::Decl& decl);
+
+    void EnqueueInstantiatedCall(const AST::CallExpr& invoked, const TypeSubst& outerMapping,
+        std::vector<InstantiatedCallContext>& pending, std::vector<Ptr<const AST::Decl>>& dependencies);
+    std::vector<Ptr<const AST::Decl>> ResolveInstantiatedBodyDeps(const InstantiatedCallContext& root);
+    void CollectInstantiatedCallDeps(
+        const AST::CallExpr& call, std::vector<Ptr<const AST::Decl>>& dependencies);
 
     void CheckUseBeforeInit(const std::vector<Ptr<const AST::Decl>>& vars);
 
@@ -88,6 +99,7 @@ private:
     InitOrder SortLocalConstVarDep(const InitOrder& initOrder);
 
     DiagnosticEngine& diag;
+    TypeManager& types;
     const GenericInstantiationManager* gim;
     IncreKind kind;
 
@@ -102,6 +114,8 @@ private:
     std::unordered_map<Ptr<const AST::Node>, Ptr<const AST::VarWithPatternDecl>> varPtternDeclMap;
     // A map to track the dependencies between the funcs and global/static variables
     DeclDepMap funcsAndVarsDepMap;
+    // Complete dependency results are reusable only for the same function and type arguments.
+    std::map<InstantiatedCallContext, std::vector<Ptr<const AST::Decl>>> instantiatedCallDeps;
     // A map to track the dependencies from the funcs and global/static variables to local const vars
     std::unordered_map<Ptr<const AST::Decl>, std::vector<Ptr<const AST::Decl>>> localConstVarsDepMap;
     // A map to track the dependencies between the files

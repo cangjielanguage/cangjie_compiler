@@ -96,12 +96,19 @@ llvm::Function* CreateFunctionWrapper(
         return function;
     }
     auto& cgCtx = cgMod.GetCGContext();
-    if (chirFunc->TestAttr(CHIR::Attribute::STATIC) || chirFunc->Get<CHIR::WrappedRawMethod>()) {
+    if (chirFunc->TestAttr(CHIR::Attribute::STATIC)) {
         return nullptr;
     }
-
-    auto outerType = StaticCast<CHIR::Function*>(chirFunc)->GetParentCustomTypeOrExtendedType();
-    if (!outerType || !outerType->IsStruct() || CGType::GetOrCreate(cgMod, outerType)->GetSize()) {
+    auto func = StaticCast<CHIR::Function*>(chirFunc);
+    auto outerType = func->GetParentCustomTypeOrExtendedType();
+    if (outerType && outerType->IsStruct() && chirFunc->TestAttr(CHIR::Attribute::GENERIC_INSTANTIATED)) {
+        // A specialized member retains its generic declaring definition, but its
+        // concrete receiver layout determines whether a TypeInfo adapter is needed.
+        outerType = func->GetFuncType()->GetParamType(0)->StripAllRefs();
+    }
+    // Virtual wrappers take a boxed receiver. Only a struct receiver needs the TypeInfo adapter.
+    if (!outerType || !outerType->IsStruct() || !func->GetFuncType()->GetParamType(0)->StripAllRefs()->IsStruct() ||
+        CGType::GetOrCreate(cgMod, outerType)->GetSize()) {
         return nullptr;
     }
 

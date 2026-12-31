@@ -25,7 +25,6 @@ class AttributeInfo;
 class ClassType;
 class Translator;
 class Value;
-class CustomTypeDef;
 class CHIRBuilder;
 
 using TranslateASTNodeFunc = std::function<Value*(const Cangjie::AST::Decl&, Translator&)>;
@@ -143,16 +142,6 @@ public:
      *  @return true if signatures match, false otherwise
      */
     bool FuncSigIsMatched(const FuncSigInfo& other, bool isStatic, CHIRBuilder& builder) const;
-
-    /** @brief Check if function signature matches (compare with FuncCallType, supports generic substitution)
-     *         `replaceTable` is a copy, we don't want generic type defined in func decl to be emplaced in
-     *  @param other Function call type to compare
-     *  @param replaceTable Generic type replacement table (output parameter)
-     *  @param builder CHIR builder
-     *  @return true if signatures match, false otherwise
-     */
-    bool FuncSigIsMatched(const FuncCallType& other, bool isStatic,
-        std::unordered_map<const GenericType*, Type*> replaceTable, CHIRBuilder& builder) const;
 
     /** @brief Test if the method has the specified attribute
      *  @param a Attribute to test
@@ -299,18 +288,6 @@ private:
     std::unordered_map<ClassType*, size_t> srcParentIndex;
     std::vector<VTableInType> vtables;
     VTableInType empty;
-};
-
-struct VTableSearchRes {
-    ClassType* instSrcParentType{nullptr};     // instantiated by instantiate func type
-    ClassType* halfInstSrcParentType{nullptr}; // instantiated by current def
-    FuncType* originalFuncType{nullptr};       // a generic func type, from current def, not parent def
-    Function* instance{nullptr};
-    CustomTypeDef* originalDef{nullptr};       // this virtual func belongs to a vtable,
-                                               // and this vtable belongs to a CustomTypeDef
-    std::vector<GenericType*> genericTypeParams;
-    AttributeInfo attr;
-    size_t offset{0};
 };
 
 using ConvertTypeFunc = std::function<Type*(Type&)>;

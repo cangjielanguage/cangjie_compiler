@@ -143,7 +143,8 @@ std::string CreateInstFuncMangleName(
     // 1. get type args
     std::vector<Type*> genericTypes;
     if (auto customDef = func.GetParentCustomTypeDef(); customDef && customDef->IsGenericDef()) {
-        auto instParentCustomTy = GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder);
+        auto instParentCustomTy =
+            GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder, context.instTypeArgs);
         CJC_NULLPTR_CHECK(instParentCustomTy);
         genericTypes = instParentCustomTy->GetTypeArgs();
     }
@@ -161,7 +162,8 @@ FuncType* GetInstFuncTypeFromContext(Function& func, const FuncCallContext& cont
 {
     std::unordered_map<const GenericType*, Type*> replaceTable;
     if (auto customDef = func.GetParentCustomTypeDef(); customDef && customDef->IsGenericDef()) {
-        auto instParentCustomTy = GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder);
+        auto instParentCustomTy =
+            GetInstParentCustomTyOfCallee(func, context.args, context.thisType, builder, context.instTypeArgs);
         CJC_NULLPTR_CHECK(instParentCustomTy);
         auto [matched, tempTable] = customDef->GetType()->CalculateGenericTyMapping(*instParentCustomTy);
         CJC_ASSERT(matched);
@@ -188,7 +190,7 @@ Devirtualization::Devirtualization(TypeAnalysisWrapper* typeAnalysisWrapper, Dev
 
 bool Devirtualization::IsSubtypeSetComplete(const CustomTypeDef& def) const
 {
-    // True iff subtypeMap[def] lists every possible subtype for ResolveNonStaticCalleeAndThisType.
+    // Whether the visible inheritance facts cover every possible subtype of def.
     auto relation = Modules::GetPackageRelation(package.GetName(), def.GetPackageName());
     if (def.TestAttr(Attribute::PUBLIC) || def.TestAttr(Attribute::PROTECTED)) {
         // Closed-world only for a true whole-program executable.
@@ -384,7 +386,7 @@ void Devirtualization::RewriteToApply(std::vector<RewriteInfo>& infos)
         auto parent = invoke->GetParentBlock();
         if (Is<InvokeBase>(invoke)) {
             // The declaring type has no modal; use the instantiated receiver parameter to preserve
-            // the callee's modal and reference layers, including for instantiated global functions.
+            // the callee's modal and reference layers.
             auto instFuncType = GetInstFuncTypeFromContext(*realFunc, context, builder);
             auto instThisType = instFuncType->GetParamType(0);
             auto [typecastRes, newExprs] =
@@ -452,14 +454,26 @@ Function* Devirtualization::CreateInstFuncIfPossible(Function* func, FuncCallCon
         newFunc->SetDebugLocation(func->GetDebugLocation());
         newFunc->AppendAttributeInfo(func->GetAttributeInfo());
         newFunc->DisableAttr(Attribute::GENERIC);
-        newFunc->DisableAttr(Attribute::STATIC);
         newFunc->DisableAttr(Attribute::IMPORTED);
+        // This direct-call specialization is an internal implementation, not another virtual member.
+        newFunc->DisableAttr(Attribute::PUBLIC);
+        newFunc->DisableAttr(Attribute::PROTECTED);
+        newFunc->DisableAttr(Attribute::PRIVATE);
+        newFunc->DisableAttr(Attribute::VIRTUAL);
+        newFunc->DisableAttr(Attribute::FINAL);
+        newFunc->DisableAttr(Attribute::OVERRIDE);
+        newFunc->DisableAttr(Attribute::REDEF);
+        newFunc->EnableAttr(Attribute::INTERNAL);
         // The receiver can instantiate the generic context even without method type arguments.
-        // This internal implementation is not a source-level global function for reflection.
+        // Keep this generated implementation out of source-level reflection.
         newFunc->EnableAttr(Attribute::GENERIC_INSTANTIATED);
         newFunc->EnableAttr(Attribute::NO_REFLECT_INFO);
         newFunc->Set<LinkTypeInfo>(Linkage::INTERNAL);
         newFunc->SetGenericDecl(*func);
+        // Specializing the receiver does not change the method's declaring type or ABI.
+        auto parentDef = func->GetParentCustomTypeDef();
+        CJC_NULLPTR_CHECK(parentDef);
+        parentDef->AddMethod(newFunc);
 
         auto oriBlockGroup = func->GetBody();
         auto newBody = builder.CreateBlockGroup(*newFunc);
@@ -484,47 +498,7 @@ Function* Devirtualization::CreateInstFuncIfPossible(Function* func, FuncCallCon
     }
     // Instantiated callee no longer needs call-site type args.
     context.instTypeArgs.clear();
-    context.thisType = nullptr;
     return newFunc;
-}
-
-std::vector<Type*> Devirtualization::CollectAllSubTypes(ClassType& specific) const
-{
-    // Only return a non-empty set when every inheritable type on the closure is
-    // closed-world; otherwise subtypeMap may miss external subclasses.
-    if (specific.CanBeInherited() && !IsSubtypeSetComplete(*specific.GetClassDef())) {
-        return {};
-    }
-    std::vector<Type*> allSubTypes{&specific};
-    std::unordered_set<Type*> visited{&specific};
-    std::vector<ClassType*> workList{&specific};
-    while (!workList.empty()) {
-        auto cur = workList.back();
-        workList.pop_back();
-        auto it = devirtFuncInfo.subtypeMap.find(cur->GetClassDef());
-        if (it == devirtFuncInfo.subtypeMap.end()) {
-            continue;
-        }
-        for (auto& inheritInfo : it->second) {
-            auto [matched, replaceTable] = inheritInfo.parentType->CalculateGenericTyMapping(*cur);
-            if (!matched) {
-                continue;
-            }
-            auto subtype = ReplaceRawGenericArgType(*inheritInfo.subType, replaceTable, builder);
-            if (!visited.insert(subtype).second) {
-                continue;
-            }
-            if (subtype->CanBeInherited()) {
-                auto def = StaticCast<ClassType*>(subtype)->GetClassDef();
-                if (!IsSubtypeSetComplete(*def)) {
-                    return {};
-                }
-                workList.emplace_back(StaticCast<ClassType*>(subtype));
-            }
-            allSubTypes.emplace_back(subtype);
-        }
-    }
-    return allSubTypes;
 }
 
 std::pair<Function*, Type*> Devirtualization::ResolveNonStaticCalleeAndThisType(
@@ -539,9 +513,14 @@ std::pair<Function*, Type*> Devirtualization::ResolveNonStaticCalleeAndThisType(
         return std::make_pair(target, specificType);
     } else {
         // 3. open class: unique impl among a closed-world subtype set may de-virt
-        auto subTypes = CollectAllSubTypes(*StaticCast<ClassType*>(specificType));
+        auto candidates = InheritanceInfoCollector::CollectCandidates(*StaticCast<ClassType*>(specificType),
+            devirtFuncInfo.parentTypePatterns, devirtFuncInfo.directSubtypes, builder,
+            [this](const CustomTypeDef& def) { return IsSubtypeSetComplete(def); });
+        if (!candidates) {
+            return std::make_pair(nullptr, nullptr);
+        }
         std::unordered_set<Function*> targets;
-        for (auto subtype : subTypes) {
+        for (auto subtype : *candidates) {
             if (auto classType = DynamicCast<ClassType*>(subtype)) {
                 auto def = classType->GetClassDef();
                 // Only concrete types can be runtime receivers. Their targets are checked separately.

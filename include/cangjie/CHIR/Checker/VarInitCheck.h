@@ -26,18 +26,17 @@ public:
 
 private:
     // ================================================================= //
-    void UseBeforeInitCheck(const Function* func, const ConstructorInitInfo* ctorInitInfo,
-        const std::vector<MemberVarInfo>& members);
+    void UseBeforeInitCheck(
+        const Function* func, const ConstructorInitInfo* ctorInitInfo, const std::vector<MemberVarInfo>& members) const;
 
-    bool CheckLoadToUninitedAllocation(const MaybeUninitDomain& state, const Load& load) const;
+    bool CheckLocalVarUseBeforeInit(const MaybeUninitDomain& state, const Expression& expr) const;
 
-    void CheckVArraySet(const MaybeUninitDomain& state, const Function& func, const Expression& expr,
+    void CheckMemberUseBeforeInit(const MaybeUninitDomain& state, const Function& func, const Expression& expr,
         const std::vector<MemberVarInfo>& members) const;
 
-    bool CheckGetElementRefToUninitedAllocation(
-        const MaybeUninitDomain& state, const GetElementRef& getElementRef) const;
+    void CheckThisValueUse(const MaybeUninitDomain& state, const Function& initFunc, const Expression& expr) const;
 
-    void CheckLoadToUninitedCustomDefMember(const MaybeUninitDomain& state, const Function* func, const Load* load,
+    void CheckConstructorExit(const MaybeUninitDomain& state, const Function& func, const Expression& exit,
         const std::vector<MemberVarInfo>& members) const;
 
     void CheckStoreToUninitedCustomDefMember(const MaybeUninitDomain& state, const Function* func,
@@ -51,11 +50,6 @@ private:
 
     void RaiseUninitedDefMemberError(const MaybeUninitDomain& state, const Function* func,
         const std::vector<MemberVarInfo>& members, const std::vector<size_t>& uninitedMemberIdx) const;
-
-    template <typename TApply>
-    void CheckMemberFuncCall(const MaybeUninitDomain& state, const Function& initFunc, const TApply& apply) const;
-
-    void RaiseIllegalMemberFunCallError(const Expression* apply, const Function* memberFunc) const;
 
     // ================================================================= //
     void ReassignInitedLetVarCheck(const Function* func, const ConstructorInitInfo* ctorInitInfo,

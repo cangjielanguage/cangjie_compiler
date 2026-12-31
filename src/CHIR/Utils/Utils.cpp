@@ -1427,11 +1427,22 @@ bool ParamTypeIsEquivalent(const Type& paramType, const Type& argType)
 }
 
 ClassType* GetInstParentType(const std::vector<ClassType*>& candidate,
-    const Function& callee, const std::vector<Value*>& args, CHIRBuilder& builder)
+    const Function& callee, const std::vector<Value*>& args, CHIRBuilder& builder,
+    const std::vector<Type*>& instTypeArgs)
 {
     CJC_ASSERT(!candidate.empty());
     if (candidate.size() == 1) {
         return candidate[0];
+    }
+    if (!callee.TestAttr(Attribute::STATIC) && !args.empty()) {
+        // A wrapper already casts this to the selected interface instance. Preserve that choice
+        // before inferring from other arguments, which may still contain method-generic parameters.
+        auto receiverType = args[0]->GetType()->GetDataType(builder)->StripAllRefs();
+        for (auto parent : candidate) {
+            if (parent == receiverType) {
+                return parent;
+            }
+        }
     }
     std::unordered_set<ClassDef*> tempDef;
     for (auto p : candidate) {
@@ -1449,9 +1460,16 @@ ClassType* GetInstParentType(const std::vector<ClassType*>& candidate,
         paramTypes.erase(paramTypes.begin());
     }
     CJC_ASSERT(argTypes.size() == paramTypes.size());
+    const auto& genericTypeParams = callee.GetGenericTypeParams();
+    CJC_ASSERT(genericTypeParams.size() == instTypeArgs.size());
     for (auto p : candidate) {
         auto [ret, instMap] = p->GetClassDef()->GetType()->CalculateGenericTyMapping(*p);
         CJC_ASSERT(ret);
+        // Method parameters do not identify a wrapper, but must be instantiated when
+        // using the call arguments to distinguish e.g. I<String> from I<Int32>.
+        for (size_t i = 0; i < genericTypeParams.size(); ++i) {
+            instMap.emplace(genericTypeParams[i], instTypeArgs[i]);
+        }
         bool argTypeMatched = true;
         for (size_t i = 0; i < paramTypes.size(); ++i) {
             auto instType = ReplaceRawGenericArgType(*paramTypes[i], instMap, builder);
@@ -1469,7 +1487,8 @@ ClassType* GetInstParentType(const std::vector<ClassType*>& candidate,
 }
 
 Type* GetInstParentCustomTyOfCallee(
-    const Value& value, const std::vector<Value*>& args, const Type* thisType, CHIRBuilder& builder)
+    const Value& value, const std::vector<Value*>& args, const Type* thisType, CHIRBuilder& builder,
+    const std::vector<Type*>& instTypeArgs)
 {
     auto callee = DynamicCast<Function*>(&value);
     if (callee == nullptr) {
@@ -1554,7 +1573,7 @@ Type* GetInstParentCustomTyOfCallee(
             }
         }
         CJC_ASSERT(!matchedTypes.empty());
-        return GetInstParentType(matchedTypes, *callee, args, builder);
+        return GetInstParentType(matchedTypes, *callee, args, builder, instTypeArgs);
     } else {
         /**
          * a function declared in parent def, but called by sub type, then we need to compute instantiated parent type
@@ -1590,35 +1609,8 @@ Type* GetInstParentCustomTyOfCallee(
                 matchedTypes.emplace_back(pType);
             }
         }
-        return GetInstParentType(matchedTypes, *callee, args, builder);
+        return GetInstParentType(matchedTypes, *callee, args, builder, instTypeArgs);
     }
-}
-
-std::vector<VTableSearchRes> GetFuncIndexInVTable(Type& root, const FuncCallType& funcCallType, CHIRBuilder& builder)
-{
-    std::vector<VTableSearchRes> result;
-    if (auto genericTy = DynamicCast<GenericType*>(&root)) {
-        auto& upperBounds = genericTy->GetUpperBounds();
-        CJC_ASSERT(!upperBounds.empty());
-        for (auto upperBound : upperBounds) {
-            ClassType* upperClassType = StaticCast<ClassType*>(StaticCast<RefType*>(upperBound)->GetBaseType());
-            result = GetFuncIndexInVTable(*upperClassType, funcCallType, builder);
-            if (!result.empty()) {
-                break;
-            }
-        }
-    } else if (auto classTy = DynamicCast<CustomType*>(&root)) {
-        result = classTy->GetFuncIndexInVTable(funcCallType, builder);
-    } else {
-        for (const auto& extend : root.GetApplicableExtends(builder)) {
-            auto replaceTable = extend.genericTypeMap;
-            result = extend.extendDef->GetFuncIndexInVTable(funcCallType, replaceTable, builder);
-            if (!result.empty()) {
-                break;
-            }
-        }
-    }
-    return result;
 }
 
 BuiltinType* GetBuiltinTypeWithVTable(BuiltinType& type, CHIRBuilder& builder)

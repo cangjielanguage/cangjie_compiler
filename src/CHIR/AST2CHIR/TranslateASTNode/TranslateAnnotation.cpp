@@ -160,7 +160,7 @@ void Translator::TranslateAnnoFactoryFuncBody([[maybe_unused]] const AST::Decl& 
     blockGroupStack.pop_back();
 }
 
-AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeDef* parent)
+AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeDef* parent, bool generateFactory)
 {
     // Since annotations must be consistent between common and specific sides,
     // the specific side can directly use the serialized annotations.
@@ -177,7 +177,7 @@ AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeD
     // Target checking is a language rule even when runtime reflection is disabled.
     // Only the factory and its reflection metadata depend on platform support.
     std::string mangledName = "none";
-    const bool canGenerateFactory = !opts.disableReflection &&
+    const bool canGenerateFactory = generateFactory && !opts.disableReflection &&
         !(opts.target.env == Triple::Environment::OHOS && parent &&
             parent->GetCustomKind() == CustomDefKind::TYPE_ENUM);
     if (canGenerateFactory) {
@@ -248,9 +248,11 @@ void Translator::CreateAnnoFactoryFuncsForFuncDecl(const AST::FuncDecl& funcDecl
     auto funcValue = GetSymbolTable(funcDecl);
     const AST::Decl& annotatedDecl = funcDecl.propDecl ? *funcDecl.propDecl : StaticCast<AST::Decl>(funcDecl);
     auto func = StaticCast<Function*>(funcValue);
-    CreateAnnotationInfo<Function>(annotatedDecl, *func, parent);
+    // Local foreign declarations need target checks, without introducing runtime annotation factories.
+    const bool generateFactory = !AST::IsExternalForeign(funcDecl);
+    func->SetAnnoInfo(CreateAnnoFactoryFuncSig(annotatedDecl, parent, generateFactory));
     size_t offset = params.size() == func->GetNumOfParams() ? 0 : 1;
     for (size_t i = 0; i < params.size(); ++i) {
-        CreateParamAnnotationInfo(*params[i], *func->GetParam(i + offset), parent);
+        func->GetParam(i + offset)->SetAnnoInfo(CreateAnnoFactoryFuncSig(*params[i], parent, generateFactory));
     }
 }

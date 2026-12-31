@@ -17,39 +17,238 @@
 using namespace Cangjie;
 using namespace Cangjie::CHIR;
 
+// Desugaring turns foo() with a default argument into foo(foo_param_default_value()).
+// Only omitted arguments introduce a dependency on their default-value function.
+template <typename Action>
+static void ForEachDefaultArgument(const AST::CallExpr& call, Action action)
+{
+    if (!call.desugarArgs) {
+        return;
+    }
+    const auto& args = *call.desugarArgs;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (!args[i]->TestAttr(AST::Attribute::HAS_INITIAL)) {
+            continue;
+        }
+        CJC_NULLPTR_CHECK(call.resolvedFunction);
+        CJC_NULLPTR_CHECK(call.resolvedFunction->funcBody.get());
+        CJC_NULLPTR_CHECK(call.resolvedFunction->funcBody->paramLists[0]);
+        auto param = call.resolvedFunction->funcBody->paramLists[0]->params[i].get();
+        CJC_NULLPTR_CHECK(param);
+        CJC_NULLPTR_CHECK(param->desugarDecl.get());
+        action(*param->desugarDecl);
+    }
+}
+
 AST::VisitAction GlobalDeclAnalysis::CollectDepInCallExpr(
     const AST::CallExpr& callExpr, std::vector<Ptr<const AST::Decl>>& dependencies)
 {
     if (callExpr.resolvedFunction) {
         AddDependency(*callExpr.resolvedFunction, dependencies);
+        CollectInstantiatedCallDeps(callExpr, dependencies);
     }
-    if (!callExpr.desugarArgs.has_value()) {
-        return AST::VisitAction::WALK_CHILDREN;
-    }
+    ForEachDefaultArgument(callExpr, [&](const AST::FuncDecl& arg) { AddDependency(arg, dependencies); });
+    return AST::VisitAction::WALK_CHILDREN;
+}
 
-    // For those call of a function which has default value in some params, there will be implicitly
-    // dependency to the parap default value function after desugar
-    //
-    // For example, the CJ code below
-    //     func foo(x: Int64 = 10) {}
-    //     let res = foo()
-    // will be desugared into
-    //     func foo(x: Int64) {}
-    //     func foo_param_x_default_value() { 10 }
-    //     let res = foo(foo_param_x_default_value())
-    // thus, now `res` will also depends on `foo_param_x_default_value`
-    auto& argExprs = callExpr.desugarArgs.value();
-    for (size_t i = 0; i < argExprs.size(); ++i) {
-        if (argExprs[i]->TestAttr(AST::Attribute::HAS_INITIAL)) {
-            CJC_NULLPTR_CHECK(callExpr.resolvedFunction);
-            CJC_NULLPTR_CHECK(callExpr.resolvedFunction->funcBody.get());
-            CJC_NULLPTR_CHECK(callExpr.resolvedFunction->funcBody->paramLists[0]);
-            CJC_NULLPTR_CHECK(callExpr.resolvedFunction->funcBody->paramLists[0]->params[i]);
-            auto arg = callExpr.resolvedFunction->funcBody->paramLists[0]->params[i]->desugarDecl.get();
-            AddDependency(*arg, dependencies);
+void GlobalDeclAnalysis::EnqueueInstantiatedCall(const AST::CallExpr& invoked, const TypeSubst& outerMapping,
+    std::vector<InstantiatedCallContext>& pending, std::vector<Ptr<const AST::Decl>>& dependencies)
+{
+    auto method = invoked.resolvedFunction;
+    if (!method || method->TestAttr(AST::Attribute::IMPORTED) || AST::IsExternalForeign(*method)) {
+        return;
+    }
+    auto reference = DynamicCast<AST::NameReferenceExpr*>(invoked.baseFunc.get());
+    auto owner = DynamicCast<AST::InheritableDecl*>(method->outerDecl);
+    if (owner && owner->astKind == AST::ASTKind::INTERFACE_DECL &&
+        method->TestAttr(AST::Attribute::STATIC)) {
+        auto member = DynamicCast<AST::MemberAccess*>(invoked.baseFunc.get());
+        auto receiver = member ? types.GetInstantiatedTy(member->baseExpr->GetTy(), outerMapping) : AST::ModalTy{};
+        if (!receiver.IsCorrect() || receiver->IsGeneric() || receiver->HasGeneric()) {
+            return;
+        }
+        Ptr<AST::Decl> implementation;
+        if (auto receiverDecl = AST::Ty::GetDeclPtrOfTy(receiver)) {
+            implementation = types.GetOverrideDeclInClassLike(*receiverDecl, *method);
+        }
+        if (!implementation) {
+            auto extension = types.GetExtendDeclByInterface(*receiver, *owner->DataTy());
+            if (extension) {
+                implementation = types.GetOverrideDeclInClassLike(**extension, *method);
+            }
+        }
+        method = DynamicCast<AST::FuncDecl*>(implementation);
+        if (!method) {
+            return;
+        }
+        owner = DynamicCast<AST::InheritableDecl*>(method->outerDecl);
+    }
+    AddDependency(*method, dependencies);
+    bool hasGenericContext = method->TestAttr(AST::Attribute::GENERIC);
+    for (auto parent = method->outerDecl; parent && !hasGenericContext; parent = parent->outerDecl) {
+        hasGenericContext = parent->TestAttr(AST::Attribute::GENERIC);
+    }
+    // Ordinary callees already have their dependencies in the declaration graph.
+    // Only a generic context requires walking the body with substituted types.
+    if (!hasGenericContext) {
+        return;
+    }
+    TypeSubst mapping;
+    if (method->outerDecl && method->outerDecl->IsFunc()) {
+        mapping = outerMapping;
+    }
+    auto bind = [&](AST::ModalTy parameter, AST::ModalTy argument) {
+        if (auto generic = DynamicCast<AST::GenericsTy*>(parameter.Ty()); generic && argument.IsCorrect()) {
+            mapping.emplace(generic, types.GetInstantiatedTy(argument, outerMapping).Ty());
+        }
+    };
+    if (owner) {
+        auto member = DynamicCast<AST::MemberAccess*>(invoked.baseFunc.get());
+        // Explicit static calls can carry H<Int64> only on the receiver,
+        // without a matchedParentTy on the member reference.
+        auto actualOwner = reference && reference->matchedParentTy.IsCorrect()
+            ? reference->matchedParentTy : member ? member->baseExpr->GetTy() : owner->GetTy();
+        if (method->TestAttr(AST::Attribute::CONSTRUCTOR) && invoked.GetTy().IsCorrect()) {
+            actualOwner = invoked.GetTy();
+        }
+        actualOwner = types.GetInstantiatedTy(actualOwner, outerMapping);
+        const auto& params = owner->GetTy()->typeArgs;
+        const auto& args = actualOwner->typeArgs;
+        if (params.size() == args.size()) {
+            for (size_t i = 0; i < params.size(); ++i) {
+                bind(params[i], args[i]);
+            }
         }
     }
-    return AST::VisitAction::WALK_CHILDREN;
+    if (method->funcBody && method->funcBody->generic && reference) {
+        const auto& params = method->funcBody->generic->typeParameters;
+        const auto& args = reference->instTys;
+        if (params.size() == args.size()) {
+            for (size_t i = 0; i < params.size(); ++i) {
+                bind(params[i]->GetTy(), AST::ModalTy(args[i]));
+            }
+        }
+    }
+    // The default expression is in a separate function, but uses the callee's type arguments.
+    ForEachDefaultArgument(invoked, [&](const AST::FuncDecl& arg) { pending.emplace_back(&arg, mapping); });
+    pending.emplace_back(method, std::move(mapping));
+}
+
+void GlobalDeclAnalysis::CollectInstantiatedCallDeps(
+    const AST::CallExpr& call, std::vector<Ptr<const AST::Decl>>& dependencies)
+{
+    auto root = call.resolvedFunction;
+    auto owner = root ? root->outerDecl : nullptr;
+    if (!root || (!root->TestAttr(AST::Attribute::GENERIC) &&
+        !(owner && owner->TestAttr(AST::Attribute::GENERIC)))) {
+        return;
+    }
+    // Cache the callee and each omitted argument separately. An explicit argument must not
+    // inherit dependencies from a previous call that used the default value.
+    std::vector<InstantiatedCallContext> roots;
+    EnqueueInstantiatedCall(call, {}, roots, dependencies);
+    for (const auto& context : roots) {
+        auto cached = instantiatedCallDeps.find(context);
+        if (cached == instantiatedCallDeps.end()) {
+            // Recursive calls must only see complete results.
+            auto deps = ResolveInstantiatedBodyDeps(context);
+            cached = instantiatedCallDeps.emplace(context, std::move(deps)).first;
+        }
+        for (auto dependency : cached->second) {
+            AddDependencyImpl(*dependency, dependencies);
+        }
+    }
+}
+
+std::vector<Ptr<const AST::Decl>> GlobalDeclAnalysis::ResolveInstantiatedBodyDeps(
+    const InstantiatedCallContext& root)
+{
+    struct PendingCall {
+        InstantiatedCallContext context;
+        bool leaving = false;
+    };
+    std::vector<PendingCall> pending{{root}};
+    std::vector<InstantiatedCallContext> active;
+    std::set<InstantiatedCallContext> visited;
+    std::vector<Ptr<const AST::Decl>> resolvedDeps;
+    const auto hasRepeatedTypeGrowth = [&active](const InstantiatedCallContext& context) {
+        for (const auto& [parameter, argument] : context.second) {
+            auto larger = argument;
+            for (auto it = active.rbegin(); it != active.rend(); ++it) {
+                if (it->first != context.first) {
+                    continue;
+                }
+                auto previous = it->second.find(parameter);
+                if (previous == it->second.end() || !previous->second || !larger || larger == previous->second ||
+                    !larger->Contains(previous->second)) {
+                    continue;
+                }
+                if (larger != argument) {
+                    return true;
+                }
+                larger = previous->second;
+            }
+        }
+        return false;
+    };
+    while (!pending.empty()) {
+        auto next = std::move(pending.back());
+        pending.pop_back();
+        if (next.leaving) {
+            active.pop_back();
+            continue;
+        }
+        auto context = std::move(next.context);
+        // Exact-context deduplication cannot stop T -> (T, T) -> ((T, T), (T, T)).
+        // Check repeated growth only on the active path, allowing fixed substitutions
+        // and independent specializations of the same declaration.
+        if (hasRepeatedTypeGrowth(context)) {
+            continue;
+        }
+        if (!visited.emplace(context).second) {
+            continue;
+        }
+        if (auto cached = instantiatedCallDeps.find(context); cached != instantiatedCallDeps.end()) {
+            for (auto dependency : cached->second) {
+                AddDependencyImpl(*dependency, resolvedDeps);
+            }
+            continue;
+        }
+        active.push_back(context);
+        pending.push_back({{}, true});
+        auto method = context.first;
+        auto mapping = std::move(context.second);
+        std::vector<InstantiatedCallContext> callees;
+        // Follow helpers, this/super delegation and nested constructors in their
+        // own instantiated context, rather than resolving only the root body.
+        std::function<AST::VisitAction(Ptr<AST::Node>)> visitor;
+        visitor = [&](Ptr<AST::Node> node) {
+            if (auto expr = DynamicCast<AST::Expr*>(node); expr && expr->desugarExpr) {
+                AST::Walker(expr->desugarExpr.get(), visitor).Walk();
+                return AST::VisitAction::SKIP_CHILDREN;
+            }
+            if (auto nested = DynamicCast<AST::CallExpr*>(node)) {
+                EnqueueInstantiatedCall(*nested, mapping, callees, resolvedDeps);
+            }
+            return AST::VisitAction::WALK_CHILDREN;
+        };
+        if (method->funcBody && method->funcBody->body) {
+            AST::Walker(method->funcBody->body.get(), visitor).Walk();
+        }
+        if (method->TestAttr(AST::Attribute::CONSTRUCTOR)) {
+            if (auto parent = DynamicCast<AST::InheritableDecl*>(method->outerDecl)) {
+                for (auto field : GetNonStaticMemberVars(*parent)) {
+                    if (field->initializer) {
+                        AST::Walker(field->initializer.get(), visitor).Walk();
+                    }
+                }
+            }
+        }
+        for (auto& callee : callees) {
+            pending.push_back({std::move(callee)});
+        }
+    }
+    return resolvedDeps;
 }
 
 AST::VisitAction GlobalDeclAnalysis::CollectDepInLitConstExpr(
@@ -388,6 +587,8 @@ static void RestoreCJMPDependencies(Ptr<const AST::Decl> decl, std::vector<Ptr<c
 
 void GlobalDeclAnalysis::AnalysisDependency(const ElementList<Ptr<const AST::Decl>>& nodesWithDeps)
 {
+    // Later batches can register additional lifted functions and variables.
+    instantiatedCallDeps.clear();
     for (auto node : nodesWithDeps.stableOrderValue) {
         // Note: what are we doing here?
         if (auto vd = DynamicCast<AST::VarDecl*>(node);
