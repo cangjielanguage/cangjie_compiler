@@ -58,8 +58,9 @@ llvm::Value* CodeGen::GenerateInstanceOf(IRBuilder2& irBuilder, const CHIR::Inst
         return irBuilder.CallIntrinsicIsSubtype({instanceTi, targetTi});
     } else if (objectCHIRType->IsTuple()) {
         auto i8PtrTy = llvm::Type::getInt8PtrTy(irBuilder.GetLLVMContext());
-        auto instanceTi = objectVal.GetCGType()->GetSize().has_value() ? irBuilder.CreateTypeInfo(objectCHIRType)
-                                                                       : llvm::Constant::getNullValue(i8PtrTy);
+        auto tupleCGType = CGType::GetOrCreate(irBuilder.GetCGModule(), objectCHIRType);
+        auto instanceTi = tupleCGType->GetSize().has_value() ? irBuilder.CreateTypeInfo(objectCHIRType)
+                                                             : llvm::Constant::getNullValue(i8PtrTy);
         return irBuilder.CallIntrinsicIsTupleTypeOf({*objectVal, instanceTi, targetTi});
     }
     return irBuilder.CallIntrinsicIsSubtype({irBuilder.CreateTypeInfo(objectCHIRType), targetTi});
