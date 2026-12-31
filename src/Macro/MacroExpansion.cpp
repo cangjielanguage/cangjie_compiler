@@ -229,12 +229,21 @@ void MacroExpansion::CheckNodesConsistency(
 void MacroExpansion::ReplaceDecls(
     MacroCall& macroNode, PtrVector<AST::Node>& newNodes, VectorTarget<OwnedPtr<Decl>>& target) const
 {
+    auto invocation = macroNode.GetInvocation();
+    bool isEnumConstructor = invocation && invocation->parent && invocation->parent->astKind == ASTKind::ENUM_DECL &&
+        macroNode.GetNode()->TestAttr(Attribute::ENUM_CONSTRUCTOR);
     if (newNodes.empty()) {
         auto file = macroNode.GetNode()->curFile;
         if (file) {
             (void)file->originalMacroCallNodes.emplace_back(target.pointer->at(target.loc).release());
         }
         (void)target.pointer->erase(target.pointer->begin() + static_cast<int32_t>(target.loc));
+        if (isEnumConstructor) {
+            auto ed = StaticAs<ASTKind::ENUM_DECL>(invocation->parent);
+            if (ed->constructors.empty()) {
+                (void)ci->diag.Diagnose(macroNode.GetBeginPos(), DiagKind::macro_expect_enum_constructor);
+            }
+        }
         return;
     }
     PtrVector<Decl> decls;
@@ -247,6 +256,12 @@ void MacroExpansion::ReplaceDecls(
     (void)target.pointer->erase(target.pointer->begin() + static_cast<int32_t>(target.loc)); // Erase macro Node.
     (void)target.pointer->insert(target.pointer->begin() + static_cast<int32_t>(target.loc), // Insert real macro Node.
         std::make_move_iterator(decls.begin()), std::make_move_iterator(decls.end()));
+    if (isEnumConstructor) {
+        auto ed = StaticAs<ASTKind::ENUM_DECL>(invocation->parent);
+        if (ed->constructors.empty()) {
+            (void)ci->diag.Diagnose(macroNode.GetBeginPos(), DiagKind::macro_expect_enum_constructor);
+        }
+    }
 }
 
 void MacroExpansion::CheckReplacedFuncParamList(
