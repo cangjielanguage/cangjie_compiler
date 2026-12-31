@@ -49,13 +49,16 @@ public:
      * @param actionBeforeVisitExpr lambda function before visit.
      * @param actionAfterVisitExpr lambda function after visit.
      * @param actionOnTerminator lambda function on terminator.
+     * @param visitInstanceVarInit visit CJMP field initializers with the constructor's initialization state.
      */
     void VisitWith(std::function<void(const Domain&, Expression*, size_t)> actionBeforeVisitExpr,
         std::function<void(const Domain&, Expression*, size_t)> actionAfterVisitExpr,
-        std::function<void(const Domain&, Expression*, std::optional<Block*>)> actionOnTerminator)
+        std::function<void(const Domain&, Expression*, std::optional<Block*>)> actionOnTerminator,
+        bool visitInstanceVarInit = false)
     {
         for (auto bb : func->GetBody()->GetBlocks()) {
-            VisitBlockWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, *bb, entrySets.get());
+            VisitBlockWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, *bb, entrySets.get(),
+                visitInstanceVarInit);
         }
         for (auto& lambdaUnit : lambdaResults) {
             if (!lambdaUnit.lambda->GetBody()) {
@@ -81,20 +84,11 @@ public:
     const Function* func;
 
 private:
-// Add only cangjie native backend for cjmp
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
-    std::vector<Block*> GetBlocksToAnalyse(const Expression& expr) const
-    {
-        if (auto initVarFunc = TryGetInstanceVarInitFromApply(expr)) {
-            return initVarFunc->GetBody()->GetBlocks();
-        }
-
-        return {};
-    }
-
     void VisitBlockNonTerminatorExpressionsWith(
         std::function<void(const Domain&, Expression*, size_t)> actionBeforeVisitExpr,
         std::function<void(const Domain&, Expression*, size_t)> actionAfterVisitExpr,
+        const std::function<void(const Domain&, Expression*, std::optional<Block*>)>& onInitTerminator,
         const Block& block, Domain& state)
     {
         auto exprs = block.GetNonTerminatorExpressions();
@@ -103,9 +97,14 @@ private:
             actionBeforeVisitExpr(state, expr, i);
             SimulatingProcessingSingleExpression(state, expr);
 
-            auto blocks = GetBlocksToAnalyse(*expr);
-            for (auto innerBlock : blocks) {
-                VisitBlockNonTerminatorExpressionsWith(actionBeforeVisitExpr, actionAfterVisitExpr, *innerBlock, state);
+            // Only initialization checks share state across this call. Other analyses use the
+            // initializer's own block entry states when visiting it as a separate function.
+            if (auto init = onInitTerminator ? TryGetInstanceVarInitFromApply(*expr) : nullptr) {
+                for (auto innerBlock : init->GetBody()->GetBlocks()) {
+                    VisitBlockNonTerminatorExpressionsWith(
+                        actionBeforeVisitExpr, actionAfterVisitExpr, onInitTerminator, *innerBlock, state);
+                    onInitTerminator(state, innerBlock->GetTerminator(), std::nullopt);
+                }
             }
 
             actionAfterVisitExpr(state, expr, i);
@@ -116,7 +115,7 @@ private:
     void VisitBlockWith(std::function<void(const Domain&, Expression*, size_t)> actionBeforeVisitExpr,
         std::function<void(const Domain&, Expression*, size_t)> actionAfterVisitExpr,
         std::function<void(const Domain&, Expression*, std::optional<Block*>)> actionOnTerminator, Block& block,
-        std::unordered_map<Block*, Domain>* entryStates = nullptr)
+        std::unordered_map<Block*, Domain>* entryStates = nullptr, bool visitInstanceVarInit = false)
     {
         if (!entryStates) {
             if (entrySets->find(&block) != entrySets->end()) {
@@ -135,7 +134,8 @@ private:
             return;
         }
 #ifdef CANGJIE_CODEGEN_CJNATIVE_BACKEND
-        VisitBlockNonTerminatorExpressionsWith(actionBeforeVisitExpr, actionAfterVisitExpr, block, state);
+        VisitBlockNonTerminatorExpressionsWith(actionBeforeVisitExpr, actionAfterVisitExpr,
+            visitInstanceVarInit ? actionOnTerminator : nullptr, block, state);
 #endif
         auto terminator = block.GetTerminator();
         if (auto lambda = IsApplyToLambda(terminator); lambda) {

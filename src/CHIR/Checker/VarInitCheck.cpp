@@ -230,7 +230,7 @@ void VarInitCheck::UseBeforeInitCheck(
         // 4. member vars can't be used before finishing initialization
         CheckMemberUseBeforeInit(state, *curFunc, *expr, members);
     };
-    result->VisitWith(check, [](const MaybeUninitDomain&, Expression*, size_t) {}, check);
+    result->VisitWith(check, [](const MaybeUninitDomain&, Expression*, size_t) {}, check, func->IsConstructor());
 }
 
 bool VarInitCheck::CheckLocalVarUseBeforeInit(const MaybeUninitDomain& state, const Expression& expr) const
@@ -329,7 +329,7 @@ void VarInitCheck::CheckMemberUseBeforeInit(const MaybeUninitDomain& state, cons
     const Value* location = nullptr;
     if (auto load = DynamicCast<Load>(&expr)) {
         location = load->GetLocation();
-    } else if (func.IsConstructor()) {
+    } else if (func.IsConstructor() || func.IsInstanceVarInit()) {
         location = GetVArraySetBase(expr);
     }
     // A nested access such as this.a.b requires this.a to be initialized.
@@ -469,7 +469,7 @@ void VarInitCheck::ReassignInitedLetVarCheck(const Function* func, const Constru
     const auto actionAfterVisitExpr = [](const MaybeInitDomain&, Expression*, size_t) {};
     const auto actionOnTerminator = [](const MaybeInitDomain&, Expression*, std::optional<Block*>) {};
 
-    result->VisitWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator);
+    result->VisitWith(actionBeforeVisitExpr, actionAfterVisitExpr, actionOnTerminator, func->IsConstructor());
 }
 void VarInitCheck::CheckStoreToInitedCustomDefMember(const MaybeInitDomain& state, const Function* func,
     const StoreElementRef* store, const std::vector<MemberVarInfo>& members) const
