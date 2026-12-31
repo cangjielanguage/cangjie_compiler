@@ -2498,7 +2498,7 @@ OwnedPtr<FuncBody> ParserImpl::ParseFuncBody(ScopeKind scopeKind)
         ret->body = ParseBlock(ScopeKind::FUNC_BODY);
         ret->end = ret->body->end;
     } else if (ret->generic && !ret->generic->genericConstraints.empty()) {
-        auto& lastGC = *ret->generic->genericConstraints.cbegin();
+        auto& lastGC = *ret->generic->genericConstraints.crbegin();
         ret->end = lastGC->end;
     } else {
         ret->end = ret->retType ? ret->retType->end : paramsEndToken.End();
