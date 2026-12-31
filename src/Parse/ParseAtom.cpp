@@ -620,6 +620,12 @@ static void DesugarTry(const OwnedPtr<TryExpr>& expr)
 
 void ParserImpl::ParseHandleBlock(TryExpr& tryExpr)
 {
+    if (!tryExpr.resourceSpec.empty() && !tryExpr.TestAttr(Attribute::HAS_BROKEN)) {
+        auto builder = ParseDiagnoseRefactor(DiagKindRefactor::parse_unexpected_expected_found, lastToken,
+            "'handle' in a try-with-resources expression");
+        builder.AddMainHintArguments("'catch', 'finally' or the end of the expression", ConvertToken(lastToken));
+        tryExpr.EnableAttr(Attribute::HAS_BROKEN);
+    }
     auto handler = Handler();
     handler.pos = lastToken.Begin();
     Position leftParenPos{0, 0, 0};
@@ -636,7 +642,10 @@ void ParserImpl::ParseHandleBlock(TryExpr& tryExpr)
         tryExpr.EnableAttr(Attribute::HAS_BROKEN);
     }
     handler.block = ParseBlock(ScopeKind::FUNC_BODY);
-    tryExpr.handlers.emplace_back(std::move(handler));
+    // Consume invalid clauses for recovery without attaching handlers to a resource try.
+    if (tryExpr.resourceSpec.empty()) {
+        tryExpr.handlers.emplace_back(std::move(handler));
+    }
 }
 
 void ParserImpl::ParseCatchBlock(TryExpr& tryExpr)
