@@ -828,7 +828,8 @@ private:
     // Helper function for RefExpr translation
     // ===--------------------------------------------------------------------===//
     LeftValueInfo TranslateThisOrSuperRefAsLeftValue(const AST::RefExpr& refExpr);
-    LeftValueInfo TranslateClassMemberVarRefAsLeftValue(const AST::RefExpr& refExpr) const;
+    LeftValueInfo TranslateClassMemberVarRefAsLeftValue(const AST::RefExpr& refExpr);
+    Ptr<Value> CastToMemberOwner(Value& base, Type& ownerType);
     LeftValueInfo TranslateStructMemberVarRefAsLeftValue(const AST::RefExpr& refExpr) const;
     LeftValueInfo TranslateEnumMemberVarRef(const AST::RefExpr& refExpr);
     LeftValueInfo TranslateVarRefAsLeftValue(const AST::RefExpr& refExpr);
