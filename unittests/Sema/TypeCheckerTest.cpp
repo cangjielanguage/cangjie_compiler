@@ -1511,7 +1511,7 @@ main() {
     size_t nonCType = 0;
     size_t cstr = 0;
     for (const auto& diagnostic : diagnostics) {
-        if (diagnostic.kind == DiagKind::sema_invalid_cfunc_arg_type) {
+        if (diagnostic.isRefactor && diagnostic.rKind == DiagKindRefactor::sema_cfunc_type_cannot_be_generic) {
             ++invalidCFunc;
         } else if (diagnostic.rKind == DiagKindRefactor::sema_inout_modify_non_ctype) {
             ++nonCType;
