@@ -475,22 +475,35 @@ bool IsMacroCallReadyForEval(MacroCall& macCall, DiagnosticEngine& diag, const G
 
 void ExpandBuildInMacro(TokenVector& attrTokens, MacroCall& macCall)
 {
-    auto replaceTokens = [&macCall, &attrTokens](auto begin, std::string& macCallFullName, auto pos) {
+    auto replaceTokens = [&macCall, &attrTokens](auto insertPos, const std::string& macCallFullName,
+                            auto pos, int line) {
         if (macCallFullName == SOURCE_PACKAGE) {
-            (void)attrTokens.emplace(begin,
+            return attrTokens.emplace(insertPos,
                 Token(macCall.strKind, macCall.GetNode()->curFile->curPackage->fullPackageName, pos,
                     pos + macCall.GetNode()->curFile->curPackage->fullPackageName.size()));
         } else if (macCallFullName == SOURCE_FILE) {
-            (void)attrTokens.emplace(begin,
+            return attrTokens.emplace(insertPos,
                 Token(macCall.strKind, macCall.GetNode()->curFile->fileName, pos,
-                    pos + std::to_string(begin->Begin().line).size()));
+                    pos + macCall.GetNode()->curFile->fileName.size()));
         } else {
-            (void)attrTokens.emplace(begin,
-                Token(TokenKind::INTEGER_LITERAL, std::to_string(begin->Begin().line), pos,
-                    pos + std::to_string(begin->Begin().line).size()));
+            return attrTokens.emplace(insertPos,
+                Token(TokenKind::INTEGER_LITERAL, std::to_string(line), pos,
+                    pos + std::to_string(line).size()));
         }
     };
 
+    // Scan attrTokens for built-in macro calls of the form `@Name()`:
+    // AT + a name in BUILD_IN_MACROS + LPAREN + RPAREN. On a match, the whole
+    // 4-token segment `@Name()` is erased and replaceTokens emplaces the
+    // expansion tokens (e.g. the line-number/file-name string literal) at the
+    // iterator returned by erase, i.e. "erase 4 tokens, insert N in place",
+    // then continues scanning right after the inserted tokens. `it` is always
+    // reassigned from the erase/emplace return values so it never points into
+    // the erased range (use-after-erase, see issue #1688). The line number is
+    // sampled from `begin` BEFORE the erase for the same reason. When the
+    // built-in macro sits at the tail of attrTokens, erase leaves
+    // `it == end()` and replaceTokens takes the append path, so nothing after
+    // the macro is skipped or processed twice.
     for (auto it = attrTokens.begin(); it != attrTokens.end();) {
         auto begin = it;
         if ((++it) == attrTokens.end() || begin->kind != TokenKind::AT) {
@@ -509,8 +522,9 @@ void ExpandBuildInMacro(TokenVector& attrTokens, MacroCall& macCall)
             ++it;
             continue;
         }
+        auto line = begin->Begin().line;
         it = attrTokens.erase(begin, it + 1);
-        replaceTokens(begin, buildInMacro, pos);
+        it = replaceTokens(it, buildInMacro, pos, line);
     }
 }
 
