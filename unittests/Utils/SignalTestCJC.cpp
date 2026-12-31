@@ -9,7 +9,11 @@
 #undef main
 
 #include <fcntl.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -59,10 +63,40 @@ void StackOverflowCallback()
 }
 
 #ifndef _WIN32
+// Overflow the stack with small frames like the parser does. The frames of RecursiveFunction are larger than the guard
+// page, with several threads they would run over the guard page and corrupt the stack of another thread.
+__attribute__((noinline)) int SmallFrameRecursiveFunction(int depth)
+{
+    volatile char frame[256] = {0};
+    frame[0] = static_cast<char>(depth);
+    if (depth < 0) {
+        return 0;
+    }
+    return SmallFrameRecursiveFunction(depth + 1) + frame[0];
+}
+
+// Wait until all parser threads get here, so that they overflow their stacks at the same time.
+void ParallelStackOverflowCallback()
+{
+    // SignalTests.cpp compiles 4 files with 4 jobs, `--jobs` is limited to the hardware concurrency.
+    const unsigned int threadsNum = std::min(4U, std::thread::hardware_concurrency());
+    constexpr auto timeout = std::chrono::seconds(10);
+    static std::atomic<unsigned int> arrived{0};
+    arrived++;
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (arrived < threadsNum) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            _exit(1); // The threads did not run in parallel, so the test must fail.
+        }
+        std::this_thread::yield();
+    }
+    (void)SmallFrameRecursiveFunction(0);
+}
+
 const std::unordered_map<std::string, Cangjie::SignalTest::SignalTestCallbackFuncType> signalStringCallbackFuncMap = {
     {"SIGABRT", SIGABRTCallback}, {"SIGFPE", SIGFPECallback}, {"SIGSEGV", SIGSEGVCallback}, {"SIGILL", SIGILLCallback},
     {"SIGTRAP", SIGTRAPCallback}, {"SIGBUS", SIGBUSCallback}, {"StackOverflow", StackOverflowCallback},
-    {"SIGINT", SIGINTCallback}};
+    {"ParallelStackOverflow", ParallelStackOverflowCallback}, {"SIGINT", SIGINTCallback}};
 #else
 const std::unordered_map<std::string, Cangjie::SignalTest::SignalTestCallbackFuncType> signalStringCallbackFuncMap = {
     {"SIGABRT", SIGABRTCallback}, {"SIGFPE", SIGFPECallback}, {"SIGSEGV", SIGSEGVCallback}, {"SIGILL", SIGILLCallback},

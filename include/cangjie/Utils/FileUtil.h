@@ -182,6 +182,14 @@ bool IsAbsolutePath(const std::string& filePath);
  */
 bool Remove(const std::string& itemPath);
 
+/**
+ * Remove the item if it is a symbolic link, the file it points to is not affected.
+ * Call it before writing an output file, otherwise the content is written to the file that the link points to.
+ * @param path path to be checked, links in its parent directories are allowed
+ * @return false only if the path is a symbolic link and it can not be removed
+ */
+bool RemoveIfSymlink(const std::string& path);
+
 #ifdef _WIN32
 void GetAllDirsUnderCurrentPath(const std::string& path, std::vector<std::string>& allFiles);
 #endif
