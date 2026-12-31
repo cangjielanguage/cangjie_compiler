@@ -179,25 +179,84 @@ bool FuncTypeHasGenericT(const Function& func)
     }
 }
 
-bool IsCFuncOrInCFunc(const Lambda& srcFunc)
+bool IsInCFuncBlockGroup(const BlockGroup& bg)
 {
-    if (srcFunc.GetFuncType()->IsCFunc()) {
+    const BlockGroup* curPos = &bg;
+    while (curPos != nullptr && curPos->GetOwnerFunc() == nullptr) {
+        auto ownerExpr = curPos->GetOwnerExpression();
+        if (ownerExpr == nullptr) {
+            return false;
+        }
+        if (auto lam = DynamicCast<const Lambda*>(ownerExpr); lam && lam->GetFuncType()->IsCFunc()) {
+            return true;
+        }
+        curPos = ownerExpr->GetParentBlockGroup();
+    }
+    return curPos != nullptr && curPos->GetOwnerFunc()->GetFuncType()->IsCFunc();
+}
+
+inline bool IsInCFunc(const LocalVar& localVar)
+{
+    auto expr = localVar.GetExpr();
+    if (auto lam = DynamicCast<const Lambda*>(expr); lam && lam->GetFuncType()->IsCFunc()) {
         return true;
     }
-    auto blockGroup = srcFunc.GetParentBlockGroup();
-    CJC_NULLPTR_CHECK(blockGroup);
-    while (blockGroup->GetOwnerFunc() == nullptr) {
-        auto ownedExpr = blockGroup->GetOwnerExpression();
-        if (auto lambda = DynamicCast<Lambda>(ownedExpr)) {
-            if (lambda->GetFuncType()->IsCFunc()) {
-                return true;
-            }
-            blockGroup = lambda->GetParentBlockGroup();
-        } else {
-            blockGroup = ownedExpr->GetParentBlockGroup();
+    auto parentBG = expr != nullptr ? expr->GetParentBlockGroup() : nullptr;
+    return parentBG != nullptr && IsInCFuncBlockGroup(*parentBG);
+}
+
+inline bool IsCFuncOrInCFunc(const Value& srcFunc)
+{
+    CJC_ASSERT(srcFunc.IsFunc() || srcFunc.IsLocalVar());
+    if (srcFunc.IsFunc()) {
+        return StaticCast<const Function&>(srcFunc).IsCFunc();
+    }
+    return IsInCFunc(StaticCast<const LocalVar&>(srcFunc));
+}
+
+std::vector<GenericType*> GetVisibleGenericTypesInClosure(const Value& srcFunc)
+{
+    if (!IsCFuncOrInCFunc(srcFunc)) {
+        return GetVisiableGenericTypes(srcFunc);
+    }
+    auto localVar = DynamicCast<const LocalVar*>(&srcFunc);
+    if (localVar == nullptr) {
+        return {};
+    }
+    std::vector<GenericType*> result;
+    auto expr = localVar->GetExpr();
+    if (auto lam = DynamicCast<const Lambda*>(expr)) {
+        const auto& params = lam->GetGenericTypeParams();
+        result.insert(result.begin(), params.begin(), params.end());
+        if (lam->GetFuncType()->IsCFunc()) {
+            return result;
         }
     }
-    return false;
+    const BlockGroup* curPos = expr != nullptr ? expr->GetParentBlockGroup() : nullptr;
+    while (curPos != nullptr && curPos->GetOwnerFunc() == nullptr) {
+        auto ownerExpr = curPos->GetOwnerExpression();
+        if (ownerExpr == nullptr) {
+            break;
+        }
+        if (auto lam = DynamicCast<const Lambda*>(ownerExpr)) {
+            const auto& params = lam->GetGenericTypeParams();
+            result.insert(result.begin(), params.begin(), params.end());
+            if (lam->GetFuncType()->IsCFunc()) {
+                return result;
+            }
+        }
+        curPos = ownerExpr->GetParentBlockGroup();
+    }
+    return result;
+}
+
+std::vector<Type*> GetOutDefDeclaredTypesInClosure(const LocalVar& srcFunc)
+{
+    if (!IsInCFunc(srcFunc)) {
+        return GetOutDefDeclaredTypes(srcFunc);
+    }
+    auto visibleGenericTypes = GetVisibleGenericTypesInClosure(srcFunc);
+    return std::vector<Type*>(visibleGenericTypes.begin(), visibleGenericTypes.end());
 }
 
 bool NeedAddThisType(const Value& srcFunc)
@@ -207,7 +266,7 @@ bool NeedAddThisType(const Value& srcFunc)
     if (localVar == nullptr) {
         return false;
     }
-    if (IsCFuncOrInCFunc(*StaticCast<Lambda*>(localVar->GetExpr()))) {
+    if (IsInCFunc(*localVar)) {
         return false;
     }
     // only lambda in member method need `This`
@@ -252,9 +311,11 @@ size_t GetFuncGenericTypeParamNum(const Value& srcFunc)
  *  that means if extend def is `extend CPointer<Bool> {}`, its extended type is `CPointer<Bool>`,
  *  but we set `CPointer<Int32>` as input(`givInstTypes` is {Int32, ...}), ir must be wrong
  */
-std::vector<Type*> GetInstTypeParamsForCustomTypeDef(
-    const std::vector<Type*>& givInstTypes, const Value& srcFunc)
+std::vector<Type*> GetInstTypeParamsForCustomTypeDef(const std::vector<Type*>& givInstTypes, const Value& srcFunc)
 {
+    if (IsCFuncOrInCFunc(srcFunc)) {
+        return std::vector<Type*>{};
+    }
     auto memberFunc = DynamicCast<const Function*>(&srcFunc);
     if (memberFunc == nullptr) {
         memberFunc = GetTopLevelFunc(srcFunc);
@@ -500,7 +561,7 @@ void ReplaceThisTypeInApplyAndInvoke(
 
 std::vector<GenericType*> CreateGenericTypeParamForAutoEnvImplDef(const Value& srcFunc, CHIRBuilder& builder)
 {
-    auto visiableGenericTypes = GetVisiableGenericTypes(srcFunc);
+    auto visiableGenericTypes = GetVisibleGenericTypesInClosure(srcFunc);
     if (NeedAddThisType(srcFunc)) {
         visiableGenericTypes.insert(
             visiableGenericTypes.begin(), builder.GetType<GenericType>("This", GENERIC_THIS_SRC_NAME));
@@ -1070,7 +1131,7 @@ ClassType* ClosureConversion::GenerateInstantiatedClassType(
     // The instantiated type args include two parts:
     // 1) args for the generic param of the outer scope decls
     // 2) args for the generic param of func itself
-    auto visibleGenericTypes = GetVisiableGenericTypes(srcFunc);
+    auto visibleGenericTypes = GetVisibleGenericTypesInClosure(srcFunc);
     auto autoEnvInstTypeArgs = std::vector<Type*>(visibleGenericTypes.begin(), visibleGenericTypes.end());
     if (auto giv = DynamicCast<const GetInstantiateValue*>(&user); giv) {
         auto givInstTypes = giv->GetInstantiateTypes();
@@ -2144,7 +2205,7 @@ ClassDef* ClosureConversion::GetOrCreateAutoEnvImplDef(
     auto classDef = CreateAutoEnvImplDef(
         className, genericTypes, *func.GetResult(), superClassDef, originalTypeToNewType);
     CreateMemberVarInAutoEnvImplDef(*classDef, boxedEnvs, originalTypeToNewType);
-    
+
     auto parentFunc = func.GetTopLevelFunc();
     CJC_NULLPTR_CHECK(parentFunc);
     auto globalFunc = LiftLambdaToGlobalFunc(*classDef, func, genericTypes, originalTypeToNewType, boxedEnvs);
@@ -2222,7 +2283,7 @@ void ClosureConversion::ReplaceUserPoint(
         apply->ReplaceWith(*newApply);
     } else {
         auto res = CastTypeFromAutoEnvRefToFuncType(*StaticCast<FuncType*>(srcFunc.GetResult()->GetType()),
-            *autoEnvObj, user, GetOutDefDeclaredTypes(*srcFunc.GetResult()), builder);
+            *autoEnvObj, user, GetOutDefDeclaredTypesInClosure(*srcFunc.GetResult()), builder);
         user.ReplaceOperand(srcFunc.GetResult(), res);
     }
 }
@@ -2476,7 +2537,7 @@ Function* ClosureConversion::CreateGenericMethodInAutoEnvWrapper(ClassDef& autoE
     auto memberVarRefRef = CreateAndAppendExpression<GetElementRef>(
         builder, memberVarRefRefType, funcParams[0], std::vector<uint64_t>{0}, entry)->GetResult();
     auto memberVarRef = CreateAndAppendExpression<Load>(builder, memberVarRefType, memberVarRefRef, entry)->GetResult();
-    
+
     auto invokeInfo = InvokeCallContext {
         .method = methods[0],
         .caller = memberVarRef,
@@ -2905,7 +2966,7 @@ void ClosureConversion::WrapGetElementRefRetVal(GetElementRef& getEleRef)
     auto loadRetType = StaticCast<RefType*>(newGetEleRefRetType)->GetBaseType();
     auto load = builder.CreateExpression<Load>(loadRetType, getEleRefRetVal, parentBlock);
     load->MoveAfter(allocate1);
-    
+
     auto memberVar = load->GetResult();
     auto storeMemberVar = builder.CreateExpression<StoreElementRef>(
         builder.GetUnitTy(), memberVar, allocate1->GetResult(), std::vector<uint64_t>{0}, parentBlock);
@@ -2968,7 +3029,7 @@ void ClosureConversion::WrapFieldRetVal(Field& field)
     auto* autoEnvWrapperRefType = wrapperTys.second;
     auto allocate = builder.CreateExpression<Allocate>(autoEnvWrapperRefType, autoEnvWrapperType, parentBlock);
     allocate->MoveAfter(&field);
-    
+
     auto memberVar = fieldRetVal;
     auto storeMemberVar = builder.CreateExpression<StoreElementRef>(
         builder.GetUnitTy(), memberVar, allocate->GetResult(), std::vector<uint64_t>{0}, parentBlock);
@@ -3038,7 +3099,7 @@ void ClosureConversion::WrapTypeCastSrcVal(ClassStaticCast& typecast)
     auto* autoEnvWrapperRefType = wrapperTys.second;
     auto allocate = builder.CreateExpression<Allocate>(autoEnvWrapperRefType, autoEnvWrapperType, parentBlock);
     allocate->MoveBefore(&typecast);
-    
+
     auto srcVal = typecast.GetSourceValue();
     auto memberVar = srcVal;
     auto storeMemberVar = builder.CreateExpression<StoreElementRef>(

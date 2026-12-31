@@ -376,8 +376,11 @@ void TypeChecker::TypeCheckerImpl::CheckCFuncReturnType(const Type& type, ModalT
         DiagExpectedDataType(type);
         return;
     }
-    if (!ty->IsMetCType() || ty->HasGeneric()) {
+    if (!ty->IsMetCType()) {
         auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_invalid_cfunc_return_type, type);
+        builder.AddNote("return type is " + ty.String());
+    } else if (ty->HasGeneric()) {
+        auto builder = diag.DiagnoseRefactor(DiagKindRefactor::sema_cfunc_type_cannot_be_generic, type, "return");
         builder.AddNote("return type is " + ty.String());
     } else if (Is<VArrayTy>(ty.Ty())) {
         diag.DiagnoseRefactor(DiagKindRefactor::sema_varray_in_cfunc, type);
