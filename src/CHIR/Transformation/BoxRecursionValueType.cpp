@@ -12,6 +12,8 @@
 #include "cangjie/CHIR/Utils/Visitor/Visitor.h"
 #include "cangjie/Utils/ProfileRecorder.h"
 
+#include <algorithm>
+
 using namespace Cangjie;
 using namespace Cangjie::CHIR;
 
@@ -210,21 +212,35 @@ void InsertUnBoxAfterField(Field& field, CHIRBuilder& builder)
     }
 }
 
-void CastEnumTypeToTupleWithBoxArg(TypeCast& typecast, const std::vector<size_t>& path, CHIRBuilder& builder)
+std::vector<size_t> BoxEnumTupleFields(TypeCast& typecast, CHIRBuilder& builder)
 {
-    auto typecastRes = typecast.GetResult();
-    auto targetType = StaticCast<TupleType*>(typecastRes->GetType()->StripAllRefs());
-    auto eleTypes = targetType->GetElementTypes();
-    for (auto i : path) {
-        auto boxType = builder.GetType<RefType>(builder.GetType<BoxType>(eleTypes[i]));
-        CJC_ASSERT(i < eleTypes.size());
-        eleTypes[i] = boxType;
+    // Different cases can have matching payload types but different boxing layouts.
+    auto caseIndex = typecast.GetResult()->Get<EnumCaseIndex>();
+    CJC_ASSERT(caseIndex.has_value());
+    auto enumDef = StaticCast<EnumType*>(typecast.GetSourceType())->GetEnumDef();
+    auto ctorType = enumDef->GetCtor(caseIndex.value()).funcType;
+    auto tupleType = StaticCast<TupleType*>(typecast.GetTargetType());
+    auto elements = tupleType->GetElementTypes();
+    if (elements.size() != ctorType->GetNumOfParams() + 1) {
+        return {};
     }
-    Type* newTargetType = builder.GetType<TupleType>(eleTypes);
-    if (typecastRes->GetType()->StripAllRefs()->IsModal()) {
-        newTargetType = builder.WithModal(newTargetType, typecastRes->GetType()->StripAllRefs()->GetModalInfo());
+
+    // Element zero is the discriminator. Mirror BoxTupleOpIfNeed for each payload field.
+    std::vector<size_t> boxedFields;
+    for (size_t i = 1; i < elements.size(); ++i) {
+        if (LeftIsBoxTypeOfRight(*ctorType->GetParamType(i - 1), *elements[i])) {
+            elements[i] = builder.GetType<RefType>(builder.GetType<BoxType>(elements[i]));
+            boxedFields.emplace_back(i);
+        }
     }
-    typecastRes->SetType(*newTargetType);
+    if (!boxedFields.empty()) {
+        Type* target = builder.GetType<TupleType>(elements);
+        if (tupleType->IsModal()) {
+            target = builder.WithModal(target, tupleType->GetModalInfo());
+        }
+        typecast.GetResult()->SetType(*target);
+    }
+    return boxedFields;
 }
 
 bool FieldAndTypeCastNeedUnBox(
@@ -267,51 +283,17 @@ bool FieldAndTypeCastNeedUnBox(
     if (!targetType->IsTuple()) {
         return false;
     }
-    if (auto it = collected.find(typecast); it != collected.end()) {
-        for (auto i : it->second) {
-            if (i == index[0]) {
-                InsertUnBoxAfterField(field, builder);
-                break;
-            }
+    auto it = collected.find(typecast);
+    if (it == collected.end()) {
+        auto boxedFields = BoxEnumTupleFields(*typecast, builder);
+        if (boxedFields.empty()) {
+            return false;
         }
-        return true;
+        it = collected.emplace(typecast, std::move(boxedFields)).first;
     }
-    auto enumDef = StaticCast<EnumType*>(srcType)->GetEnumDef();
-    auto tupleArgs = StaticCast<TupleType*>(targetType)->GetElementTypes();
-    tupleArgs.erase(tupleArgs.begin());
-    std::vector<size_t> path;
-    Field* fieldRes = nullptr;
-    size_t offset = 1;
-    for (auto& ctor : enumDef->GetCtors()) {
-        auto paramTypes = ctor.funcType->GetParamTypes();
-        if (paramTypes.size() != tupleArgs.size()) {
-            continue;
-        }
-        for (size_t i = 0; i < paramTypes.size(); ++i) {
-            auto paramType = paramTypes[i];
-            auto argType = tupleArgs[i];
-            if (LeftIsBoxTypeOfRight(*paramType, *argType)) {
-                path.emplace_back(i + offset);
-                if (i + offset == index[0]) {
-                    fieldRes = &field;
-                }
-            } else if (!paramType->IsEqualOrSubTypeOf(*argType, builder)) {
-                path.clear();
-                fieldRes = nullptr;
-                break;
-            }
-        }
-        if (!path.empty()) {
-            break;
-        }
-    }
-    if (path.empty()) {
-        return false;
-    }
-    collected.emplace(typecast, path);
-    CastEnumTypeToTupleWithBoxArg(*typecast, path, builder);
-    if (fieldRes != nullptr) {
-        InsertUnBoxAfterField(*fieldRes, builder);
+    const auto& boxedFields = it->second;
+    if (std::find(boxedFields.begin(), boxedFields.end(), index[0]) != boxedFields.end()) {
+        InsertUnBoxAfterField(field, builder);
     }
     return true;
 }
