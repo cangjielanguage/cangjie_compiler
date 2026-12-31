@@ -602,7 +602,7 @@ bool ParserImpl::ParseMacroCallIdentifier(MacroInvocation& invocation, Node& nod
             }
             return false;
         }
-        invocation.macroCallDiagInfo.fullName += item;
+        invocation.macroCallDiagInfo.fullName += item.GetRawText();
     }
     invocation.macroNamePos = lastToken.Begin();
     invocation.macroCallDiagInfo.identifier = item;
