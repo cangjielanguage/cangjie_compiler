@@ -849,46 +849,72 @@ void LexerImpl::ScanIdentifierOrKeyword(Token& res, const char* pStart)
     res.SetValue(std::move(s));
 }
 
-Token LexerImpl::ScanBackquotedIdentifier(const char* pStart)
+bool LexerImpl::ScanBackquotedIdentifierSegment(std::string& rawValue)
+{
+    ReadUTF8Char();
+    auto codePoint = static_cast<UTF32>(currentChar);
+    if (!IsCJXIDStart(codePoint)) {
+        return false;
+    }
+    Token segment{TokenKind::ILLEGAL};
+    ScanUnicodeIdentifierStart(segment, codePoint, pCurrent);
+    if (segment == "_") {
+        diag.DiagnoseRefactor(DiagKindRefactor::lex_expected_letter_after_underscore,
+            MakeRange(GetPos(pCurrent), GetPos(pCurrent + 1)));
+    }
+    rawValue += segment.Value();
+    // forward pCurrent, pNext and currentChar
+    currentChar = *(pCurrent = pNext++);
+    return true;
+}
+
+// Scan the first backquoted segment and all separator-joined following segments.
+// Returns true when at least one separator was consumed (PACKAGE_IDENTIFIER pattern).
+bool LexerImpl::ScanBackquotedIdentifierSegments(std::string& rawValue)
+{
+    bool isPackageIdent{false};
+    if (!ScanBackquotedIdentifierSegment(rawValue)) {
+        return isPackageIdent;
+    }
+    while (currentChar == '.' || currentChar == '-' || currentChar == ' ') {
+        isPackageIdent = true;
+        auto pLast = pCurrent;
+        char separator = static_cast<char>(currentChar);
+        size_t prefixLen = rawValue.size();
+        if (ScanBackquotedIdentifierSegment(rawValue)) {
+            rawValue.insert(prefixLen, 1, separator);
+            continue;
+        }
+        if (IsAdjacent(pLast, pCurrent) && success) {
+            diag.DiagnoseRefactor(
+                DiagKindRefactor::lex_expected_identifier, GetPos(pCurrent), std::string{*pCurrent});
+            success = false;
+        }
+        break;
+    }
+    return isPackageIdent;
+}
+
+Token LexerImpl::MakeBackquotedIdentifierToken(const char* pStart, const std::string& rawValue, bool isPackageIdent)
 {
     Token res{TokenKind::ILLEGAL};
-    std::function<bool()> scanIdentifier = [this, &res]() {
-        ReadUTF8Char();
-        auto codePoint = static_cast<UTF32>(currentChar);
-        if (IsCJXIDStart(codePoint)) { // identifier
-            ScanUnicodeIdentifierStart(res, codePoint, pCurrent);
-            if (res == "_") {
-                res.kind = TokenKind::WILDCARD;
-                diag.DiagnoseRefactor(DiagKindRefactor::lex_expected_letter_after_underscore,
-                    MakeRange(GetPos(pCurrent), GetPos(pCurrent + 1)));
-            }
-            // forward pCurrent, pNext and currentChar
-            currentChar = *(pCurrent = pNext++);
-            return true;
-        }
-        return false;
-    };
-
-    bool isPackageIdent{false};
-    if (scanIdentifier()) {
-        while (currentChar == '.' || currentChar == '-' || currentChar == ' ') {
-            isPackageIdent = true;
-            auto pLast = pCurrent;
-            if (scanIdentifier()) {
-                continue;
-            }
-            if (IsAdjacent(pLast, pCurrent) && success) {
-                diag.DiagnoseRefactor(
-                    DiagKindRefactor::lex_expected_identifier, GetPos(pCurrent), std::string{*pCurrent});
-                success = false;
-            }
-            break;
-        }
+    if (rawValue.empty()) {
+        res.SetValuePos(res.Value(), GetPos(pStart), GetPos(pNext));
+    } else {
+        res = Token{isPackageIdent ? TokenKind::PACKAGE_IDENTIFIER : TokenKind::IDENTIFIER, rawValue,
+            GetPos(pStart), GetPos(pNext)};
     }
-
     // reset identifier position to the first backquote
     res.SetValuePos("`" + res.Value(), GetPos(pStart), GetPos(pNext));
     res.kind = isPackageIdent ? TokenKind::PACKAGE_IDENTIFIER : TokenKind::IDENTIFIER;
+    return res;
+}
+
+Token LexerImpl::ScanBackquotedIdentifier(const char* pStart)
+{
+    std::string rawValue;
+    bool isPackageIdent = ScanBackquotedIdentifierSegments(rawValue);
+    Token res = MakeBackquotedIdentifierToken(pStart, rawValue, isPackageIdent);
 
     // scanning closing '`' after identifier
     if (currentChar == '`') {
