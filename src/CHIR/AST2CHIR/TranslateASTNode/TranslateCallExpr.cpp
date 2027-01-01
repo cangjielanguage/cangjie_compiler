@@ -755,19 +755,17 @@ std::vector<Value*> Translator::TranslateFuncArgs(
 
 void Translator::BlackBoxModifyArgTypeToRef(std::vector<Value*>& args)
 {
-    // This function change blackBox args to reference,
-    // because this intrinsic need control reference of variables.
+    // The blackBox intrinsic needs an address even when the value is a parameter.
     for (auto& arg : args) {
         auto type = arg->GetType();
         if (type->IsRef()) {
             continue;
         }
-        Ptr<Value> newArg = arg;
         if (arg->IsLocalVar()) {
             auto localVar = StaticCast<LocalVar*>(arg);
             auto expr = localVar->GetExpr();
             if (auto load = DynamicCast<Load*>(expr)) {
-                newArg = load->GetLocation();
+                arg = load->GetLocation();
                 if (GetNonDebugUsers(*expr->GetResult()).empty()) {
                     if (expr->GetResult()->GetDebugExpr()) {
                         // let eee = SA() // this sentence will generate Debug(%1, eee), and %1's type is
@@ -778,14 +776,14 @@ void Translator::BlackBoxModifyArgTypeToRef(std::vector<Value*>& args)
                     }
                     expr->RemoveSelfFromBlock();
                 }
-            } else {
-                auto loc = arg->GetDebugLocation();
-                auto argRefType = builder.GetType<RefType>(type);
-                newArg = TryCreate<Allocate>(currentBlock, loc, argRefType, type)->GetResult();
-                CreateAndAppendWrappedStore(*arg, *newArg, loc);
+                continue;
             }
         }
-        arg = newArg;
+        auto loc = arg->GetDebugLocation();
+        auto argRefType = builder.GetType<RefType>(type);
+        auto slot = TryCreate<Allocate>(currentBlock, loc, argRefType, type)->GetResult();
+        CreateAndAppendWrappedStore(*arg, *slot, loc);
+        arg = slot;
     }
 }
 

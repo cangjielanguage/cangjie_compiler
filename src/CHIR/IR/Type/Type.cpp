@@ -628,51 +628,39 @@ std::vector<ClassType*> CustomType::GetSuperTypesRecusively(CHIRBuilder& builder
     return inheritanceList;
 }
 
+static void CollectInstMap(const CustomType& type, std::unordered_map<const GenericType*, Type*>& instMap,
+    CHIRBuilder& builder, std::unordered_set<const CustomType*>& visited)
+{
+    // A shared ancestor may be reachable through many paths in a diamond.
+    if (!visited.insert(&type).second) {
+        return;
+    }
+    auto def = type.GetCustomTypeDef();
+    auto params = def->GetGenericTypeParams();
+    auto args = type.GetGenericArgs();
+    CJC_ASSERT(params.empty() || params.size() == args.size());
+    for (size_t i = 0; i < params.size(); ++i) {
+        instMap.emplace(params[i], args[i]);
+    }
+
+    auto visitParent = [&instMap, &builder, &visited](ClassType& parent) {
+        auto instantiated = Cangjie::StaticCast<ClassType*>(ReplaceRawGenericArgType(parent, instMap, builder));
+        CollectInstMap(*instantiated, instMap, builder, visited);
+    };
+    for (auto parent : def->GetImplementedInterfaceTys()) {
+        visitParent(*parent);
+    }
+    if (auto classDef = Cangjie::DynamicCast<ClassDef*>(def)) {
+        if (auto parent = classDef->GetSuperClassTy()) {
+            visitParent(*parent);
+        }
+    }
+}
+
 void CustomType::GetInstMap(std::unordered_map<const GenericType*, Type*>& instMap, CHIRBuilder& builder) const
 {
-    // how to cache the result
-    auto customTypeDef = GetCustomTypeDef();
-    auto customTypeDefGenericParams = customTypeDef->GetGenericTypeParams();
-    auto customTypeGenericArgs = GetGenericArgs();
-    if (!customTypeDefGenericParams.empty()) {
-        CJC_ASSERT(customTypeDefGenericParams.size() == customTypeGenericArgs.size());
-    }
-    for (size_t i = 0; i < customTypeDefGenericParams.size(); ++i) {
-        instMap.emplace(customTypeDefGenericParams[i], customTypeGenericArgs[i]);
-    }
-
-    for (auto parentInterfaceTy : customTypeDef->GetImplementedInterfaceTys()) {
-        auto parentInterfaceDef = parentInterfaceTy->GetCustomTypeDef();
-        auto parentInterfaceDefGenericParams = parentInterfaceDef->GetGenericTypeParams();
-        auto instParentInterfaceTy =
-            StaticCast<ClassType*>(ReplaceRawGenericArgType(*parentInterfaceTy, instMap, builder));
-        auto parentInterfaceTypeGenericArgs = instParentInterfaceTy->GetGenericArgs();
-        if (!customTypeDefGenericParams.empty()) {
-            CJC_ASSERT(parentInterfaceDefGenericParams.size() == parentInterfaceTypeGenericArgs.size());
-        }
-        for (size_t i = 0; i < parentInterfaceDefGenericParams.size(); ++i) {
-            instMap.emplace(parentInterfaceDefGenericParams[i], parentInterfaceTypeGenericArgs[i]);
-        }
-        parentInterfaceTy->GetInstMap(instMap, builder);
-    }
-
-    if (DynamicCast<ClassType*>(this)) {
-        auto classTypeDef = StaticCast<ClassDef*>(customTypeDef);
-        auto parentClassTy = classTypeDef->GetSuperClassTy();
-        if (parentClassTy) {
-            auto parentClassDef = parentClassTy->GetCustomTypeDef();
-            auto parentClassDefGenericParams = parentClassDef->GetGenericTypeParams();
-            auto instparentClassTy = StaticCast<ClassType*>(ReplaceRawGenericArgType(*parentClassTy, instMap, builder));
-            auto parentClassTypeGenericArgs = instparentClassTy->GetGenericArgs();
-            if (!parentClassDefGenericParams.empty()) {
-                CJC_ASSERT(parentClassDefGenericParams.size() == parentClassTypeGenericArgs.size());
-            }
-            for (size_t i = 0; i < parentClassDefGenericParams.size(); ++i) {
-                instMap.emplace(parentClassDefGenericParams[i], parentClassTypeGenericArgs[i]);
-            }
-            parentClassTy->GetInstMap(instMap, builder);
-        }
-    }
+    std::unordered_set<const CustomType*> visited;
+    CollectInstMap(*this, instMap, builder, visited);
 }
 
 std::vector<Type*> CustomType::GetGenericArgs() const

@@ -581,30 +581,33 @@ Translator::LeftValueInfo Translator::TranslateMemberAccessAsLeftValue(const AST
             }
         }
 
-        auto baseValRefDims = GetRefDims(*baseVal->GetType());
-        auto baseValTy = baseVal->GetType()->StripAllRefs();
-        std::unordered_map<const GenericType*, Type*> instMap;
-        if (auto baseValCustomTy = DynamicCast<CustomType*>(baseValTy)) {
-            baseValCustomTy->GetInstMap(instMap, builder);
-        } else if (auto baseValGenericTy = DynamicCast<GenericType*>(baseValTy)) {
-            baseValGenericTy->GetInstMap(instMap, builder);
-        }
         CJC_NULLPTR_CHECK(targetBaseASTTy);
-        Type* targetBaseTy = TranslateType(targetBaseASTTy);
-        // Handle the case where the baseValTy is a generic which ref dims is zero
-        baseValRefDims = std::max(GetRefDims(*targetBaseTy), baseValRefDims);
-        targetBaseTy = targetBaseTy->StripAllRefs();
-        targetBaseTy = ReplaceRawGenericArgType(*targetBaseTy, instMap, builder);
-        for (size_t i = 0; i < baseValRefDims; ++i) {
-            targetBaseTy = builder.GetType<RefType>(targetBaseTy);
-        }
-        auto castedBaseVal = TypeCastOrBoxIfNeeded(*baseVal, *targetBaseTy, INVALID_LOCATION);
-
-        return LeftValueInfo(castedBaseVal, path);
+        return LeftValueInfo(CastToMemberOwner(*baseVal, *TranslateType(targetBaseASTTy)), path);
     }
 
     CJC_ABORT();
     return LeftValueInfo(nullptr, {});
+}
+
+Ptr<Value> Translator::CastToMemberOwner(Value& base, Type& ownerType)
+{
+    if (base.GetType() == &ownerType) {
+        return &base;
+    }
+    auto baseTy = base.GetType()->StripAllRefs();
+    std::unordered_map<const GenericType*, Type*> instMap;
+    if (auto customTy = DynamicCast<CustomType*>(baseTy)) {
+        customTy->GetInstMap(instMap, builder);
+    } else if (auto genericTy = DynamicCast<GenericType*>(baseTy)) {
+        genericTy->GetInstMap(instMap, builder);
+    }
+    // A generic receiver may have fewer reference levels than the declaring type.
+    auto refDims = std::max(GetRefDims(ownerType), GetRefDims(*base.GetType()));
+    auto targetTy = ReplaceRawGenericArgType(*ownerType.StripAllRefs(), instMap, builder);
+    for (size_t i = 0; i < refDims; ++i) {
+        targetTy = builder.GetType<RefType>(targetTy);
+    }
+    return TypeCastOrBoxIfNeeded(base, *targetTy, INVALID_LOCATION);
 }
 
 Ptr<Value> Translator::Visit(const AST::MemberAccess& member)

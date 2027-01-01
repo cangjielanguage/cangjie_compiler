@@ -911,7 +911,7 @@ void AST2CHIR::CreateAnnoOnlyDeclSig(const AST::Decl& decl)
         tr.CreateAnnoFactoryFuncsForFuncDecl(*funcDecl, nullptr);
     } else {
         auto fn = tr.CreateAnnoFactoryFuncSig(decl, nullptr);
-        if (fn.IsAvailable()) {
+        if (!fn.GetCustomAnnoInstances().empty()) {
             if (auto var = DynamicCast<AST::VarDecl>(&decl)) {
                 StaticCast<GlobalVar*>(globalCache.Get(*var))->SetAnnoInfo(std::move(fn));
             }

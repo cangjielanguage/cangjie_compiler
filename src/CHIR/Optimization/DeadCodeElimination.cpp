@@ -852,14 +852,14 @@ void DeadCodeElimination::BreakBranchConnection(const Block& block) const
         auto predTerminator = pred->GetTerminator();
         CJC_ASSERT(predTerminator);
         if (predTerminator->GetExprKind() == ExprKind::BRANCH) {
-            auto oprand = predTerminator->GetOperand(0);
             auto branch = StaticCast<Branch*>(predTerminator);
             CJC_ASSERT(&block == branch->GetFalseBlock());
             auto target = branch->GetTrueBlock();
+            auto condition = DynamicCast<LocalVar*>(branch->GetCondition());
             branch->RemoveSelfFromBlock();
-            if (oprand->GetUsers().empty()) {
-                auto expr = StaticCast<LocalVar*>(oprand)->GetExpr();
-                expr->RemoveSelfFromBlock();
+            // The condition may be produced by a TryApply that still connects the guard to its successors.
+            if (condition && CheckUselessExpr(*condition->GetExpr())) {
+                condition->GetExpr()->RemoveSelfFromBlock();
             }
             pred->AppendExpression(builder.CreateTerminator<GoTo>(target, pred));
         } else {

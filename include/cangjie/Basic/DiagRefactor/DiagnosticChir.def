@@ -45,6 +45,7 @@ WARNING(chir_unreachable_pattern, UNUSED, "unreachable pattern")
 
 // const eval check
 ERROR(chir_eval_support, "const evaluation has been disabled by compiler option `--no-interp-const-eval`")
+ERROR(chir_unresolved_annotation, "cannot uniquely resolve annotation '@%s' in CHIR")
 ERROR(chir_annotation_not_applicable, "'@%s' not applicable to %s")
 
 ERROR(chir_diag_end, "chir_diag_end")

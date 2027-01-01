@@ -41,7 +41,7 @@ Translator::LeftValueInfo Translator::TranslateStructMemberVarRefAsLeftValue(con
     return LeftValueInfo(implicitThis, {name});
 }
 
-Translator::LeftValueInfo Translator::TranslateClassMemberVarRefAsLeftValue(const AST::RefExpr& refExpr) const
+Translator::LeftValueInfo Translator::TranslateClassMemberVarRefAsLeftValue(const AST::RefExpr& refExpr)
 {
     auto target = refExpr.ref.target;
     CJC_ASSERT(target->astKind == ASTKind::VAR_DECL);
@@ -49,6 +49,10 @@ Translator::LeftValueInfo Translator::TranslateClassMemberVarRefAsLeftValue(cons
 
     auto implicitThis = GetImplicitThisParam();
     CJC_ASSERT(implicitThis->GetType()->IsReferenceTypeWithRefDims(1));
+    // Start name lookup at the resolved declaration, as for this.x. A subclass may hide the field.
+    auto thisTy = implicitThis->GetType()->StripAllRefs();
+    auto ownerTy = builder.WithModal(TranslateType(target->outerDecl->GetTy()), thisTy->GetModalInfo());
+    implicitThis = CastToMemberOwner(*implicitThis, *ownerTy);
     auto name = StaticCast<VarDecl*>(target)->identifier.Val();
     CJC_ASSERT(!name.empty());
     return LeftValueInfo(implicitThis, {name});

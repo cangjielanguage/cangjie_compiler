@@ -57,9 +57,10 @@ void CHIRSerializer::Serialize(const Package& package, const std::string filenam
     serializer.Save(filename, phase);
 }
 
-flatbuffers::DetachedBuffer CHIRSerializer::Serialize(const Package& package)
+flatbuffers::DetachedBuffer CHIRSerializer::Serialize(const Package& package,
+    PluginAnnotationNames* pluginNames)
 {
-    CHIRSerializerImpl serializer(package);
+    CHIRSerializerImpl serializer(package, pluginNames);
     serializer.Initialize();
     serializer.Dispatch();
     return serializer.ConvertToMemoryData();
@@ -186,8 +187,12 @@ flatbuffers::Offset<CHIRFormat::AnnoInfo> CHIRSerializer::CHIRSerializerImpl::Se
             argStrs.push_back(builder.CreateSharedString(arg));
         }
         auto locOff = Serialize<CHIRFormat::DebugLocation>(inst.GetDebugLocation());
+        if (pluginNames) {
+            pluginNames->Record(obj.GetAnnoFactoryFuncMangledName(), inst);
+        }
+        auto name = pluginNames ? inst.GetAnnoClassName() : inst.GetQualifiedAnnoClassName();
         instances.push_back(CHIRFormat::CreateCustomAnnoInstanceDirect(builder,
-            inst.GetAnnoClassName().data(), argStrs.empty() ? nullptr : &argStrs, locOff));
+            name.data(), argStrs.empty() ? nullptr : &argStrs, locOff));
     }
     return CHIRFormat::CreateAnnoInfoDirect(builder, obj.GetAnnoFactoryFuncMangledName().data(),
         instances.empty() ? nullptr : &instances);

@@ -18,11 +18,12 @@ void Translator::HandleVarWithVarPattern(
     Ptr<Value> leftValue = TranslateLeftValueOfVarDecl(*varDecl, initNode == nullptr, isLocalPattern);
     if (initNode != nullptr) {
         StoreRValueToLValue(*varDecl, *initNode, leftValue);
-        if (auto gVar = DynamicCast<GlobalVar*>(leftValue)) {
-            auto initFunc = GetTopLevelFunc(*initNode);
-            CJC_NULLPTR_CHECK(initFunc);
-            gVar->SetInitFunc(*initFunc);
-        }
+    }
+    // A throwing initializer produces no value to store, but still owns every global in the pattern.
+    if (auto gVar = DynamicCast<GlobalVar*>(leftValue)) {
+        auto initFunc = currentBlock->GetTopLevelFunc();
+        CJC_NULLPTR_CHECK(initFunc);
+        gVar->SetInitFunc(*initFunc);
     }
     SetSymbolTable(*varDecl, *leftValue);
 }
@@ -32,7 +33,8 @@ void Translator::HandleVarWithTupleAndEnumPattern(const AST::Pattern& pattern,
 {
     auto leftType = TranslateType(pattern.GetTy());
     Ptr<Value> leftValue = nullptr;
-    if (initNode != nullptr) {
+    // A call returning Nothing, like a direct throw, has no fields to destructure.
+    if (initNode && !initNode->GetType()->IsNothing()) {
         leftValue = GetDerefedValue(initNode);
         leftValue = TypeCastOrBoxIfNeeded(*initNode, *leftType, leftValue->GetDebugLocation());
         SetSymbolTable(pattern, *leftValue, isLocalPattern);

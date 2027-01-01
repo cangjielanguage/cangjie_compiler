@@ -26,12 +26,13 @@ std::vector<Expression*> Translator::TranslateExclaveBeforeFinally(const AST::Ex
     if (conversion.empty()) {
         conversion.emplace_back(store);
     }
+    auto beforeFinally = currentBlock;
+    currentBlock = CreateBlock();
+    // Only signal the return on the path from finally to the exclave, after any cleanup loops.
     auto level = CalculateDelayExitLevelForReturn();
     if (level > 0 && delayExitSignal) {
         UpdateDelayExitSignal(level);
     }
-    auto beforeFinally = currentBlock;
-    currentBlock = CreateBlock();
     auto index = static_cast<uint8_t>(ControlType::RETURN);
     finallyContext.top().controlFlowBlocks[index].emplace_back(beforeFinally, currentBlock);
     return conversion;

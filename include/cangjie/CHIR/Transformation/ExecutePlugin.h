@@ -8,6 +8,7 @@
 #define CANGJIE_CHIR_TRANSFORMATION_EXECUTE_PLUGIN_H
 
 #include "cangjie/CHIR/IR/CHIRBuilder.h"
+#include "cangjie/CHIR/Serializer/PluginAnnotationNames.h"
 #include <flatbuffers/detached_buffer.h>
 
 namespace Cangjie {
@@ -42,6 +43,7 @@ private:
     void* handle{nullptr};
     flatbuffers::DetachedBuffer serializedData;
     PluginResult pluginResult;
+    PluginAnnotationNames annotationNames;
 
     std::unordered_set<std::string> srcCodeImportedFuncNames;
     std::unordered_set<std::string> srcCodeImportedVarNames;

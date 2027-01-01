@@ -24,7 +24,7 @@ ExecutePlugin::~ExecutePlugin()
 
 bool ExecutePlugin::SerializePackage(const Package& package)
 {
-    serializedData = CHIRSerializer::Serialize(package);
+    serializedData = CHIRSerializer::Serialize(package, &annotationNames);
     if (serializedData.data() == nullptr || serializedData.size() == 0) {
         return false;
     }
@@ -63,7 +63,7 @@ Package* ExecutePlugin::DeserializePluginResult(
 #ifndef CANGJIE_ENABLE_GCOV
     try {
 #endif
-        if (!CHIRDeserializer::Deserialize(pluginResult.data, pluginResult.size, builder)) {
+        if (!CHIRDeserializer::Deserialize(pluginResult.data, pluginResult.size, builder, &annotationNames)) {
             return nullptr;
         }
 #ifndef CANGJIE_ENABLE_GCOV

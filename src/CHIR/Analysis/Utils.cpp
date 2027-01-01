@@ -7,7 +7,6 @@
 #include "cangjie/CHIR/Analysis/Utils.h"
 
 #include <mutex>
-#include <queue>
 #include <unordered_set>
 
 #include "cangjie/CHIR/Utils/CHIRCasting.h"
@@ -23,28 +22,20 @@ std::vector<ClassType*> GetAllFathers(ClassType* clsTy, CHIRBuilder* builder)
     if (g_superClassMap.count(clsTy) != 0) {
         return g_superClassMap[clsTy];
     }
-    std::queue<ClassType*> tys;
-    std::vector<ClassType*> fathers;
-    tys.push(clsTy);
-    fathers.push_back(clsTy);
-
-    while (!tys.empty()) {
-        auto ty = tys.front();
-        tys.pop();
-
-        auto supers = ty->GetImplementedInterfaceTys(builder);
-        std::for_each(supers.begin(), supers.end(), [&](auto super) {
-            if (super) {
-                tys.push(super);
-                fathers.push_back(super);
-            }
-        });
-
-        auto super = ty->GetSuperClassTy(builder);
-        if (super) {
-            tys.push(super);
+    // Keep first-discovery order for LeastCommonSuperClass, even with shared ancestors.
+    std::vector<ClassType*> fathers{clsTy};
+    std::unordered_set<ClassType*> visited{clsTy};
+    auto enqueue = [&visited, &fathers](ClassType* super) {
+        if (super && visited.insert(super).second) {
             fathers.push_back(super);
         }
+    };
+    for (size_t i = 0; i < fathers.size(); ++i) {
+        auto ty = fathers[i];
+        for (auto interface : ty->GetImplementedInterfaceTys(builder)) {
+            enqueue(interface);
+        }
+        enqueue(ty->GetSuperClassTy(builder));
     }
     g_superClassMap.emplace(clsTy, fathers);
     return fathers;

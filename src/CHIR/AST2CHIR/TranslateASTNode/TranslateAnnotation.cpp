@@ -212,7 +212,7 @@ AnnoInfo Translator::CreateAnnoFactoryFuncSig(const AST::Decl& decl, CustomTypeD
         auto& callee = callExpr->resolvedFunction->funcBody;
         auto annoClassDecl = callee->parentClassLike;
         CJC_ASSERT(annoClassDecl);
-        auto annoClassDeclName = annoClassDecl->identifier.GetRawText();
+        auto annoClassDeclName = annoClassDecl->fullPackageName + "." + annoClassDecl->identifier.Val();
         std::vector<std::string> paramValues;
         for (auto& arg : callExpr->args) {
             if (auto& argVal = arg->expr; argVal->astKind == AST::ASTKind::LIT_CONST_EXPR) {

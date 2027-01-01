@@ -24,6 +24,7 @@
 #include "cangjie/CHIR/IR/CHIRContext.h"
 #include "cangjie/CHIR/IR/Package.h"
 #include "cangjie/CHIR/Serializer/CHIRDeserializer.h"
+#include "cangjie/CHIR/Serializer/PluginAnnotationNames.h"
 #include "cangjie/CHIR/IR/Type/CustomTypeDef.h"
 #include "cangjie/CHIR/IR/Type/Type.h"
 #include "cangjie/CHIR/IR/Value/Value.h"
@@ -55,8 +56,9 @@ public:
     template <typename T, typename FBT> void Config(const FBT* buffer, T& obj);
 
     void Run(const CHIRFormat::CHIRPackage* package);
-    explicit CHIRDeserializerImpl(CHIRBuilder& chirBuilder, bool compilePlatform = false)
-        : builder(chirBuilder), compilePlatform(compilePlatform){};
+    explicit CHIRDeserializerImpl(CHIRBuilder& chirBuilder, bool compilePlatform = false,
+        const PluginAnnotationNames* pluginNames = nullptr)
+        : builder(chirBuilder), compilePlatform(compilePlatform), pluginNames(pluginNames){};
 
 private:
     Constant* DeserializeConstant(Type& resultTy, LiteralValue& val, Block& parent);
@@ -64,6 +66,7 @@ private:
 private:
     Cangjie::CHIR::CHIRBuilder& builder;
     bool compilePlatform = false;
+    const PluginAnnotationNames* pluginNames;
     const CHIRFormat::CHIRPackage* pool{};
 
     // Package object maps
